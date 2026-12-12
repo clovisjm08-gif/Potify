@@ -1,0 +1,464 @@
+// Potify Desktop — GPL-3.0-only.
+// Theme and small widgets drawn by hand: vector icons, cards, cover art, truncated text.
+
+use crate::models::{MediaCard, best_image};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use eframe::epaint::text::{LayoutJob, TextFormat, TextWrapping};
+
+pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
+pub const SURFACE: Color32 = Color32::from_rgb(18, 18, 18);
+pub const ELEVATED: Color32 = Color32::from_rgb(31, 31, 31);
+pub const HOVER: Color32 = Color32::from_rgb(42, 42, 42);
+pub const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
+pub const SUBDUED: Color32 = Color32::from_rgb(179, 179, 179);
+pub const DIM: Color32 = Color32::from_rgb(110, 110, 110);
+pub const ACCENT: Color32 = Color32::from_rgb(30, 215, 96);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(60, 228, 120);
+
+pub fn apply_theme(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::dark());
+    ctx.global_style_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = SURFACE;
+        v.window_fill = ELEVATED;
+        v.extreme_bg_color = ELEVATED;
+        v.faint_bg_color = ELEVATED;
+        v.override_text_color = None;
+        v.hyperlink_color = TEXT;
+        v.selection.bg_fill = ACCENT.linear_multiply(0.5);
+        v.selection.stroke = Stroke::new(1.0, TEXT);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, SUBDUED);
+        v.widgets.noninteractive.bg_stroke = Stroke::NONE;
+        v.widgets.inactive.bg_fill = ELEVATED;
+        v.widgets.inactive.weak_bg_fill = ELEVATED;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, SUBDUED);
+        v.widgets.inactive.corner_radius = CornerRadius::same(16);
+        v.widgets.hovered.bg_fill = HOVER;
+        v.widgets.hovered.weak_bg_fill = HOVER;
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.hovered.corner_radius = CornerRadius::same(16);
+        v.widgets.active.bg_fill = HOVER;
+        v.widgets.active.weak_bg_fill = HOVER;
+        v.widgets.active.corner_radius = CornerRadius::same(16);
+        v.window_corner_radius = CornerRadius::same(8);
+        v.menu_corner_radius = CornerRadius::same(6);
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.button_padding = vec2(12.0, 6.0);
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.floating = true;
+        style.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
+        style.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        style.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(24.0));
+        style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    });
+}
+
+// --- Text ----------------------------------------------------------------------
+
+/// Paints `text` on one line, cut with "…" past `max_width`. Returns its rect.
+pub fn text_trunc(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, max_width: f32) -> Rect {
+    let galley = trunc_galley(ui, text, size, color, max_width, 1);
+    let rect = Rect::from_min_size(pos, galley.size());
+    ui.painter().galley(pos, galley, color);
+    rect
+}
+
+pub fn trunc_galley(ui: &Ui, text: &str, size: f32, color: Color32, max_width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(FontId::proportional(size), color));
+    job.wrap = TextWrapping { max_width: max_width.max(1.0), max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
+    ui.painter().layout_job(job)
+}
+
+/// A bold-looking line: egui's default font has no bold, so the text is drawn twice, a hair apart.
+pub fn text_bold(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, max_width: f32) -> Rect {
+    let galley = trunc_galley(ui, text, size, color, max_width, 1);
+    let rect = Rect::from_min_size(pos, galley.size());
+    // One physical pixel apart, whatever the screen's scale.
+    let px = 1.0 / ui.pixels_per_point();
+    ui.painter().galley(pos + vec2(px, 0.0), galley.clone(), color);
+    ui.painter().galley(pos, galley, color);
+    rect
+}
+
+/// A big title (page headers): the largest size up to `size` at which it fits on one line,
+/// else on two lines at a smaller one.
+pub fn title(ui: &mut Ui, text: &str, size: f32) {
+    let w = ui.available_width();
+    let mut chosen = None;
+    for s in [size, size * 0.8, size * 0.65, size * 0.5] {
+        let g = trunc_galley(ui, text, s, TEXT, f32::INFINITY, 1);
+        if g.size().x <= w {
+            chosen = Some(trunc_galley(ui, text, s, TEXT, w, 1));
+            break;
+        }
+    }
+    let galley = chosen.unwrap_or_else(|| trunc_galley(ui, text, (size * 0.45).max(24.0), TEXT, w, 2));
+    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    let px = 1.0 / ui.pixels_per_point();
+    for dx in [0.0, px, 2.0 * px] {
+        ui.painter().galley(rect.min + vec2(dx, 0.0), galley.clone(), TEXT);
+    }
+}
+
+/// A vertical gradient filling `rect`, from `top` to `bottom`.
+pub fn gradient(rect: Rect, top: Color32, bottom: Color32) -> Shape {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    Shape::mesh(mesh)
+}
+
+pub fn section_title(ui: &mut Ui, text: &str) -> Response {
+    let w = ui.available_width();
+    let galley = trunc_galley(ui, text, 22.0, TEXT, w, 1);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    ui.painter().galley(rect.min + vec2(0.6, 0.0), galley.clone(), TEXT);
+    ui.painter().galley(rect.min, galley, TEXT);
+    resp
+}
+
+// --- Icons -----------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Play,
+    Pause,
+    Prev,
+    Next,
+    Shuffle,
+    Repeat,
+    RepeatOne,
+    Heart,
+    HeartFilled,
+    Home,
+    Search,
+    Library,
+    Lyrics,
+    Queue,
+    NowPlaying,
+    Volume,
+    VolumeMute,
+    Back,
+    Forward,
+    Browser,
+    Clock,
+    Check,
+}
+
+/// Paints `icon` in `rect` with `color`.
+pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let stroke = Stroke::new((s / 12.0).max(1.4), color);
+    let p = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
+    match icon {
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(vec![p(-0.28, -0.36), p(0.38, 0.0), p(-0.28, 0.36)], color, Stroke::NONE));
+        }
+        Icon::Pause => {
+            for x in [-0.22, 0.12] {
+                painter.rect_filled(Rect::from_min_size(p(x, -0.34), vec2(0.12 * s, 0.68 * s)), 1.0, color);
+            }
+        }
+        Icon::Prev | Icon::Next => {
+            let f = if icon == Icon::Next { 1.0 } else { -1.0 };
+            painter.add(Shape::convex_polygon(
+                vec![p(-0.28 * f, -0.32), p(0.22 * f, 0.0), p(-0.28 * f, 0.32)],
+                color,
+                Stroke::NONE,
+            ));
+            let bar = Rect::from_center_size(p(0.28 * f, 0.0), vec2(0.1 * s, 0.64 * s));
+            painter.rect_filled(bar, 1.0, color);
+        }
+        Icon::Shuffle => {
+            let a = [p(-0.42, -0.25), p(-0.15, -0.25), p(0.15, 0.25), p(0.42, 0.25)];
+            let b = [p(-0.42, 0.25), p(-0.15, 0.25), p(0.15, -0.25), p(0.42, -0.25)];
+            painter.add(Shape::line(a.to_vec(), stroke));
+            painter.add(Shape::line(b.to_vec(), stroke));
+            for (tip, dy) in [(p(0.42, 0.25), 1.0), (p(0.42, -0.25), -1.0)] {
+                painter.line_segment([tip, tip + vec2(-0.14 * s, -0.12 * s * dy)], stroke);
+                painter.line_segment([tip, tip + vec2(-0.14 * s, 0.12 * s * dy)], stroke);
+            }
+        }
+        Icon::Repeat | Icon::RepeatOne => {
+            let r = Rect::from_center_size(c, vec2(0.8 * s, 0.5 * s));
+            painter.rect_stroke(r, CornerRadius::same((0.16 * s) as u8), stroke, StrokeKind::Middle);
+            let tip = pos2(r.right(), r.top() + 0.0);
+            painter.add(Shape::convex_polygon(
+                vec![tip + vec2(-0.16 * s, -0.12 * s), tip + vec2(0.04 * s, 0.0), tip + vec2(-0.16 * s, 0.12 * s)],
+                color,
+                Stroke::NONE,
+            ));
+            if icon == Icon::RepeatOne {
+                painter.circle_filled(p(0.0, 0.0), 0.16 * s, SURFACE);
+                painter.text(p(0.0, 0.01), Align2::CENTER_CENTER, "1", FontId::proportional(0.36 * s), color);
+            }
+        }
+        Icon::Heart | Icon::HeartFilled => {
+            let mut pts = Vec::new();
+            for i in 0..=48 {
+                let t = i as f32 / 48.0 * std::f32::consts::TAU;
+                let x = 16.0 * t.sin().powi(3);
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                pts.push(p(x / 38.0, -y / 38.0 - 0.02));
+            }
+            if icon == Icon::HeartFilled {
+                // The heart is not convex: a fan of triangles from its centre.
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(p(0.0, 0.0), color);
+                for q in &pts {
+                    mesh.colored_vertex(*q, color);
+                }
+                for i in 1..pts.len() as u32 {
+                    mesh.add_triangle(0, i, i + 1);
+                }
+                painter.add(Shape::mesh(mesh));
+            } else {
+                painter.add(Shape::closed_line(pts, stroke));
+            }
+        }
+        Icon::Home => {
+            let roof = vec![p(-0.4, -0.02), p(0.0, -0.4), p(0.4, -0.02)];
+            painter.add(Shape::line(roof, stroke));
+            painter.add(Shape::line(vec![p(-0.3, -0.1), p(-0.3, 0.38), p(0.3, 0.38), p(0.3, -0.1)], stroke));
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(-0.08, -0.08), 0.26 * s, stroke);
+            painter.line_segment([p(0.11, 0.11), p(0.38, 0.38)], stroke);
+        }
+        Icon::Library => {
+            painter.line_segment([p(-0.34, -0.36), p(-0.34, 0.36)], stroke);
+            painter.line_segment([p(-0.1, -0.36), p(-0.1, 0.36)], stroke);
+            painter.line_segment([p(0.1, -0.33), p(0.36, 0.34)], stroke);
+        }
+        Icon::Lyrics => {
+            // A microphone: capsule, cradle and stand.
+            let capsule = Rect::from_center_size(p(0.0, -0.14), vec2(0.3 * s, 0.5 * s));
+            painter.rect_stroke(capsule, CornerRadius::same((0.15 * s) as u8), stroke, StrokeKind::Middle);
+            let cradle: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 12.0;
+                    p(0.26 * a.cos(), -0.04 + 0.24 * a.sin())
+                })
+                .collect();
+            painter.add(Shape::line(cradle, stroke));
+            painter.line_segment([p(0.0, 0.2), p(0.0, 0.4)], stroke);
+            painter.line_segment([p(-0.16, 0.4), p(0.16, 0.4)], stroke);
+        }
+        Icon::Queue => {
+            for y in [-0.28, 0.0, 0.28] {
+                painter.line_segment([p(-0.38, y), p(0.38, y)], stroke);
+            }
+        }
+        Icon::NowPlaying => {
+            let r = Rect::from_center_size(c, vec2(0.76 * s, 0.76 * s));
+            painter.rect_stroke(r, 2.0, stroke, StrokeKind::Middle);
+            painter.add(Shape::convex_polygon(vec![p(-0.1, -0.16), p(0.18, 0.0), p(-0.1, 0.16)], color, Stroke::NONE));
+        }
+        Icon::Volume | Icon::VolumeMute => {
+            painter.add(Shape::convex_polygon(
+                vec![p(-0.4, -0.12), p(-0.2, -0.12), p(0.02, -0.34), p(0.02, 0.34), p(-0.2, 0.12), p(-0.4, 0.12)],
+                color,
+                Stroke::NONE,
+            ));
+            if icon == Icon::Volume {
+                for r in [0.18, 0.32] {
+                    let arc: Vec<Pos2> = (0..=10)
+                        .map(|i| {
+                            let a = -0.8 + 1.6 * i as f32 / 10.0;
+                            p(0.04 + r * a.cos(), r * a.sin())
+                        })
+                        .collect();
+                    painter.add(Shape::line(arc, stroke));
+                }
+            } else {
+                painter.line_segment([p(0.14, -0.14), p(0.4, 0.14)], stroke);
+                painter.line_segment([p(0.14, 0.14), p(0.4, -0.14)], stroke);
+            }
+        }
+        Icon::Back | Icon::Forward => {
+            let f = if icon == Icon::Forward { 1.0 } else { -1.0 };
+            painter.add(Shape::line(vec![p(-0.1 * f, -0.3), p(0.18 * f, 0.0), p(-0.1 * f, 0.3)], stroke));
+        }
+        Icon::Browser => {
+            painter.circle_stroke(c, 0.38 * s, stroke);
+            painter.line_segment([p(-0.38, 0.0), p(0.38, 0.0)], stroke);
+            painter.add(Shape::ellipse_stroke(c, vec2(0.16 * s, 0.38 * s), stroke));
+        }
+        Icon::Clock => {
+            painter.circle_stroke(c, 0.36 * s, stroke);
+            painter.line_segment([c, p(0.0, -0.22)], stroke);
+            painter.line_segment([c, p(0.16, 0.0)], stroke);
+        }
+        Icon::Check => {
+            painter.circle_filled(c, 0.42 * s, ACCENT);
+            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width, Color32::BLACK)));
+        }
+    }
+}
+
+/// A flat icon button: grey, white when hovered, green when `active` (with a dot under it).
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + 8.0), Sense::click());
+    let color = if active {
+        if resp.hovered() { ACCENT_HOVER } else { ACCENT }
+    } else if resp.hovered() {
+        TEXT
+    } else {
+        SUBDUED
+    };
+    paint_icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size)), icon, color);
+    if active && matches!(icon, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
+        ui.painter().circle_filled(pos2(rect.center().x, rect.bottom() - 1.0), 2.0, ACCENT);
+    }
+    resp.on_hover_text(tip)
+}
+
+/// A round icon button on a disc (the big play button).
+pub fn disc_button(ui: &mut Ui, icon: Icon, diameter: f32, fill: Color32, fg: Color32, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    paint_disc(ui, rect, icon, fill, fg, resp.hovered());
+    resp.on_hover_text(tip)
+}
+
+pub fn paint_disc(ui: &Ui, rect: Rect, icon: Icon, fill: Color32, fg: Color32, hovered: bool) {
+    let r = if hovered { rect.width() * 0.52 } else { rect.width() * 0.5 };
+    let fill = if hovered && fill == ACCENT { ACCENT_HOVER } else { fill };
+    ui.painter().circle_filled(rect.center(), r, fill);
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.42));
+    paint_icon(ui.painter(), icon_rect, icon, fg);
+}
+
+// --- Images ----------------------------------------------------------------------
+
+/// Cover art (or a placeholder) painted in `rect`, only when on screen.
+pub fn paint_cover(ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let cr = CornerRadius::same(radius.min(255.0) as u8);
+    ui.painter().rect_filled(rect, cr, HOVER);
+    if let Some(url) = url {
+        egui::Image::new(url.to_owned()).corner_radius(cr).show_loading_spinner(false).paint_at(ui, rect);
+    } else {
+        paint_icon(ui.painter(), Rect::from_center_size(rect.center(), rect.size() * 0.4), Icon::NowPlaying, DIM);
+    }
+}
+
+/// The Liked Songs cover: a violet gradient with a white heart.
+pub fn paint_liked_cover(ui: &Ui, rect: Rect, radius: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let top = Color32::from_rgb(69, 13, 245);
+    let bottom = Color32::from_rgb(196, 239, 217);
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), Color32::from_rgb(120, 110, 240));
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), Color32::from_rgb(110, 100, 230));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    let _ = radius;
+    ui.painter().add(Shape::mesh(mesh));
+    paint_icon(ui.painter(), Rect::from_center_size(rect.center(), rect.size() * 0.42), Icon::HeartFilled, TEXT);
+}
+
+// --- Cards -----------------------------------------------------------------------
+
+pub struct CardResponse {
+    pub open: bool,
+    pub play: bool,
+}
+
+/// A shelf card: cover, title, subtitle; a green play button shows on hover.
+pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> CardResponse {
+    let pad = 10.0;
+    let img = width - 2.0 * pad;
+    let height = pad + img + 8.0 + 20.0 + 36.0 + pad;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return CardResponse { open: false, play: false };
+    }
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 6.0, ELEVATED);
+    }
+    let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
+    let round = c.kind.round();
+    if c.kind == crate::models::MediaKind::Collection {
+        paint_liked_cover(ui, img_rect, 6.0);
+    } else {
+        paint_cover(ui, img_rect, best_image(&c.images, 300).as_deref(), if round { img / 2.0 } else { 6.0 });
+    }
+    let mut play = false;
+    let playable = !matches!(c.kind, crate::models::MediaKind::Genre | crate::models::MediaKind::User | crate::models::MediaKind::Folder);
+    if (hovered || playing) && playable {
+        let d = 46.0;
+        let btn = Rect::from_min_size(img_rect.right_bottom() - vec2(d + 8.0, d + 8.0), Vec2::splat(d));
+        let pointer_in = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| btn.contains(p));
+        ui.painter().circle_filled(btn.center() + vec2(0.0, 2.0), d / 2.0 + 1.0, Color32::from_black_alpha(120));
+        paint_disc(ui, btn, if playing { Icon::Pause } else { Icon::Play }, ACCENT, Color32::BLACK, pointer_in);
+        if resp.clicked() && pointer_in {
+            play = true;
+        }
+    }
+    let ty = img_rect.bottom() + 8.0;
+    text_bold(ui, pos2(rect.left() + pad, ty), &c.title, 15.0, if playing { ACCENT } else { TEXT }, img);
+    if let Some(sub) = &c.subtitle {
+        let g = trunc_galley(ui, sub, 13.0, SUBDUED, img, 2);
+        ui.painter().galley(pos2(rect.left() + pad, ty + 22.0), g, SUBDUED);
+    }
+    CardResponse { open: resp.clicked() && !play, play }
+}
+
+/// A thin progress bar with a knob on hover; returns the fraction the user picked (while dragging / on release).
+pub struct BarResult {
+    pub dragging: Option<f32>,
+    pub released: Option<f32>,
+}
+
+pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 14.0), Sense::click_and_drag());
+    let bar = Rect::from_center_size(rect.center(), vec2(width, 4.0));
+    let active = resp.hovered() || resp.dragged();
+    let pick = resp.interact_pointer_pos().map(|p| ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0));
+    let shown = if resp.dragged() { pick.unwrap_or(fraction) } else { fraction.clamp(0.0, 1.0) };
+    ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(77, 77, 77));
+    let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
+    ui.painter().rect_filled(fill, 2.0, if active { ACCENT } else { TEXT });
+    if active {
+        ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0, TEXT);
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    BarResult {
+        dragging: if resp.dragged() { pick } else { None },
+        released: if resp.drag_stopped() || resp.clicked() { pick } else { None },
+    }
+}
+
+/// A rounded "chip" (library filters).
+pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let font = FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if selected { Color32::BLACK } else { TEXT });
+    let size = galley.size() + vec2(24.0, 12.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if selected {
+        TEXT
+    } else if resp.hovered() {
+        HOVER
+    } else {
+        ELEVATED
+    };
+    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+    resp
+}
