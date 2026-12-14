@@ -5,7 +5,7 @@
 // pushed events (state, queue, ready). The bridge script itself (assets/player-bridge.js) is
 // Myspoti's, unchanged.
 
-use crate::cdp::{self, Browser, Cdp};
+use crate::cdp::{Browser, Cdp};
 use crate::models::{self, PlayerState, Queue};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -149,20 +149,34 @@ impl Bridge {
         #[cfg(windows)]
         {
             let pid = self.browser.lock().unwrap().as_ref().and_then(|b| b.pid);
+            let w = c.send("Browser.getWindowForTarget", json!({}))?;
+            let id = &w["windowId"];
+            // Back to a normal window first: a minimized one would come back minimized, and a
+            // position cannot be set on a minimized window.
+            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": "normal"}}));
             if visible {
                 crate::winhide::show();
-            } else if let Some(pid) = pid {
-                // Back to a normal window first: a minimized one would come back minimized.
-                if let Ok(w) = c.send("Browser.getWindowForTarget", json!({})) {
-                    let _ = c.send("Browser.setWindowBounds", json!({"windowId": w["windowId"], "bounds": {"windowState": "normal"}}));
-                }
-                if crate::winhide::hide(pid) {
-                    return Ok(());
-                }
-                return Err("fenêtre du navigateur introuvable".into());
+                // The window opens off the screen (cdp::launch): brought onto it.
+                let _ = c.send(
+                    "Browser.setWindowBounds",
+                    json!({"windowId": id, "bounds": {"left": 120, "top": 80, "width": 480, "height": 720}}),
+                );
+                let _ = c.send("Page.bringToFront", json!({}));
+                return Ok(());
             }
+            // Off the screen first: even if the window cannot be hidden, it is not in the way.
+            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"left": -32000, "top": -32000}}));
+            if let Some(pid) = pid
+                && crate::winhide::hide(pid)
+            {
+                crate::log::log("fenêtre du lecteur web cachée");
+                return Ok(());
+            }
+            crate::log::log(&format!("fenêtre du lecteur web introuvable (processus {pid:?})"));
+            return Err("fenêtre du navigateur introuvable".into());
         }
-        cdp::set_window_visible(&c, visible)
+        #[cfg(not(windows))]
+        crate::cdp::set_window_visible(&c, visible)
     }
 
     /// Reloads the Web Player (when it is stuck).

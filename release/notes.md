@@ -1,10 +1,13 @@
-## Potify 0.2.3
+## Potify 0.2.4
 
-### Correction : aucune musique ne sortait
-- Potify choisissait **Brave** avant **Microsoft Edge** quand Brave était installé dans `Program Files`. Or Brave n'active pas Widevine (le module qui déchiffre la musique de Spotify) dans le profil de Potify : le lecteur web échouait avec « No supported keysystem was found » et rien ne jouait.
-- Ordre corrigé : Google Chrome, puis Microsoft Edge, puis Brave seulement en dernier recours.
-- Chaque navigateur a maintenant son propre profil : il faudra se reconnecter à Spotify une fois, dans la fenêtre qui s'ouvre.
-- Si le navigateur ne peut pas lire la musique, Potify l'affiche au lieu de rester silencieux.
+### Le lecteur web reste caché, tout se passe dans Potify
+- La fenêtre du lecteur web Spotify s'ouvre hors de l'écran, puis Potify la cache complètement : elle n'est plus ni à l'écran ni dans la barre des tâches. Potify demande maintenant au navigateur lui-même quel processus porte sa fenêtre : avant, elle pouvait rester affichée.
+- Elle ne réapparaît que pour se connecter à Spotify, ou avec le bouton 🌐.
+- Fermer la fenêtre de Potify la range près de l'horloge : la musique continue.
+
+### Correction : Potify restait bloqué sur « Lecteur fermé : je le relance… »
+- Si la fenêtre du lecteur web est fermée, Potify attend que le navigateur ait vraiment fini de se fermer avant de le relancer. Avant, il relançait trop tôt, le nouveau navigateur s'arrêtait aussitôt et Potify restait sur « Démarrage du lecteur… ».
+- La musique en cours reprend une fois le lecteur relancé.
 
 ### 💻 Windows — `Potify-Windows.zip`
 Client Spotify pour PC, écrit en Rust, à l'allure de Spotify desktop.
@@ -18,4 +21,4 @@ Nouveautés de la 0.2.0 : interface façon Spotify (police grasse, en-têtes col
 L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source (commit `447ac8f`), version de débogage. Ouvrir le fichier sur le téléphone et autoriser l'installation d'applications inconnues. Elle s'installe à côté d'une version officielle éventuelle.
 
 ---
-Licence GPL-3.0. Code de la version PC : ce dépôt (tag `v0.2.3`). Code de la version Android : https://github.com/amorish/Potify/tree/447ac8f
+Licence GPL-3.0. Code de la version PC : ce dépôt (tag `v0.2.4`). Code de la version Android : https://github.com/amorish/Potify/tree/447ac8f

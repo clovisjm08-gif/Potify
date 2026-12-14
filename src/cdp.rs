@@ -229,11 +229,119 @@ impl Browser {
         crate::log::log(&format!("navigateur : {}", exe.display()));
         if let Some(port) = running_port(&profile) {
             crate::log::log("navigateur déjà ouvert, réutilisé");
-            let pid = std::fs::read_to_string(profile.join("potify.pid")).ok().and_then(|p| p.trim().parse().ok());
+            let saved = std::fs::read_to_string(profile.join("potify.pid")).ok().and_then(|p| p.trim().parse().ok());
+            let pid = browser_pid(port).or(saved);
             return Ok(Browser { port, pid, child: None });
         }
-        let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-        let child = Command::new(&exe)
+        let started = Instant::now();
+        let mut launches = 0;
+        loop {
+            // A browser still on this profile (the window the user just closed, its browser still
+            // closing): a new one would only hand it the Web Player and quit. Waited for.
+            let waiting = Instant::now();
+            while profile_busy(&profile) && waiting.elapsed() < Duration::from_secs(10) {
+                if let Some(port) = running_port(&profile) {
+                    crate::log::log("navigateur encore ouvert, réutilisé");
+                    return Ok(Browser { port, pid: browser_pid(port), child: None });
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+            if waiting.elapsed() > Duration::from_millis(300) {
+                crate::log::log(&format!("profil du navigateur libéré après {} ms", waiting.elapsed().as_millis()));
+            }
+            let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+            let mut child = launch(&exe, &profile)?;
+            launches += 1;
+            let _ = std::fs::write(profile.join("potify.pid"), child.id().to_string());
+            // Waits for the DevTools port. A browser that quits at once without one handed its
+            // window to a browser still running on this profile, which is closing (the window the
+            // user just closed): launched again once that one is gone.
+            loop {
+                if let Some(port) = running_port(&profile) {
+                    // The process that owns the windows (not always the one launched).
+                    let pid = browser_pid(port).unwrap_or(child.id());
+                    crate::log::log(&format!("navigateur lancé (essai {launches}), port {port}, processus {pid}"));
+                    let _ = std::fs::write(profile.join("potify.pid"), pid.to_string());
+                    return Ok(Browser { port, pid: Some(pid), child: Some(child) });
+                }
+                if started.elapsed() > Duration::from_secs(30) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Le navigateur ne répond pas sur le port DevTools.".into());
+                }
+                if let Ok(Some(status)) = child.try_wait() {
+                    crate::log::log(&format!("le navigateur s'est arrêté tout de suite ({status}) : profil encore occupé, nouvel essai"));
+                    thread::sleep(Duration::from_millis(700));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+}
+
+/// True while a browser runs on `profile` (it holds the profile's lock).
+fn profile_busy(profile: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        // The running browser keeps "lockfile" open: it cannot be deleted then.
+        let lock = profile.join("lockfile");
+        lock.exists() && std::fs::remove_file(&lock).is_err()
+    }
+    #[cfg(not(windows))]
+    {
+        // A link to "host-pid", left behind only by a browser that crashed.
+        let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else { return false };
+        let pid = target.to_string_lossy().rsplit('-').next().and_then(|p| p.parse::<u32>().ok());
+        match pid {
+            Some(pid) if Path::new("/proc").is_dir() => Path::new(&format!("/proc/{pid}")).exists(),
+            _ => true,
+        }
+    }
+}
+
+/// Where the window opens on Windows: off the screen (Potify hides it right after).
+#[cfg(windows)]
+const OFF_SCREEN: &[&str] = &["--window-position=-32000,-32000"];
+#[cfg(not(windows))]
+const OFF_SCREEN: &[&str] = &[];
+
+/// The id of the browser process listening on `port`, asked to the browser itself.
+/// On Windows its windows belong to that process, which is not always the one Potify launched.
+fn browser_pid(port: u16) -> Option<u32> {
+    let version: Value = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().ok()?.body_mut().read_json().ok()?;
+    let ws = version["webSocketDebuggerUrl"].as_str()?;
+    let (mut socket, _) = tungstenite::connect(ws).ok()?;
+    if let MaybeTlsStream::Plain(s) = socket.get_mut() {
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    }
+    socket.send(Message::text(json!({"id": 1, "method": "SystemInfo.getProcessInfo"}).to_string())).ok()?;
+    let started = Instant::now();
+    let pid = loop {
+        if started.elapsed() > Duration::from_secs(5) {
+            break None;
+        }
+        let Ok(Message::Text(text)) = socket.read() else { continue };
+        let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+        if msg["id"] != 1 {
+            continue;
+        }
+        break msg["result"]["processInfo"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["type"] == "browser")
+            .and_then(|p| p["id"].as_u64())
+            .map(|id| id as u32);
+    };
+    let _ = socket.close(None);
+    pid
+}
+
+/// Starts the browser on Potify's profile, on the Web Player, on Windows its window off the screen: Potify
+/// puts it away as soon as it can, and nothing shows in between.
+fn launch(exe: &Path, profile: &Path) -> Result<Child, String> {
+    Command::new(exe)
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
@@ -247,25 +355,15 @@ impl Browser {
                 // A hidden window is not "occluded": the page keeps running as if on screen.
                 "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
             ])
+            .args(OFF_SCREEN)
             .arg(format!("--app={WEB_PLAYER}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Impossible de lancer {} : {e}", exe.display()))?;
-        let pid = child.id();
-        let _ = std::fs::write(profile.join("potify.pid"), pid.to_string());
-        let started = Instant::now();
-        loop {
-            if let Some(port) = running_port(&profile) {
-                return Ok(Browser { port, pid: Some(pid), child: Some(child) });
-            }
-            if started.elapsed() > Duration::from_secs(25) {
-                return Err("Le navigateur ne répond pas sur le port DevTools.".into());
-            }
-            thread::sleep(Duration::from_millis(200));
-        }
-    }
+            .map_err(|e| format!("Impossible de lancer {} : {e}", exe.display()))
+}
 
+impl Browser {
     /// The DevTools address of the Web Player tab (opened when there is none).
     pub fn web_player_target(&self) -> Result<String, String> {
         let agent = local_agent();
@@ -301,7 +399,8 @@ impl Browser {
     }
 }
 
-/// Shows or hides (minimizes) the browser window that holds the page.
+/// Shows or hides (minimizes) the browser window that holds the page (macOS, Linux).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn set_window_visible(cdp: &Cdp, visible: bool) -> Result<(), String> {
     let w = cdp.send("Browser.getWindowForTarget", json!({}))?;
     let id = w["windowId"].as_i64().ok_or("pas de fenêtre")?;
