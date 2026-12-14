@@ -59,6 +59,8 @@ enum Msg {
     Lyrics(String, Result<Option<Lyrics>, String>),
     Liked(String, bool),
     Volume(f32),
+    /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
+    Shuffle(bool, bool),
     Toast(String),
 }
 
@@ -116,6 +118,8 @@ pub struct PotifyApp {
     lyrics: HashMap<String, Load<Option<Lyrics>>>,
     last_lyric_line: Option<usize>,
     seek_preview: Option<f32>,
+    /// The shuffle the user chose that the page has not confirmed yet: applied at the next play.
+    shuffle_choice: Option<bool>,
     volume: f32,
     volume_before_mute: f32,
     side: Side,
@@ -159,6 +163,7 @@ impl PotifyApp {
             lyrics: HashMap::new(),
             last_lyric_line: None,
             seek_preview: None,
+            shuffle_choice: None,
             volume: 1.0,
             volume_before_mute: 1.0,
             side: Side::NowPlaying,
@@ -190,10 +195,42 @@ impl PotifyApp {
     }
 
     fn play(&self, context: String, track: Option<String>, index: Option<usize>) {
+        let shuffle = self.shuffle_choice;
         self.run(move |s| match s.play(&context, track.as_deref(), index) {
-            Ok(()) => Msg::Toast(String::new()),
+            // The page has a device once it plays: the shuffle chosen before can be set now.
+            Ok(()) => match shuffle {
+                Some(on) => Msg::Shuffle(on, s.set_shuffle(on).is_ok()),
+                None => Msg::Toast(String::new()),
+            },
             Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
         });
+    }
+
+    /// The shuffle shown: the user's pending choice, else the page's.
+    fn shuffle_on(&self) -> bool {
+        self.shuffle_choice.unwrap_or_else(|| self.player.as_ref().is_some_and(|p| p.shuffle))
+    }
+
+    /// Turns shuffle on or off. Before anything played the page has no device and refuses it:
+    /// the choice is kept and set right after the next play.
+    fn toggle_shuffle(&mut self) {
+        let on = !self.shuffle_on();
+        self.shuffle_choice = Some(on);
+        if self.player.as_ref().is_some_and(|p| p.item.is_some()) {
+            self.run(move |s| Msg::Shuffle(on, s.set_shuffle(on).is_ok()));
+        }
+    }
+
+    /// Plays a list from its start, or from a random song when shuffle is on.
+    fn play_list(&self, context: &str, tracks: &[Track]) {
+        if self.context_uri() == Some(context) {
+            self.toggle_play();
+        } else if self.shuffle_on() && !tracks.is_empty() {
+            let i = (now_ms().unsigned_abs() as usize) % tracks.len();
+            self.play(context.to_owned(), Some(tracks[i].uri.clone()), Some(i));
+        } else {
+            self.play(context.to_owned(), None, None);
+        }
     }
 
     fn toast(&mut self, text: impl Into<String>) {
@@ -303,6 +340,9 @@ impl PotifyApp {
                             }
                         }
                     }
+                    if self.shuffle_choice == Some(st.shuffle) {
+                        self.shuffle_choice = None;
+                    }
                     self.player = Some(st);
                 }
                 PageEvent::Queue(q) => self.queue = Some(q),
@@ -360,6 +400,16 @@ impl PotifyApp {
                 }
                 Msg::Volume(v) => {
                     self.volume = v;
+                }
+                Msg::Shuffle(on, applied) => {
+                    if applied {
+                        if let Some(p) = self.player.as_mut() {
+                            p.shuffle = on;
+                        }
+                        if self.shuffle_choice == Some(on) {
+                            self.shuffle_choice = None;
+                        }
+                    }
                 }
                 Msg::Toast(t) => {
                     if !t.is_empty() {
@@ -970,12 +1020,13 @@ impl PotifyApp {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 if disc_button(ui, if playing_this { Icon::Pause } else { Icon::Play }, 56.0, ACCENT, Color32::BLACK, "Lecture").clicked() && !context.is_empty() {
-                    self.play_or_toggle(&context);
+                    self.play_list(&context, &list.tracks);
                 }
                 ui.add_space(8.0);
-                let shuffle_on = self.player.as_ref().is_some_and(|p| p.shuffle);
-                if icon_button(ui, Icon::Shuffle, 26.0, shuffle_on, "Lecture aléatoire").clicked() {
-                    self.command("player.setShuffle", json!({"on": !shuffle_on}));
+                let shuffle_on = self.shuffle_on();
+                let tip = if shuffle_on { "Désactiver la lecture aléatoire" } else { "Activer la lecture aléatoire" };
+                if icon_button(ui, Icon::Shuffle, 26.0, shuffle_on, tip).clicked() {
+                    self.toggle_shuffle();
                 }
             });
             ui.add_space(8.0);
@@ -1517,8 +1568,9 @@ impl PotifyApp {
             ui.horizontal(|ui| {
                 let row_w = 5.0 * 40.0 + 24.0;
                 ui.add_space((center_w - row_w) / 2.0);
-                if icon_button(ui, Icon::Shuffle, 18.0, state.shuffle, "Lecture aléatoire").clicked() {
-                    self.command("player.setShuffle", json!({"on": !state.shuffle}));
+                let shuffle_on = self.shuffle_on();
+                if icon_button(ui, Icon::Shuffle, 18.0, shuffle_on, if shuffle_on { "Désactiver la lecture aléatoire" } else { "Activer la lecture aléatoire" }).clicked() {
+                    self.toggle_shuffle();
                 }
                 if icon_button(ui, Icon::Prev, 18.0, false, "Précédent").clicked() {
                     self.command("player.previous", json!({}));

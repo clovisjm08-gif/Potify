@@ -627,8 +627,26 @@ impl Spotify {
         self.bridge.call_timeout("player.play", args, Duration::from_secs(30)).map(|_| ())
     }
 
+    /// A player command. The page refuses some while its player is not set up yet ("No such device"
+    /// before the first play, "not ready" during a reload): those are tried again a few times.
     pub fn command(&self, method: &str, args: Value) -> Result<Value, String> {
-        self.bridge.call(method, args)
+        const TRANSIENT: [&str; 4] = ["No such device", "not ready", "page reloaded", "local player is disabled"];
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(700));
+            }
+            match self.bridge.call(method, args.clone()) {
+                Ok(v) => return Ok(v),
+                Err(e) if TRANSIENT.iter().any(|t| e.contains(t)) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    pub fn set_shuffle(&self, on: bool) -> Result<(), String> {
+        self.command("player.setShuffle", json!({"on": on})).map(|_| ())
     }
 
     pub fn is_liked(&self, uri: &str) -> Result<bool, String> {
