@@ -1,5 +1,12 @@
 # Potify Desktop (Rust)
 
+<p align="center">
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Windows.zip"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
+  &nbsp;
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Android%20(.apk)-3DDC84?style=for-the-badge&logo=android&logoColor=white"></a>
+</p>
+<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>Potify.exe</code>.</p>
+
 Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
 inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
 « En cours de lecture » / paroles / file d'attente à droite, barre de lecture en bas.
