@@ -1,13 +1,20 @@
-# Builds Potify for Windows and Linux (this repository) and Android (amorish/Potify) and publishes both
-# in a GitHub Release named after the version in Cargo.toml. Runs when that version changes on
-# main, or by hand (Actions → Release → Run workflow). An existing release is left as it is.
+# Builds Potify for Windows and Linux (this repository) and Android (amorish/Potify) on every
+# push to main, and publishes the three files in the GitHub Release named after the version in
+# Cargo.toml: created when the version is new, its files replaced otherwise. The README's buttons
+# (releases/latest/download/...) therefore always give the newest build. Also by hand (Actions →
+# Release → Run workflow).
 name: Release
 
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml, release/**, .github/workflows/release.yml]
+    paths-ignore: [README.md, screenshots/**, LICENSE]
   workflow_dispatch:
+
+# One build at a time: a newer push waits for the one before it.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -22,24 +29,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}
-      exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
       - id: v
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "tag=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
-    if: needs.version.outputs.exists == 'false'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +57,6 @@ jobs:
 
   linux:
     needs: version
-    if: needs.version.outputs.exists == 'false'
     # The oldest runner: its glibc is the lowest the binary asks for.
     runs-on: ubuntu-22.04
     steps:
@@ -84,7 +79,6 @@ jobs:
 
   android:
     needs: version
-    if: needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,12 +115,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      # The version's tag follows main: the release's "source code" is the build's.
+      - name: Tag
+        run: |
+          git tag -f "${{ needs.version.outputs.tag }}" "${{ github.sha }}"
+          git push -f origin "refs/tags/${{ needs.version.outputs.tag }}"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
           name: Potify ${{ needs.version.outputs.tag }} — Windows, Linux et Android
           body_path: release/notes.md
+          make_latest: true
+          overwrite_files: true
           files: |
             Potify-Windows.zip
             Potify-Linux.tar.gz
