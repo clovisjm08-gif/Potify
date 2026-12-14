@@ -15,6 +15,7 @@
 - Le journal note aussi ce que le lecteur demande aux serveurs de Spotify, pour trouver plus vite la cause d'un souci.
 - Un titre que Spotify refuse (plus disponible) affiche maintenant un message clair, après un second essai.
 - « Quitter Potify » ferme aussi le navigateur caché, même s'il venait d'un lancement précédent : la musique s'arrête vraiment.
+- Le navigateur qui joue le son est rattaché à Potify : si Potify s'arrête, même depuis le Gestionnaire des tâches, la musique s'arrête avec lui. Le Gestionnaire des tâches le range sous Potify.
 
 ### Navigateur mieux trouvé
 - Potify cherche aussi Chrome, Edge et Brave là où Windows les a enregistrés, pas seulement dans les dossiers habituels. S'il n'en trouve aucun, il dit quoi installer.

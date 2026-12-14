@@ -290,6 +290,8 @@ impl Browser {
             }
             let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
             let mut child = launch(&exe, &profile)?;
+            #[cfg(windows)]
+            tie_to_potify(&child);
             launches += 1;
             let _ = std::fs::write(profile.join("potify.pid"), child.id().to_string());
             // Waits for the DevTools port. A browser that quits at once without one handed its
@@ -344,6 +346,38 @@ fn profile_busy(profile: &Path) -> bool {
 const OFF_SCREEN: &[&str] = &["--window-position=-32000,-32000"];
 #[cfg(not(windows))]
 const OFF_SCREEN: &[&str] = &[];
+
+/// Ties the browser to Potify (Windows): it is put in a job that Windows closes, with every
+/// process in it, when Potify ends, even killed from the Task Manager. The music never goes on in
+/// a browser left behind, and the Task Manager shows the browser under Potify.
+#[cfg(windows)]
+fn tie_to_potify(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    // The job's handle stays open as long as Potify runs (never closed: Windows closes it).
+    static JOB: OnceLock<isize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        job as isize
+    });
+    let ok = job != 0 && unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) } != 0;
+    crate::log::log(if ok { "navigateur rattaché à Potify (fermé avec lui)" } else { "navigateur non rattaché à Potify" });
+}
 
 /// The id of the browser process listening on `port`, asked to the browser itself.
 /// On Windows its windows belong to that process, which is not always the one Potify launched.

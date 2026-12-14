@@ -31,5 +31,5 @@ opt-level = 3
 # The icon by the clock (Windows): Potify keeps playing with its window closed.
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
