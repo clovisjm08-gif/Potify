@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "Client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
@@ -24,7 +24,8 @@ embed-resource = "3"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 opt-level = 3
 

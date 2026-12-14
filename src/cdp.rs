@@ -335,8 +335,31 @@ impl Browser {
 fn start_webview2() -> Result<Browser, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let profile = data_dir().join("webview2-profile");
+    // A player host still closing (Potify started again right after quitting) holds the profile:
+    // the new one would stop at once. It is waited for a few seconds.
+    let waited = Instant::now();
+    while profile_busy(&profile.join("EBWebView")) && waited.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(300));
+    }
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            crate::log::log(&format!("lecteur intégré : nouvel essai ({last})"));
+            thread::sleep(Duration::from_secs(2));
+        }
+        match start_webview2_once(&exe, &profile) {
+            Ok(b) => return Ok(b),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+#[cfg(windows)]
+fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
+    let _ = std::fs::remove_file(data_dir().join("webview2-host.log"));
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
-    let mut child = Command::new(&exe)
+    let mut child = Command::new(exe)
         .arg(crate::webhost::ARG)
         .arg(port.to_string())
         .arg(&profile)
@@ -353,7 +376,9 @@ fn start_webview2() -> Result<Browser, String> {
             return Ok(Browser { port, pid: Some(child.id()), child: Some(child) });
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("s'est arrêté ({status}) : WebView2 absent ?"));
+            let why = std::fs::read_to_string(data_dir().join("webview2-host.log")).unwrap_or_default();
+            let why = if why.trim().is_empty() { "WebView2 absent ?".to_owned() } else { why.trim().to_owned() };
+            return Err(format!("s'est arrêté ({status}) : {why}"));
         }
         if started.elapsed() > Duration::from_secs(25) {
             let _ = child.kill();

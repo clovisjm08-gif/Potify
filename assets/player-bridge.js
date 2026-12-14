@@ -548,6 +548,35 @@
       return true;
     },
 
+    // Where the sound goes (Potify's own pick, kept for the media elements the page makes later).
+    // -> {current, outputs: [{id, label}]}
+    'audio.outputs': async () => {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const outputs = all.filter(d => d.kind === 'audiooutput' && d.deviceId)
+        .map((d, i) => ({ id: d.deviceId, label: d.label || (d.deviceId === 'default' ? 'Sortie par défaut' : 'Sortie ' + (i + 1)) }));
+      return { current: window.__mspSink || 'default', outputs };
+    },
+    // {id} -> number of elements moved to that output.
+    'audio.setOutput': async a => {
+      window.__mspSink = a.id || 'default';
+      if (!window.__mspSinkPatched) {
+        window.__mspSinkPatched = true;
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+          const id = window.__mspSink;
+          const want = id === 'default' ? '' : id;
+          if (id && this.setSinkId && this.sinkId !== want) this.setSinkId(want).catch(() => {});
+          return play.apply(this, arguments);
+        };
+      }
+      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
+      let n = 0;
+      for (const el of els) {
+        if (el.setSinkId) { await el.setSinkId(window.__mspSink === 'default' ? '' : window.__mspSink); n++; }
+      }
+      return n;
+    },
+
     'volume.get': () => need().playback.getVolume(),
     'volume.set': a => need().playback.setVolume(a.level),
 

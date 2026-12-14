@@ -49,6 +49,9 @@ enum PageData {
     Artist(ArtistPage),
 }
 
+/// A Spotify Connect device: (id, name, type, active, this PC).
+type Device = (String, String, String, bool, bool);
+
 enum Msg {
     Started(Result<(), String>),
     SignedIn(bool, Option<String>),
@@ -59,6 +62,8 @@ enum Msg {
     Lyrics(String, Result<Option<Lyrics>, String>),
     Liked(String, bool),
     Volume(f32),
+    /// The Spotify Connect devices, the PC's sound outputs (id, name) and the one in use.
+    Outputs(Vec<Device>, Vec<(String, String)>, String),
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
     Toast(String),
@@ -148,6 +153,11 @@ pub struct PotifyApp {
     shuffle_choice: Option<bool>,
     volume: f32,
     volume_before_mute: f32,
+    /// The sound outputs (id, name) and the one chosen, read when the output menu opens.
+    outputs: Vec<(String, String)>,
+    output: String,
+    /// The account's Spotify Connect devices, read when the output menu opens.
+    devices: Vec<Device>,
     side: Side,
     toast: Option<(String, Instant)>,
     selected_row: Option<(String, usize)>,
@@ -205,6 +215,9 @@ impl PotifyApp {
             shuffle_choice: None,
             volume: 1.0,
             volume_before_mute: 1.0,
+            outputs: Vec::new(),
+            output: "default".into(),
+            devices: Vec::new(),
             side: Side::NowPlaying,
             toast: None,
             selected_row: None,
@@ -593,6 +606,18 @@ impl PotifyApp {
                         self.library = Some(Load::Loading);
                         self.run(|s| Msg::Library(s.library()));
                         self.run(|s| Msg::MyPlaylists(s.my_playlists()));
+                        // The sound output chosen last time.
+                        if let Ok(id) = std::fs::read_to_string(crate::cdp::data_dir().join("audio-output"))
+                            && !id.trim().is_empty() && id.trim() != "default" {
+                            let id = id.trim().to_owned();
+                            self.output = id.clone();
+                            self.run(move |s| {
+                                if let Err(e) = s.command("audio.setOutput", json!({"id": id})) {
+                                    crate::log::log(&format!("sortie du son enregistrée refusée : {e}"));
+                                }
+                                Msg::Toast(String::new())
+                            });
+                        }
                         self.run(|s| {
                             Msg::Volume(s.command("volume.get", json!({})).ok().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32)
                         });
@@ -627,6 +652,11 @@ impl PotifyApp {
                 }
                 Msg::Volume(v) => {
                     self.volume = v;
+                }
+                Msg::Outputs(devices, list, current) => {
+                    self.devices = devices;
+                    self.outputs = list;
+                    self.output = current;
                 }
                 Msg::Shuffle(on, applied) => {
                     if applied {
@@ -869,7 +899,13 @@ impl eframe::App for PotifyApp {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        if self.is_playing() {
+        // The progress bar moves only while it can be seen: no redraws with the window hidden by
+        // the clock or minimized (the music plays on in the integrated player).
+        #[cfg(windows)]
+        let shown = crate::tray::window_visible();
+        #[cfg(not(windows))]
+        let shown = true;
+        if self.is_playing() && shown && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
@@ -2230,6 +2266,74 @@ impl PotifyApp {
             }
             self.command("volume.set", json!({"level": self.volume}));
         }
+        // Where the sound goes: this PC or another Spotify device (the phone…), and on this PC,
+        // speakers, headphones…
+        let elsewhere = self.devices.iter().any(|d| d.3 && !d.4);
+        let out = icon_button(&mut rui, Icon::Speaker, 18.0, elsewhere || self.output != "default", "Sortie du son");
+        if out.clicked() {
+            self.devices.clear();
+            self.outputs.clear();
+            self.run(|s| {
+                let devices = s.devices().unwrap_or_else(|e| {
+                    crate::log::log(&format!("appareils Spotify illisibles : {e}"));
+                    Vec::new()
+                });
+                let v = s.command("audio.outputs", json!({})).unwrap_or_default();
+                let list = v["outputs"].as_array().into_iter().flatten()
+                    .filter_map(|o| Some((o["id"].as_str()?.to_owned(), o["label"].as_str()?.to_owned())))
+                    .collect();
+                Msg::Outputs(devices, list, v["current"].as_str().unwrap_or("default").to_owned())
+            });
+        }
+        let mut pick: Option<(String, String)> = None;
+        let mut device: Option<(String, String, bool)> = None;
+        egui::Popup::menu(&out).show(|ui| {
+            ui.set_min_width(280.0);
+            ui.label(RichText::new("Lire sur").strong());
+            if self.devices.is_empty() {
+                ui.label(RichText::new("Recherche des appareils…").color(SUBDUED));
+            }
+            let mut sorted: Vec<&Device> = self.devices.iter().collect();
+            sorted.sort_by_key(|d| !d.4);
+            for d in sorted {
+                let name = if d.4 { "Ce PC (Potify)".to_owned() } else { format!("{} ({})", d.1, device_kind(&d.2)) };
+                let label = if d.3 { format!("{name} — en lecture") } else { name.clone() };
+                if ui.selectable_label(d.3, label).clicked() && !d.3 {
+                    device = Some((d.0.clone(), name, d.4));
+                }
+            }
+            if !self.outputs.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Sortie du son de ce PC").strong());
+                for (id, name) in &self.outputs {
+                    if ui.selectable_label(*id == self.output, name).clicked() {
+                        pick = Some((id.clone(), name.clone()));
+                    }
+                }
+            }
+        });
+        if let Some((id, name, local)) = device {
+            crate::log::log(&format!("lecture transférée : {name}"));
+            self.run(move |s| match s.transfer(&id, local) {
+                Ok(()) => Msg::Toast(format!("Lecture sur : {name}")),
+                Err(e) => Msg::Toast(format!("Transfert impossible : {e}")),
+            });
+        }
+        if let Some((id, name)) = pick {
+            crate::log::log(&format!("sortie du son : {name}"));
+            self.output = id.clone();
+            let _ = std::fs::write(crate::cdp::data_dir().join("audio-output"), &id);
+            self.run(move |s| {
+                // The sound comes to this PC first, if another device had it.
+                if elsewhere {
+                    let _ = s.transfer("", true);
+                }
+                match s.command("audio.setOutput", json!({"id": id})) {
+                    Ok(_) => Msg::Toast(format!("Son sur : {name}")),
+                    Err(e) => Msg::Toast(format!("Sortie impossible : {e}")),
+                }
+            });
+        }
         rui.add_space(6.0);
         for (side, icon, tip) in [(Side::Queue, Icon::Queue, "File d'attente"), (Side::Lyrics, Icon::Lyrics, "Paroles"), (Side::NowPlaying, Icon::NowPlaying, "Vue « En cours de lecture »")] {
             if icon_button(&mut rui, icon, 18.0, self.side == side, tip).clicked() {
@@ -2290,5 +2394,20 @@ fn format_date(iso: &str) -> String {
             format!("{} {} {}", d.trim_start_matches('0'), MONTHS[mi], y)
         }
         _ => iso.to_owned(),
+    }
+}
+
+/// A Spotify Connect device type, in words.
+fn device_kind(kind: &str) -> &'static str {
+    match kind.to_ascii_lowercase().as_str() {
+        "smartphone" => "téléphone",
+        "computer" => "ordinateur",
+        "tablet" => "tablette",
+        "speaker" | "avr" | "stb" | "audio_dongle" => "enceinte",
+        "tv" => "télé",
+        "game_console" => "console",
+        "car" | "automobile" => "voiture",
+        "smartwatch" => "montre",
+        _ => "appareil",
     }
 }

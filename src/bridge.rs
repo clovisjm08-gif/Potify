@@ -18,6 +18,13 @@ use std::time::Duration;
 pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
 const BINDING: &str = "__mspHostPost";
 
+/// A style that stops the page's animations and transitions (the page is not looked at).
+const NO_MOTION: &str = "(() => { const add = () => { if (document.getElementById('__mspNoMotion')) return; \
+const st = document.createElement('style'); st.id = '__mspNoMotion'; \
+st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}'; \
+(document.head || document.documentElement).appendChild(st); }; \
+if (document.documentElement) add(); else document.addEventListener('DOMContentLoaded', add); })()";
+
 /// What the hidden Web Player is not allowed to load (Network.setBlockedURLs patterns).
 const BLOCKED: &[&str] = &[
     "*google-analytics.com*",
@@ -149,6 +156,13 @@ impl Bridge {
         if cdp.send("Network.enable", json!({})).is_ok() {
             let _ = cdp.send("Network.setBlockedURLs", json!({"urls": BLOCKED}));
         }
+        // The sound outputs' names and choice (a page sees them only with the microphone
+        // permission; nothing is ever recorded).
+        let _ = cdp.send("Browser.grantPermissions", json!({"origin": "https://open.spotify.com", "permissions": ["audioCapture"]}));
+        let _ = cdp.send("Browser.grantPermissions", json!({"origin": "https://open.spotify.com", "permissions": ["audioCapture", "speakerSelection"]}));
+        // No animations in the hidden page: nothing to draw while it plays (less processor).
+        let _ = cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": NO_MOTION}));
+        let _ = cdp.send("Runtime.evaluate", json!({"expression": NO_MOTION}));
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
         // The page may already be loaded (a browser kept from a previous launch).
         let url = self.current_url().unwrap_or_default();

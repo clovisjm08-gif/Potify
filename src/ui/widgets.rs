@@ -183,6 +183,8 @@ pub enum Icon {
     Saved,
     Pin,
     Pencil,
+    /// Where the sound goes: a loudspeaker box.
+    Speaker,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -350,6 +352,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Pencil => {
             painter.add(Shape::line(vec![p(-0.32, 0.32), p(-0.3, 0.12), p(0.2, -0.38), p(0.38, -0.2), p(-0.12, 0.3), p(-0.32, 0.32)], stroke));
+        }
+        Icon::Speaker => {
+            painter.rect_stroke(Rect::from_min_max(p(-0.3, -0.42), p(0.3, 0.42)), 0.08 * s, stroke, egui::StrokeKind::Middle);
+            painter.circle_stroke(p(0.0, 0.12), 0.15 * s, stroke);
+            painter.circle_filled(p(0.0, -0.22), 0.06 * s, color);
         }
         Icon::More => {
             for x in [-0.32, 0.0, 0.32] {

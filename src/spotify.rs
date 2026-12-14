@@ -737,6 +737,31 @@ impl Spotify {
         self.bridge.call("service.call", json!({"service": service, "method": method, "args": args}))
     }
 
+    /// The Spotify Connect devices of the account (this page, the phone, speakers…):
+    /// (id, name, type, active, local).
+    pub fn devices(&self) -> Result<Vec<(String, String, String, bool, bool)>, String> {
+        let v = self.service("ConnectDevicesAPI", "getDevices", json!([]))?;
+        Ok(v.as_array().into_iter().flatten().filter_map(|d| {
+            Some((
+                d["id"].as_str()?.to_owned(),
+                d["name"].as_str().unwrap_or("").to_owned(),
+                d["type"].as_str().unwrap_or("unknown").to_owned(),
+                d["isActive"].as_bool().unwrap_or(false),
+                d["isLocal"].as_bool().unwrap_or(false),
+            ))
+        }).collect())
+    }
+
+    /// Plays on that device from now on; `local`: this PC (the page) takes the playback back.
+    pub fn transfer(&self, id: &str, local: bool) -> Result<(), String> {
+        if local {
+            self.service("ConnectTransferAPI", "pullToLocalDevice", json!([{}]))?;
+        } else {
+            self.service("ConnectTransferAPI", "transferPlayback", json!([id, {"playOnTransfer": true}]))?;
+        }
+        Ok(())
+    }
+
     /// The playlists songs can be added to: the account's own and those it collaborates on,
     /// in the library's order (folders opened).
     pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {

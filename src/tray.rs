@@ -34,6 +34,12 @@ pub fn hide_window() {
     }
 }
 
+/// False while the window is hidden by the clock (nothing to draw then).
+pub fn window_visible() -> bool {
+    let h = HWND.load(Ordering::Relaxed);
+    h == 0 || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h as _) != 0 }
+}
+
 pub fn show_window() {
     let h = HWND.load(Ordering::Relaxed);
     if h != 0 {

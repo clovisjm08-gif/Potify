@@ -18,6 +18,7 @@ mod json;
 mod log;
 mod lyrics;
 mod models;
+mod single;
 mod spotify;
 #[cfg(windows)]
 mod tray;
@@ -38,6 +39,9 @@ fn main() -> eframe::Result<()> {
             webhost::run(port, profile);
             return Ok(());
         }
+    }
+    if !single::first() {
+        return Ok(());
     }
     log::init();
     let options = eframe::NativeOptions {
