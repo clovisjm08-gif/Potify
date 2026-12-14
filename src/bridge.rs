@@ -46,6 +46,8 @@ pub struct Bridge {
     paused: AtomicBool,
     /// The last state written to the journal (only changes are written).
     last_state: Mutex<String>,
+    /// The player's last state, for a resume that must check it took.
+    state: Mutex<Option<PlayerState>>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -63,6 +65,7 @@ impl Bridge {
             no_drm: AtomicBool::new(false),
             paused: AtomicBool::new(true),
             last_state: Mutex::new(String::new()),
+            state: Mutex::new(None),
             events,
             notify: Box::new(notify),
         })
@@ -115,6 +118,9 @@ impl Bridge {
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Page.enable", json!({}))?;
         let _ = cdp.send("Log.enable", json!({}));
+        // The window is hidden: the page is told it has the focus, so that it is not treated as
+        // a background page (throttled, or frozen while paused).
+        let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
         // The page may already be loaded (a browser kept from a previous launch).
         let url = self.current_url().unwrap_or_default();
@@ -265,6 +271,7 @@ impl Bridge {
     fn page_gone(&self, why: &str) {
         self.page.fetch_add(1, Ordering::Relaxed);
         let was_ready = self.ready.swap(false, Ordering::Relaxed);
+        *self.state.lock().unwrap() = None;
         for (_, tx) in self.pending.lock().unwrap().drain() {
             let _ = tx.send(Err(why.to_owned()));
         }
@@ -319,6 +326,7 @@ impl Bridge {
                     }
                     drop(last);
                     self.paused.store(s.is_paused, Ordering::Relaxed);
+                    *self.state.lock().unwrap() = Some(s.clone());
                     self.emit(PageEvent::State(s));
                 }
             }
@@ -327,6 +335,14 @@ impl Bridge {
                     self.emit(PageEvent::Queue(models::queue(&msg["queue"])));
                 }
             }
+            // The bridge's own diagnostics: what the player asked Spotify's servers, page errors,
+            // and whether the browser can decrypt the music.
+            "net" => crate::log::log(&format!(
+                "réseau : {} {} ({} octets, {} ms)",
+                msg["status"], msg["url"].as_str().unwrap_or_default(), msg["bytes"], msg["ms"]
+            )),
+            "jserror" => crate::log::log(&format!("page : erreur {}", msg["error"].as_str().unwrap_or_default())),
+            "drm" => crate::log::log(&format!("DRM : ok={} {}", msg["ok"], msg["error"].as_str().unwrap_or_default())),
             "error" => {
                 self.ready.store(false, Ordering::Relaxed);
                 eprintln!("bridge: {}", msg["error"]);
@@ -343,6 +359,18 @@ impl Bridge {
         self.paused.load(Ordering::Relaxed)
     }
 
+    /// The player's last state.
+    pub fn state(&self) -> Option<PlayerState> {
+        self.state.lock().unwrap().clone()
+    }
+
+    /// Wakes the page if the browser froze it (a hidden page, paused: Edge's sleeping tabs).
+    fn wake(&self) {
+        if let Ok(c) = self.cdp() {
+            let _ = c.send_timeout("Page.setWebLifecycleState", json!({"state": "active"}), Duration::from_secs(2));
+        }
+    }
+
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
         self.call_timeout(method, args, Duration::from_secs(20))
     }
@@ -351,6 +379,9 @@ impl Bridge {
         if !self.is_ready() {
             crate::log::log(&format!("commande {method} refusée : lecteur pas prêt"));
             return Err("le lecteur Spotify n'est pas prêt".into());
+        }
+        if method.starts_with("player.") {
+            self.wake();
         }
         let args_shown = args.clone();
         let page = self.page.load(Ordering::Relaxed);

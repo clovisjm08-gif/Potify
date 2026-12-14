@@ -782,7 +782,15 @@ impl PotifyApp {
     }
 
     fn toggle_play(&self) {
-        self.command(if self.is_playing() { "player.pause" } else { "player.resume" }, json!({}));
+        if self.is_playing() {
+            self.command("player.pause", json!({}));
+        } else {
+            crate::log::log("clic lecture : reprise");
+            self.run(|s| match s.resume() {
+                Ok(()) => Msg::Toast(String::new()),
+                Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
+            });
+        }
     }
 
     /// Plays `context`, or pauses/resumes it when it is the one playing.

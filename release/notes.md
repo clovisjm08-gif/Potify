@@ -9,6 +9,11 @@
 - Si la fenêtre du lecteur web est fermée, Potify attend que le navigateur ait vraiment fini de se fermer avant de le relancer. Avant, il relançait trop tôt, le nouveau navigateur s'arrêtait aussitôt et Potify restait sur « Démarrage du lecteur… ».
 - La musique en cours reprend une fois le lecteur relancé.
 
+### Correction : le bouton Lecture ne relançait pas le dernier titre
+- Au démarrage, le lecteur web affiche le dernier titre écouté, en pause, mais « reprendre » ne le jouait pas. Si rien ne démarre, Potify relance maintenant ce titre là où il s'était arrêté.
+- La page du lecteur, cachée, n'est plus mise en veille par le navigateur (Edge) : les commandes ne restent plus sans réponse.
+- Le journal note aussi ce que le lecteur demande aux serveurs de Spotify, pour trouver plus vite la cause d'un souci.
+
 ### 💻 Windows — `Potify-Windows.zip`
 Client Spotify pour PC, écrit en Rust, à l'allure de Spotify desktop.
 1. Extraire le zip, lancer `Potify.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).

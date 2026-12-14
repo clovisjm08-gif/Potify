@@ -78,7 +78,16 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
         if e.id == *show {
             show_window();
         } else if e.id == *play {
-            command(if spotify.bridge.is_paused() { "player.resume" } else { "player.pause" });
+            if spotify.bridge.is_paused() {
+                let s = spotify.clone();
+                thread::spawn(move || {
+                    if let Err(e) = s.resume() {
+                        eprintln!("tray resume: {e}");
+                    }
+                });
+            } else {
+                command("player.pause");
+            }
         } else if e.id == *next {
             command("player.next");
         } else if e.id == *prev {

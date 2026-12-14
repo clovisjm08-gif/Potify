@@ -625,6 +625,10 @@ impl Spotify {
     // --- Playback (through the page) ------------------------------------------------
 
     pub fn play(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>) -> Result<(), String> {
+        self.play_at(context_uri, track_uri, index, 0)
+    }
+
+    fn play_at(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>, position_ms: i64) -> Result<(), String> {
         let mut args = json!({"contextUri": context_uri});
         if let Some(t) = track_uri {
             args["trackUri"] = json!(t);
@@ -632,7 +636,37 @@ impl Spotify {
         if let Some(i) = index {
             args["index"] = json!(i);
         }
+        if position_ms > 0 {
+            args["positionMs"] = json!(position_ms);
+        }
         self.bridge.call_timeout("player.play", args, Duration::from_secs(30)).map(|_| ())
+    }
+
+    /// Resumes the song shown. Just after the Web Player opened, the song it shows is the one
+    /// Spotify remembers from last time (here or on another device): "resume" answers ok but
+    /// plays nothing, as the page's device has not played anything yet. When the player is
+    /// still paused a moment later, the same song is played again from the same place.
+    pub fn resume(&self) -> Result<(), String> {
+        let before = self.bridge.state();
+        let resumed = self.bridge.call_timeout("player.resume", json!({}), Duration::from_secs(6));
+        if resumed.is_ok() {
+            for _ in 0..15 {
+                if self.bridge.state().is_some_and(|s| !s.is_paused) {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let Some(s) = self.bridge.state().or(before) else { return resumed.map(|_| ()) };
+        let Some(item) = s.item.as_ref().filter(|i| !i.uri.is_empty()) else { return resumed.map(|_| ()) };
+        let context = s.context_uri.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| item.uri.clone());
+        let track = (context != item.uri).then_some(item.uri.as_str());
+        crate::log::log(&format!(
+            "la reprise n'a rien lancé ({}) : le titre est relancé à {} s",
+            match &resumed { Ok(_) => "toujours en pause".to_owned(), Err(e) => e.clone() },
+            s.position_ms / 1000
+        ));
+        self.play_at(&context, track, None, s.position_ms)
     }
 
     /// A player command. The page refuses some while its player is not set up yet ("No such device"
