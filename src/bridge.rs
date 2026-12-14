@@ -18,6 +18,25 @@ use std::time::Duration;
 pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
 const BINDING: &str = "__mspHostPost";
 
+/// What the hidden Web Player is not allowed to load (Network.setBlockedURLs patterns).
+const BLOCKED: &[&str] = &[
+    "*google-analytics.com*",
+    "*analytics.google.com*",
+    "*googletagmanager.com*",
+    "*doubleclick.net*",
+    "*googlesyndication.com*",
+    "*google.*/ads/*",
+    "*cookielaw.org*",
+    "*gstatic.com/cv/js/sender*",
+    "*gstatic.com/cast/*",
+    "*gstatic.com/eureka/*",
+    "*canvaz.scdn.co*",
+    "*.cnvs.mp4*",
+    "*i.scdn.co/image/*",
+    "*image-cdn-*.spotifycdn.com*",
+    "*mosaic.scdn.co*",
+];
+
 #[derive(Debug, Clone)]
 pub enum PageEvent {
     /// The bridge found the player in the page: commands work.
@@ -124,6 +143,12 @@ impl Bridge {
         // The window is hidden: the page is told it has the focus, so that it is not treated as
         // a background page (throttled, or frozen while paused).
         let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
+        // Lighter: what the hidden page loads for nothing (trackers, cookie banner, Chromecast,
+        // the songs' looping videos, cover images Potify draws itself) is not loaded at all.
+        // Nothing the music needs (player, licence, audio files, sign-in with its captcha).
+        if cdp.send("Network.enable", json!({})).is_ok() {
+            let _ = cdp.send("Network.setBlockedURLs", json!({"urls": BLOCKED}));
+        }
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
         // The page may already be loaded (a browser kept from a previous launch).
         let url = self.current_url().unwrap_or_default();
