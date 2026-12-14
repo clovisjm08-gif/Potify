@@ -250,6 +250,7 @@ impl PotifyApp {
     }
 
     fn play(&self, context: String, track: Option<String>, index: Option<usize>) {
+        crate::log::log(&format!("clic lecture : {context} titre={track:?} position={index:?}"));
         *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
         let shuffle = self.shuffle_choice;
         self.run(move |s| match s.play(&context, track.as_deref(), index) {
@@ -290,7 +291,9 @@ impl PotifyApp {
     }
 
     fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        let text = text.into();
+        crate::log::log(&format!("message affiché : {text}"));
+        self.toast = Some((text, Instant::now()));
     }
 
     // --- Playlists ------------------------------------------------------------------

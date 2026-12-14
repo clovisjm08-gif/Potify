@@ -212,7 +212,9 @@ impl Browser {
              ou indique son chemin dans la variable POTIFY_CHROME.",
         )?;
         let profile = profile_dir();
+        crate::log::log(&format!("navigateur : {}", exe.display()));
         if let Some(port) = running_port(&profile) {
+            crate::log::log("navigateur déjà ouvert, réutilisé");
             let pid = std::fs::read_to_string(profile.join("potify.pid")).ok().and_then(|p| p.trim().parse().ok());
             return Ok(Browser { port, pid, child: None });
         }

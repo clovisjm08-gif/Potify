@@ -40,6 +40,8 @@ pub struct Bridge {
     ready: AtomicBool,
     /// The player's last state, kept here too: the tray reads it while the window is hidden.
     paused: AtomicBool,
+    /// The last state written to the journal (only changes are written).
+    last_state: Mutex<String>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -55,6 +57,7 @@ impl Bridge {
             page: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             paused: AtomicBool::new(true),
+            last_state: Mutex::new(String::new()),
             events,
             notify: Box::new(notify),
         })
@@ -81,7 +84,10 @@ impl Bridge {
             }
             match self.start_once() {
                 Ok(()) => return Ok(()),
-                Err(e) => last = e,
+                Err(e) => {
+                    crate::log::log(&format!("démarrage du lecteur, essai {} : {e}", attempt + 1));
+                    last = e
+                }
             }
         }
         Err(last)
@@ -103,6 +109,7 @@ impl Bridge {
         *self.cdp.lock().unwrap() = Some(cdp.clone());
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Page.enable", json!({}))?;
+        let _ = cdp.send("Log.enable", json!({}));
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
         // The page may already be loaded (a browser kept from a previous launch).
         let url = self.current_url().unwrap_or_default();
@@ -164,6 +171,7 @@ impl Bridge {
     }
 
     fn on_url(self: &Arc<Self>, url: &str) {
+        crate::log::log(&format!("page : {url}"));
         if url.starts_with("https://open.spotify.com") {
             let me = self.clone();
             thread::spawn(move || {
@@ -199,7 +207,34 @@ impl Bridge {
                     }
                 });
             }
-            "Inspector.detached" | "Inspector.targetCrashed" => self.page_gone("le navigateur s'est fermé"),
+            "Inspector.detached" | "Inspector.targetCrashed" => {
+                crate::log::log(&format!("navigateur : {method}"));
+                self.page_gone("le navigateur s'est fermé")
+            }
+            // What the Web Player itself complains about (a song that does not load, DRM...).
+            "Runtime.exceptionThrown" => {
+                let d = &params["exceptionDetails"];
+                let text = d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or_default();
+                crate::log::log(&format!("page : exception {text}"));
+            }
+            "Runtime.consoleAPICalled" if matches!(params["type"].as_str(), Some("error" | "warning")) => {
+                let args: Vec<String> = params["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|a| a["value"].as_str().map(str::to_owned).or_else(|| a["description"].as_str().map(str::to_owned)).unwrap_or_else(|| a["value"].to_string()))
+                    .collect();
+                crate::log::log(&format!("page : console.{} {}", params["type"].as_str().unwrap_or_default(), args.join(" ")));
+            }
+            "Log.entryAdded" if matches!(params["entry"]["level"].as_str(), Some("error" | "warning")) => {
+                let e = &params["entry"];
+                crate::log::log(&format!(
+                    "page : {} {} {}",
+                    e["source"].as_str().unwrap_or_default(),
+                    e["text"].as_str().unwrap_or_default(),
+                    e["url"].as_str().unwrap_or_default()
+                ));
+            }
             _ => {}
         }
     }
@@ -229,6 +264,7 @@ impl Bridge {
         let Ok(msg) = serde_json::from_str::<Value>(raw) else { return };
         match msg["type"].as_str().unwrap_or_default() {
             "ready" => {
+                crate::log::log("lecteur web prêt (bridge injecté)");
                 self.ready.store(true, Ordering::Relaxed);
                 self.emit(PageEvent::Ready);
             }
@@ -245,6 +281,20 @@ impl Bridge {
             }
             "state" => {
                 if let Some(s) = models::player_state(&msg["state"]) {
+                    let summary = format!(
+                        "état : {} pause={} chargement={} durée={} ms titre={}",
+                        s.context_uri.as_deref().unwrap_or("-"),
+                        s.is_paused,
+                        s.is_buffering,
+                        s.duration_ms,
+                        s.item.as_ref().map(|i| i.name.as_str()).unwrap_or("aucun")
+                    );
+                    let mut last = self.last_state.lock().unwrap();
+                    if *last != summary {
+                        crate::log::log(&summary);
+                        *last = summary;
+                    }
+                    drop(last);
                     self.paused.store(s.is_paused, Ordering::Relaxed);
                     self.emit(PageEvent::State(s));
                 }
@@ -257,6 +307,7 @@ impl Bridge {
             "error" => {
                 self.ready.store(false, Ordering::Relaxed);
                 eprintln!("bridge: {}", msg["error"]);
+                crate::log::log(&format!("erreur du bridge : {}", msg["error"]));
             }
             _ => {}
         }
@@ -275,8 +326,10 @@ impl Bridge {
 
     pub fn call_timeout(&self, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
         if !self.is_ready() {
+            crate::log::log(&format!("commande {method} refusée : lecteur pas prêt"));
             return Err("le lecteur Spotify n'est pas prêt".into());
         }
+        let args_shown = args.clone();
         let page = self.page.load(Ordering::Relaxed);
         let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = channel();
@@ -292,6 +345,7 @@ impl Bridge {
         match sent {
             Ok(r) if r["result"]["value"] == false => {
                 self.pending.lock().unwrap().remove(&id);
+                crate::log::log(&format!("commande {method} : bridge absent de la page"));
                 return Err("le bridge n'est pas dans cette page".into());
             }
             Err(e) => {
@@ -302,6 +356,19 @@ impl Bridge {
         }
         let r = rx.recv_timeout(timeout).map_err(|_| format!("{method} : délai dépassé"));
         self.pending.lock().unwrap().remove(&id);
-        r?
+        let r = r.and_then(|r| r);
+        let quiet = matches!(method, "token.get" | "gql.query" | "player.state" | "player.queue" | "volume.get");
+        match &r {
+            Err(e) => crate::log::log(&format!("commande {method} {shown} -> ERREUR {e}", shown = short(&args_shown))),
+            Ok(v) if !quiet => crate::log::log(&format!("commande {method} {} -> ok {}", short(&args_shown), short(v))),
+            _ => {}
+        }
+        r
     }
+}
+
+/// A value cut short for the journal.
+fn short(v: &Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 200 { format!("{}…", s.chars().take(200).collect::<String>()) } else { s }
 }

@@ -15,6 +15,7 @@ mod bridge;
 mod cdp;
 mod icon;
 mod json;
+mod log;
 mod lyrics;
 mod models;
 mod spotify;
@@ -25,6 +26,7 @@ mod winhide;
 mod ui;
 
 fn main() -> eframe::Result<()> {
+    log::init();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Potify")

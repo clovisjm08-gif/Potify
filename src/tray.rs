@@ -49,11 +49,12 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
     let play = MenuItem::new("Lecture / Pause", true, None);
     let next = MenuItem::new("Titre suivant", true, None);
     let prev = MenuItem::new("Titre précédent", true, None);
+    let journal = MenuItem::new("Ouvrir le journal (diagnostic)", true, None);
     let quit = MenuItem::new("Quitter Potify", true, None);
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
-    menu.append_items(&[&show, &sep, &play, &next, &prev, &sep2, &quit]).ok()?;
+    menu.append_items(&[&show, &sep, &play, &next, &prev, &sep2, &journal, &quit]).ok()?;
     let icon = Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok()?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -63,9 +64,9 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
         .build()
         .map_err(|e| eprintln!("tray: {e}"))
         .ok()?;
-    let ids = (show.id().clone(), play.id().clone(), next.id().clone(), prev.id().clone(), quit.id().clone());
+    let ids = (show.id().clone(), play.id().clone(), next.id().clone(), prev.id().clone(), journal.id().clone(), quit.id().clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-        let (show, play, next, prev, quit) = &ids;
+        let (show, play, next, prev, journal, quit) = &ids;
         let command = |method: &'static str| {
             let s = spotify.clone();
             thread::spawn(move || {
@@ -82,6 +83,9 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
             command("player.next");
         } else if e.id == *prev {
             command("player.previous");
+        } else if e.id == *journal {
+            // Shows the file selected in the Explorer, ready to drag into a message.
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", crate::log::path().display())).spawn();
         } else if e.id == *quit {
             spotify.bridge.shutdown();
             std::process::exit(0);
