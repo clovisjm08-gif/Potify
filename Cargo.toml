@@ -1,10 +1,10 @@
 [package]
 name = "potify-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
-repository = "https://github.com/amorish/Potify"
+repository = "https://github.com/clovisjm08-gif/Potify"
 
 [dependencies]
 dirs = "7.0.0"

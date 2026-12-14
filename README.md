@@ -7,6 +7,24 @@ inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au c
 C'est un portage pour PC de [Potify](https://github.com/amorish/Potify) (Android), lui-même
 dérivé de [Myspoti](https://github.com/kota-zo/myspoti), Orpheon et Revera.
 
+![Accueil](screenshots/home.png)
+
+## Télécharger
+
+Tout est sur la page [**Releases**](https://github.com/clovisjm08-gif/Potify/releases/latest) :
+
+| Fichier | Pour | Installation |
+|---|---|---|
+| `Potify-Windows.zip` | **PC Windows** 10 / 11 (64 bits) | Extraire, lancer `Potify.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
+| `Potify-Android.apk` | **Téléphone Android** | L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source. Ouvrir le fichier sur le téléphone et autoriser l'installation. |
+
+Le dépôt contient le code de la version PC (Rust) ; le code de la version Android est celui de
+[amorish/Potify](https://github.com/amorish/Potify), à la version indiquée dans chaque release.
+
+| Page de playlist | Recherche |
+|---|---|
+| ![Playlist](screenshots/pl.png) | ![Recherche](screenshots/search.png) |
+
 ## Comment ça marche
 
 Le son de Spotify est protégé par **Widevine**, que seul un vrai navigateur possède. Potify Desktop
