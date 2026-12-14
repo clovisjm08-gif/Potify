@@ -1,0 +1,99 @@
+# Potify Desktop (Rust)
+
+Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
+inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
+« En cours de lecture » / paroles / file d'attente à droite, barre de lecture en bas.
+
+C'est un portage pour PC de [Potify](https://github.com/amorish/Potify) (Android), lui-même
+dérivé de [Myspoti](https://github.com/kota-zo/myspoti), Orpheon et Revera.
+
+## Comment ça marche
+
+Le son de Spotify est protégé par **Widevine**, que seul un vrai navigateur possède. Potify Desktop
+reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`) :
+
+1. Au lancement, Potify démarre **Google Chrome** (ou Microsoft Edge / Brave) avec un profil
+   dédié et ouvre le lecteur web Spotify dedans. C'est cette fenêtre qui joue le son ; elle est
+   réduite automatiquement.
+2. Potify pilote cette page par le **Chrome DevTools Protocol** et y injecte le *player bridge*
+   de Myspoti (`assets/player-bridge.js`, inchangé) : lecture, pause, saut, aléatoire, répétition,
+   volume, file d'attente, titres likés…
+3. Les lectures du catalogue (accueil, recherche, albums, playlists, artistes, bibliothèque)
+   partent directement vers l'API GraphQL de Spotify avec les identifiants du lecteur web
+   (portage de `SpotifyHttp` / `HttpGql`). La table des opérations GraphQL se met à jour seule
+   quand Spotify publie une nouvelle version (portage de `GqlOpsUpdater`).
+4. Les paroles viennent de Spotify (synchronisées) ou, à défaut, de **LRCLIB**.
+
+## Fonctionnalités
+
+- Interface calquée sur Spotify desktop : police grasse (Figtree), grande barre de recherche
+  centrée, en-têtes teintés de la couleur de la pochette, grille de raccourcis sur l'accueil.
+- Accueil avec les raccourcis récents et les étagères personnalisées (« Tout afficher »).
+- Recherche instantanée : titres, artistes, albums, playlists.
+- Pages album, playlist, Titres likés (tableau « # / Titre / Album / Ajouté le / durée »),
+  page artiste (bannière, populaires, discographie, artistes similaires, « À propos »).
+- Bibliothèque avec filtres Playlists / Artistes / Albums et recherche intégrée.
+- **Playlists modifiables** : créer (bouton + de la bibliothèque), renommer, changer la
+  description, supprimer ; clic droit sur un titre → « Ajouter à la playlist » / « Retirer
+  de cette playlist ».
+- **Windows** : fermer la fenêtre la cache et la musique continue ; l'icône près de l'horloge
+  propose Lecture/Pause, Suivant, Précédent, Afficher Potify et **Quitter Potify**.
+- Barre de lecture : pochette, ⊕ (ajouter aux Titres likés), aléatoire, précédent, lecture/pause, suivant, répétition
+  (off / contexte / titre), barre de progression cliquable, volume.
+- Panneau droit : vue « En cours de lecture », **paroles synchronisées** (cliquer une ligne
+  pour s'y rendre), file d'attente (double-clic pour sauter à un titre).
+- Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
+  copier le lien.
+- Raccourcis : `Espace` lecture/pause, `Ctrl+L` recherche, `Alt+←` / `Alt+→` navigation.
+
+## Prérequis
+
+- **Rust** 1.85 ou plus récent (`rustup`, édition 2024).
+- **Google Chrome**, **Microsoft Edge** ou **Brave** installé (avec Widevine — Chromium « nu »
+  ne lit pas la musique). Un autre chemin peut être imposé par la variable `POTIFY_CHROME`.
+- Linux : les bibliothèques de fenêtrage habituelles (`libxkbcommon-x11`, `libGL`/`libEGL`,
+  ou Wayland).
+
+## Compiler et lancer
+
+```bash
+cargo run --release
+```
+
+Le binaire se trouve ensuite dans `target/release/potify-desktop` (`.exe` sous Windows).
+
+Au premier lancement, la fenêtre du navigateur s'ouvre sur la page de connexion de Spotify :
+connecte-toi dedans, Potify continue tout seul. Le bouton 🌐 en haut à droite affiche ou réduit
+cette fenêtre à tout moment. Les données (profil du navigateur, identifiant d'appareil, table
+GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `PotifyDesktop`.
+
+## Organisation du code
+
+| Fichier | Rôle | Origine Kotlin |
+|---|---|---|
+| `src/cdp.rs` | lancement du navigateur, connexion DevTools | `host-cdp/CdpHost.kt` |
+| `src/bridge.rs` | appels / événements du bridge injecté | `api-spotify/bridge/Bridge.kt` |
+| `src/spotify.rs` | jetons, GraphQL, catalogue, bibliothèque, paroles | `gql/Gql.kt`, `SpotifyContent.kt`, `SpotifyLibrary.kt`, `SpotifyMore.kt`, `GqlOpsUpdater.kt` |
+| `src/models.rs` | modèles et lecture du JSON de Spotify | `Mappers.kt`, `api/Media.kt` |
+| `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
+| `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
+| `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
+| `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |
+| `src/tray.rs` | icône de la zone de notification (Windows) | — |
+
+Tests : `cargo test`.
+
+## Licence et crédits
+
+**GPL-3.0-only** (voir `LICENSE`), comme le projet d'origine. Toute redistribution doit rester
+sous GPL-3.0 avec son code source complet et garder ces crédits :
+
+- [Myspoti](https://github.com/kota-zo/myspoti) — origine du bridge, de la table GraphQL et du
+  code porté ;
+- [Orpheon](https://github.com/kota-zo/Orpheon), [Revera](https://github.com/caruno-git/Revera) ;
+- [Potify](https://github.com/amorish/Potify) ;
+- police [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License 1.1,
+  `assets/fonts/OFL.txt`).
+
+Potify n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
+respecte les conditions d'utilisation de Spotify.

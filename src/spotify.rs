@@ -1,0 +1,904 @@
+// Potify Desktop — GPL-3.0-only.
+// Port of Myspoti's SpotifyHttp / HttpGql / GqlOpsUpdater and of the read side of its Spotify API
+// (SpotifyContent.kt, SpotifyLibrary.kt, SpotifyMore.kt) — https://github.com/kota-zo/myspoti, GPL-3.0.
+//
+// Reads go straight to Spotify over HTTP with the Web Player's credentials (the web token comes
+// from the page, the client token is minted here); playback goes through the page (bridge).
+
+use crate::bridge::Bridge;
+use crate::json::JsonPath;
+use crate::models::*;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+const BUNDLED_OPS: &str = include_str!("../assets/gql-ops.json");
+const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+#[derive(Clone)]
+struct WebToken {
+    access: String,
+    expires_at_ms: i64,
+    client_id: String,
+    app_version: String,
+    anonymous: bool,
+}
+
+#[derive(Clone)]
+struct ClientToken {
+    value: String,
+    expires_at_ms: i64,
+    client_id: String,
+}
+
+pub struct Spotify {
+    pub bridge: Arc<Bridge>,
+    agent: ureq::Agent,
+    ops: RwLock<HashMap<String, String>>,
+    web: Mutex<Option<WebToken>>,
+    client: Mutex<Option<ClientToken>>,
+    device_id: String,
+    language: String,
+    username: Mutex<Option<String>>,
+}
+
+fn parse_ops(text: &str) -> Option<HashMap<String, String>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let ops = v.get("operations")?.as_object()?;
+    Some(ops.iter().filter_map(|(k, o)| Some((k.clone(), o.get("hash")?.as_str()?.to_owned()))).collect())
+}
+
+fn ops_cache() -> PathBuf {
+    crate::cdp::data_dir().join("gql-ops.json")
+}
+
+/// The id this install announces when it mints its client token, kept across launches.
+fn device_id() -> String {
+    let path = crate::cdp::data_dir().join("device-id");
+    if let Ok(id) = std::fs::read_to_string(&path)
+        && id.trim().len() >= 16 {
+            return id.trim().to_owned();
+        }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let _ = std::fs::write(&path, &id);
+    id
+}
+
+fn is_mutation(name: &str) -> bool {
+    const P: [&str; 15] = [
+        "add", "remove", "move", "update", "delete", "set", "Set", "create", "follow", "unfollow", "pin", "unpin", "edit", "save", "ban",
+    ];
+    P.iter().any(|p| name.strip_prefix(p).is_some_and(|r| r.chars().next().is_some_and(char::is_uppercase)))
+}
+
+fn sys_language() -> String {
+    for var in ["LC_ALL", "LANG", "LANGUAGE"] {
+        if let Ok(v) = std::env::var(var) {
+            let l: String = v.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            if l.len() == 2 {
+                return l;
+            }
+        }
+    }
+    "fr".into()
+}
+
+impl Spotify {
+    pub fn new(bridge: Arc<Bridge>) -> Arc<Spotify> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .user_agent(USER_AGENT)
+            // The system's certificates: a network behind an inspecting proxy keeps working.
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            .build()
+            .into();
+        let ops = std::fs::read_to_string(ops_cache())
+            .ok()
+            .and_then(|t| parse_ops(&t))
+            .or_else(|| parse_ops(BUNDLED_OPS))
+            .unwrap_or_default();
+        let me = Arc::new(Spotify {
+            bridge,
+            agent,
+            ops: RwLock::new(ops),
+            web: Mutex::new(None),
+            client: Mutex::new(None),
+            device_id: device_id(),
+            language: sys_language(),
+            username: Mutex::new(None),
+        });
+        let updater = me.clone();
+        thread::spawn(move || updater.refresh_ops());
+        me
+    }
+
+    /// Forgets the account's token (another account signed in).
+    pub fn forget_account(&self) {
+        *self.web.lock().unwrap() = None;
+        *self.username.lock().unwrap() = None;
+    }
+
+    // --- Credentials -----------------------------------------------------------
+
+    fn web_token(&self) -> Result<WebToken, String> {
+        let mut web = self.web.lock().unwrap();
+        if let Some(w) = web.as_ref().filter(|w| w.expires_at_ms - now_ms() > 60_000) {
+            return Ok(w.clone());
+        }
+        let t = self.bridge.call("token.get", Value::Null)?;
+        let field = |n: &str| t.str_at(n).ok_or_else(|| format!("token.get : pas de {n}"));
+        let w = WebToken {
+            access: field("accessToken")?,
+            expires_at_ms: t.i64_at("expiresAtMs").ok_or("token.get : pas d'expiration")?,
+            client_id: field("clientId")?,
+            app_version: field("appVersion")?,
+            anonymous: t.bool_at("isAnonymous").unwrap_or(false),
+        };
+        *web = Some(w.clone());
+        Ok(w)
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.web_token().is_ok_and(|w| !w.anonymous)
+    }
+
+    fn client_token(&self, w: &WebToken) -> Result<String, String> {
+        let mut client = self.client.lock().unwrap();
+        if let Some(c) = client.as_ref().filter(|c| c.expires_at_ms - now_ms() > 3_600_000 && c.client_id == w.client_id) {
+            return Ok(c.value.clone());
+        }
+        let body = json!({"client_data": {
+            "client_version": w.app_version,
+            "client_id": w.client_id,
+            "js_sdk_data": {
+                "device_brand": "unknown", "device_model": "unknown",
+                "os": std::env::consts::OS, "os_version": "unknown",
+                "device_id": self.device_id, "device_type": "computer",
+            }
+        }});
+        let mut r = self
+            .agent
+            .post("https://clienttoken.spotify.com/v1/clienttoken")
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .send(body.to_string())
+            .map_err(|e| format!("clienttoken : {e}"))?;
+        let status = r.status().as_u16();
+        let v: Value = r.body_mut().read_json().map_err(|e| format!("clienttoken HTTP {status} : {e}"))?;
+        let granted = v.at("granted_token").ok_or(format!("clienttoken HTTP {status}"))?;
+        let c = ClientToken {
+            value: granted.str_at("token").ok_or("clienttoken : pas de jeton")?,
+            expires_at_ms: now_ms() + granted.i64_at("expires_after_seconds").unwrap_or(86_400) * 1000,
+            client_id: w.client_id.clone(),
+        };
+        *client = Some(c.clone());
+        Ok(c.value)
+    }
+
+    /// A request to `*.spotify.com` with the Web Player's credentials. Returns status and body.
+    fn send(&self, method: &str, url: &str, body: Option<String>) -> Result<(u16, String), String> {
+        for attempt in 0..2 {
+            let w = self.web_token()?;
+            let c = self.client_token(&w)?;
+            let headers = [
+                ("authorization", format!("Bearer {}", w.access)),
+                ("client-token", c),
+                ("app-platform", "WebPlayer".into()),
+                ("spotify-app-version", w.app_version.clone()),
+                ("accept", "application/json".into()),
+                ("accept-language", self.language.clone()),
+                ("origin", "https://open.spotify.com".into()),
+                ("referer", "https://open.spotify.com/".into()),
+            ];
+            let result = if method == "GET" {
+                let mut req = self.agent.get(url);
+                for (k, v) in &headers {
+                    req = req.header(*k, v);
+                }
+                req.call()
+            } else {
+                let mut req = self.agent.post(url);
+                for (k, v) in &headers {
+                    req = req.header(*k, v);
+                }
+                req.header("content-type", "application/json;charset=UTF-8").send(body.clone().unwrap_or_default())
+            };
+            let mut r = result.map_err(|e| e.to_string())?;
+            let status = r.status().as_u16();
+            let text = r.body_mut().read_to_string().unwrap_or_default();
+            if status == 401 {
+                *self.web.lock().unwrap() = None;
+                if attempt == 0 && method == "GET" {
+                    continue;
+                }
+            }
+            return Ok((status, text));
+        }
+        unreachable!()
+    }
+
+    fn get_json(&self, url: &str) -> Result<Option<Value>, String> {
+        let (code, text) = self.send("GET", url, None)?;
+        match code {
+            200 => serde_json::from_str(&text).map(Some).map_err(|e| e.to_string()),
+            204 | 404 => Ok(None),
+            _ => Err(format!("HTTP {code}")),
+        }
+    }
+
+    // --- GraphQL -----------------------------------------------------------------
+
+    fn hash(&self, name: &str) -> Result<String, String> {
+        self.ops.read().unwrap().get(name).cloned().ok_or_else(|| format!("{name} : opération inconnue"))
+    }
+
+    /// A persisted GraphQL operation, straight to api-partner; through the page when that fails.
+    pub fn gql(&self, name: &str, variables: Value) -> Result<Value, String> {
+        let hash = self.hash(name)?;
+        let body = json!({
+            "variables": variables,
+            "operationName": name,
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}},
+        });
+        let mutation = is_mutation(name);
+        let direct = self.send("POST", PATHFINDER, Some(body.to_string()));
+        let response = match direct {
+            Ok((200, text)) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?,
+            Ok((code, _)) if mutation && code >= 500 => return Err(format!("{name} : HTTP {code}")),
+            Err(e) if mutation => return Err(format!("{name} : {e}")),
+            _ => self.bridge.call(
+                "gql.query",
+                json!({"name": name, "operation": if mutation {"mutation"} else {"query"}, "hash": hash, "variables": variables}),
+            )?,
+        };
+        check_errors(name, &response)?;
+        Ok(response)
+    }
+
+    /// Keeps the operation table in step with Spotify's releases, from public files only: the
+    /// open.spotify.com page lists its JS bundles; each defines operations as `new X("name","query","hash")`.
+    fn refresh_ops(&self) {
+        let cache = ops_cache();
+        let checked = cache.with_extension("checked");
+        let fresh = std::fs::read_to_string(&checked)
+            .ok()
+            .and_then(|t| t.trim().parse::<i64>().ok())
+            .is_some_and(|t| now_ms() - t < 6 * 3_600_000);
+        if fresh {
+            return;
+        }
+        let get = |url: &str| -> Option<String> {
+            let mut r = self.agent.get(url).call().ok()?;
+            (r.status().as_u16() == 200).then(|| r.body_mut().with_config().limit(30 << 20).read_to_string().ok())?
+        };
+        let Some(html) = get("https://open.spotify.com/") else { return };
+        let bundle = regex::Regex::new(r#"https://open\.spotifycdn\.com/cdn/build/web-player/[^"']+?\.js"#).unwrap();
+        let op = regex::Regex::new(r#"new [\w$]+(?:\.[\w$]+)?\("(\w+)","(query|mutation|subscription)","([0-9a-f]{64})""#).unwrap();
+        let urls: std::collections::BTreeSet<String> = bundle.find_iter(&html).map(|m| m.as_str().to_owned()).collect();
+        let mut found = HashMap::new();
+        for url in &urls {
+            if let Some(js) = get(url) {
+                for c in op.captures_iter(&js) {
+                    found.insert(c[1].to_owned(), c[3].to_owned());
+                }
+            }
+        }
+        let known = self.ops.read().unwrap().len();
+        if found.len() < known / 2 {
+            return;
+        }
+        let mut ops = self.ops.write().unwrap();
+        ops.extend(found);
+        let table: serde_json::Map<String, Value> = ops.iter().map(|(k, h)| (k.clone(), json!({"hash": h}))).collect();
+        let _ = std::fs::write(&cache, json!({"operations": table}).to_string());
+        let _ = std::fs::write(&checked, now_ms().to_string());
+    }
+
+    // --- Reads ---------------------------------------------------------------------
+
+    pub fn username(&self) -> Result<String, String> {
+        if let Some(u) = self.username.lock().unwrap().clone() {
+            return Ok(u);
+        }
+        let p = self.gql("profileAttributes", json!({}))?;
+        let u = p.str_at("data.me.profile.username").ok_or("pas de nom d'utilisateur")?;
+        *self.username.lock().unwrap() = Some(u.clone());
+        Ok(u)
+    }
+
+    pub fn display_name(&self) -> Option<String> {
+        let p = self.gql("profileAttributes", json!({})).ok()?;
+        p.str_at("data.me.profile.name").or_else(|| p.str_at("data.me.profile.username"))
+    }
+
+    pub fn liked_songs_uri(&self) -> Result<String, String> {
+        Ok(format!("spotify:user:{}:collection", self.username()?))
+    }
+
+    pub fn home(&self) -> Result<HomeFeed, String> {
+        let home = self.gql(
+            "home",
+            json!({
+                "timeZone": local_time_zone(), "sp_t": "", "facet": "",
+                "sectionItemsLimit": 12, "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+                "includeEpisodeContentRatingsV2": true, "includeHomeChapterVideoCards": false,
+            }),
+        )?;
+        let home = entity(&home, "data.home")?;
+        let shelves = home.list("sectionContainer.sections.items").iter().filter_map(shelf).collect();
+        Ok(HomeFeed { shelves })
+    }
+
+    pub fn search(&self, query: &str) -> Result<SearchResults, String> {
+        let vars = |limit: i64| {
+            json!({
+                "searchTerm": query, "offset": 0, "limit": limit, "numberOfTopResults": limit,
+                "includeAudiobooks": true, "includeAuthors": true, "includePreReleases": false,
+                "includeAlbumPreReleases": false, "includeEpisodeContentRatingsV2": true,
+            })
+        };
+        let (t, ar, al, pl) = thread::scope(|s| {
+            let t = s.spawn(|| self.gql("searchTracks", vars(20)));
+            let ar = s.spawn(|| self.gql("searchArtists", vars(12)));
+            let al = s.spawn(|| self.gql("searchAlbums", vars(12)));
+            let pl = s.spawn(|| self.gql("searchPlaylists", vars(12)));
+            (t.join().unwrap(), ar.join().unwrap(), al.join().unwrap(), pl.join().unwrap())
+        });
+        if let (Err(e), Err(_), Err(_), Err(_)) = (&t, &ar, &al, &pl) {
+            return Err(e.clone());
+        }
+        let rows = |r: &Result<Value, String>, path: &str| r.as_ref().map(|v| v.list(path).to_vec()).unwrap_or_default();
+        Ok(SearchResults {
+            tracks: rows(&t, "data.searchV2.tracksV2.items").iter().filter_map(|i| track(i.at("item.data"), None)).collect(),
+            artists: rows(&ar, "data.searchV2.artists.items").iter().filter_map(|i| card(Some(i))).collect(),
+            albums: rows(&al, "data.searchV2.albumsV2.items")
+                .iter()
+                .filter_map(|i| album(i.at("data")).map(|a| {
+                    let mut c = album_card(&a);
+                    c.subtitle = Some(a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", "));
+                    c
+                }))
+                .collect(),
+            playlists: rows(&pl, "data.searchV2.playlists.items").iter().filter_map(|i| card(Some(i))).collect(),
+        })
+    }
+
+    pub fn album(&self, uri: &str) -> Result<TrackList, String> {
+        let mut tracks = Vec::new();
+        let mut offset = 0;
+        let mut info: Option<Album> = None;
+        loop {
+            let r = self.gql("getAlbum", json!({"uri": uri, "locale": "", "offset": offset, "limit": 50}))?;
+            let a = entity(&r, "data.albumUnion")?;
+            let cover = album(Some(a)).ok_or("album illisible")?;
+            let rows = a.list("tracksV2.items");
+            for row in rows {
+                if let Some(mut t) = track(row.at("track"), row.str_at("uid")) {
+                    if t.album.is_none() || t.album.as_ref().is_some_and(|x| x.images.is_empty()) {
+                        t.album = Some(AlbumRef { uri: cover.uri.clone(), name: cover.name.clone(), images: cover.images.clone() });
+                    }
+                    tracks.push(t);
+                }
+            }
+            let total = a.i64_at("tracksV2.totalCount").unwrap_or(0);
+            offset += rows.len() as i64;
+            info.get_or_insert(cover);
+            if rows.is_empty() || offset >= total || offset >= 500 {
+                break;
+            }
+        }
+        let a = info.unwrap_or_default();
+        let year = a.release_date.clone().unwrap_or_default().chars().take(4).collect::<String>();
+        let total_ms: i64 = tracks.iter().map(|t| t.duration_ms).sum();
+        let mut subtitle = a.artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ");
+        if !year.is_empty() {
+            subtitle.push_str(&format!(" • {year}"));
+        }
+        subtitle.push_str(&format!(" • {} titres, {}", tracks.len(), long_duration(total_ms)));
+        let mut footer = Vec::new();
+        if let Some(d) = &a.release_date {
+            footer.push(d.chars().take(10).collect());
+        }
+        footer.extend(a.copyrights.clone());
+        Ok(TrackList {
+            uri: a.uri.clone(),
+            kind_label: match a.kind.as_str() {
+                "SINGLE" => "Single",
+                "EP" => "EP",
+                "COMPILATION" => "Compilation",
+                _ => "Album",
+            }
+            .into(),
+            title: a.name.clone(),
+            subtitle,
+            description: None,
+            images: a.images.clone(),
+            total: a.track_count,
+            tracks,
+            footer,
+            is_album: true,
+            editable: false,
+            color: self.cover_color(&a.images),
+        })
+    }
+
+    pub fn playlist(&self, uri: &str) -> Result<TrackList, String> {
+        let head = self.gql(
+            "fetchPlaylist",
+            json!({"uri": uri, "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false, "includeEpisodeContentRatingsV2": true}),
+        )?;
+        let p = playlist(Some(entity(&head, "data.playlistV2")?)).ok_or("playlist illisible")?;
+        let editable = head.bool_at("data.playlistV2.currentUserCapabilities.canEditItems").unwrap_or(false);
+        let mut tracks = Vec::new();
+        let mut offset = 0;
+        loop {
+            let r = self.gql(
+                "fetchPlaylistContents",
+                json!({"uri": uri, "offset": offset, "limit": 100, "includeEpisodeContentRatingsV2": true}),
+            )?;
+            let content = entity(&r, "data.playlistV2")?.at("content");
+            let rows = content.list("items");
+            for row in rows {
+                if let Some(mut t) = playlist_item(row.at("itemV2.data"), row.str_at("uid")) {
+                    t.added_at = row.str_at("addedAt.isoString");
+                    tracks.push(t);
+                }
+            }
+            let total = content.i64_at("totalCount").unwrap_or(0);
+            offset += 100;
+            if rows.is_empty() || offset >= total || offset >= 2000 {
+                break;
+            }
+        }
+        let mut subtitle = p.owner.clone().unwrap_or_default();
+        if let Some(f) = p.followers.filter(|f| *f > 0) {
+            subtitle.push_str(&format!(" • {} sauvegardes", format_count(f)));
+        }
+        let total_ms: i64 = tracks.iter().map(|t| t.duration_ms).sum();
+        subtitle.push_str(&format!(" • {} titres, {}", p.track_count, long_duration(total_ms)));
+        Ok(TrackList {
+            uri: p.uri.clone(),
+            kind_label: "Playlist".into(),
+            title: p.name.clone(),
+            subtitle,
+            description: p.description.clone(),
+            images: p.images.clone(),
+            total: p.track_count,
+            tracks,
+            footer: vec![],
+            is_album: false,
+            editable,
+            color: self.cover_color(&p.images),
+        })
+    }
+
+    pub fn liked_songs(&self) -> Result<TrackList, String> {
+        let mut tracks = Vec::new();
+        let mut offset = 0;
+        let mut total;
+        loop {
+            let r = self.gql("fetchLibraryTracks", json!({"offset": offset, "limit": 50}))?;
+            let page = r.at("data.me.library.tracks");
+            let rows = page.list("items");
+            for row in rows {
+                let mut data = row.at("track.data").cloned().unwrap_or(json!({}));
+                if data.get("uri").is_none()
+                    && let (Some(u), Some(o)) = (row.str_at("track._uri"), data.as_object_mut()) {
+                        o.insert("uri".into(), Value::String(u));
+                    }
+                if let Some(mut t) = track(Some(&data), None) {
+                    t.added_at = row.str_at("addedAt.isoString");
+                    tracks.push(t);
+                }
+            }
+            total = page.i64_at("totalCount").unwrap_or(0);
+            offset += rows.len() as i64;
+            if rows.is_empty() || offset >= total || offset >= 2000 {
+                break;
+            }
+        }
+        let owner = self.display_name().unwrap_or_default();
+        Ok(TrackList {
+            uri: self.liked_songs_uri().unwrap_or_default(),
+            kind_label: "Playlist".into(),
+            title: "Titres likés".into(),
+            subtitle: format!("{owner} • {total} titres"),
+            description: None,
+            images: vec![],
+            total,
+            tracks,
+            footer: vec![],
+            is_album: false,
+            editable: false,
+            color: None,
+        })
+    }
+
+    pub fn artist(&self, uri: &str) -> Result<ArtistPage, String> {
+        let r = self.gql("queryArtistOverview", json!({"uri": uri, "locale": "", "preReleaseV2": false}))?;
+        let a = entity(&r, "data.artistUnion")?;
+        let mut base = artist(Some(a)).ok_or("artiste illisible")?;
+        base.verified = a.bool_at("profile.verified").unwrap_or(base.verified);
+        let header = images(a.list("headerImage.data.sources"));
+        let mut releases: Vec<MediaCard> = a
+            .list("discography.popularReleasesAlbums.items")
+            .iter()
+            .filter_map(|x| album(Some(x)).map(|al| album_card(&al)))
+            .collect();
+        if releases.is_empty() {
+            releases = a.list("discography.albums.items").iter().filter_map(|x| release(x).map(|al| album_card(&al))).collect();
+        }
+        Ok(ArtistPage {
+            header_image: best_image(&header, 1200),
+            biography: a.str_at("profile.biography.text").map(|b| strip_html(&b)).filter(|b| !b.is_empty()),
+            top_tracks: a
+                .list("discography.topTracks.items")
+                .iter()
+                .filter_map(|row| track(row.at("track"), row.str_at("uid")).map(|t| (t, row.i64_at("track.playcount"))))
+                .collect(),
+            releases,
+            appears_on: a.list("relatedContent.appearsOn.items").iter().filter_map(|x| release(x).map(|al| album_card(&al))).collect(),
+            related: a.list("relatedContent.relatedArtists.items").iter().filter_map(|x| artist(Some(x)).map(|ar| artist_card(&ar))).collect(),
+            artist: base,
+        })
+    }
+
+    pub fn library(&self) -> Result<Vec<LibraryItem>, String> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        loop {
+            let r = self.gql(
+                "libraryV3",
+                json!({
+                    "filters": [], "order": null, "textFilter": "",
+                    "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "CLIPS", "EVENTS"],
+                    "limit": 50, "offset": offset,
+                    "flatten": false, "expandedFolders": [], "folderUri": null, "includeFoldersWhenFlattening": true,
+                }),
+            )?;
+            let lib = entity(&r, "data.me.libraryV3")?;
+            let rows = lib.list("items");
+            for row in rows {
+                let Some(c) = card(row.at("item")) else { continue };
+                let is_folder = row.at("item.data").typename().as_deref() == Some("Folder");
+                let kind = if is_folder { MediaKind::Folder } else { c.kind };
+                let subtitle = match kind {
+                    MediaKind::Artist => Some("Artiste".into()),
+                    MediaKind::Collection => Some("Playlist".into()),
+                    k => Some(match &c.subtitle {
+                        Some(s) => format!("{} • {}", k.label(), s.trim_start_matches("De ")),
+                        None => k.label().to_owned(),
+                    }),
+                };
+                out.push(LibraryItem {
+                    uri: c.uri,
+                    kind,
+                    name: c.title,
+                    subtitle,
+                    images: c.images,
+                    pinned: row.bool_at("pinned").unwrap_or(false),
+                });
+            }
+            let total = lib.i64_at("totalCount").unwrap_or(0);
+            offset += rows.len() as i64;
+            if rows.is_empty() || offset >= total || offset >= 500 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
+    pub fn lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
+        if item.uri.starts_with("spotify:track:") {
+            let url = format!(
+                "https://spclient.wg.spotify.com/color-lyrics/v2/track/{}?format=json&vocalRemoval=false&market=from_token",
+                id_of(&item.uri)
+            );
+            if let Ok(Some(r)) = self.get_json(&url)
+                && let Some(l) = r.at("lyrics") {
+                    let synced = l.str_at("syncType").as_deref() != Some("UNSYNCED");
+                    let lines: Vec<LyricsLine> = l
+                        .list("lines")
+                        .iter()
+                        .map(|x| LyricsLine { start_ms: x.i64_at("startTimeMs").unwrap_or(0), text: x.str_at("words").unwrap_or_default() })
+                        .filter(|x| synced || !x.text.trim().is_empty())
+                        .collect();
+                    if !lines.is_empty() {
+                        let provider = l.str_at("providerDisplayName").or_else(|| l.str_at("provider")).unwrap_or_default();
+                        return Ok(Some(Lyrics { lines, synced, provider }));
+                    }
+                }
+        }
+        crate::lyrics::lrclib(&self.agent, item)
+    }
+
+    // --- Playback (through the page) ------------------------------------------------
+
+    pub fn play(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>) -> Result<(), String> {
+        let mut args = json!({"contextUri": context_uri});
+        if let Some(t) = track_uri {
+            args["trackUri"] = json!(t);
+        }
+        if let Some(i) = index {
+            args["index"] = json!(i);
+        }
+        self.bridge.call_timeout("player.play", args, Duration::from_secs(30)).map(|_| ())
+    }
+
+    /// A player command. The page refuses some while its player is not set up yet ("No such device"
+    /// before the first play, "not ready" during a reload): those are tried again a few times.
+    pub fn command(&self, method: &str, args: Value) -> Result<Value, String> {
+        const TRANSIENT: [&str; 4] = ["No such device", "not ready", "page reloaded", "local player is disabled"];
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(700));
+            }
+            match self.bridge.call(method, args.clone()) {
+                Ok(v) => return Ok(v),
+                Err(e) if TRANSIENT.iter().any(|t| e.contains(t)) => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    pub fn set_shuffle(&self, on: bool) -> Result<(), String> {
+        self.command("player.setShuffle", json!({"on": on})).map(|_| ())
+    }
+
+    pub fn is_liked(&self, uri: &str) -> Result<bool, String> {
+        let r = self.bridge.call("library.contains", json!({"uris": [uri]}))?;
+        Ok(r.as_array().and_then(|a| a.first()).and_then(Value::as_bool).or_else(|| r.as_bool()).unwrap_or(false))
+    }
+
+    pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
+        let m = if liked { "library.add" } else { "library.remove" };
+        self.bridge.call(m, json!({"uris": [uri]})).map(|_| ())
+    }
+
+    /// The cover's main colour: the average of its vivid pixels, made dark enough for white text
+    /// (as the desktop app's header band).
+    fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
+        let url = best_image(images, 64)?;
+        let bytes = self.agent.get(&url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
+        Some(main_color(img.pixels().map(|p| p.0)))
+    }
+
+    // --- Playlists of the account ------------------------------------------------------------
+
+    /// One of the page's own services (RootlistAPI, PlaylistAPI…), as the Web Player calls it.
+    fn service(&self, service: &str, method: &str, args: Value) -> Result<Value, String> {
+        self.bridge.call("service.call", json!({"service": service, "method": method, "args": args}))
+    }
+
+    /// The playlists songs can be added to: the account's own and those it collaborates on,
+    /// in the library's order (folders opened).
+    pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {
+        fn walk(items: &[Value], out: &mut Vec<(String, String)>) {
+            for it in items {
+                if it.str_at("type").as_deref() == Some("folder") {
+                    walk(it.list("items"), out);
+                    continue;
+                }
+                let Some(uri) = it.str_at("uri").filter(|u| u.starts_with("spotify:playlist:")) else { continue };
+                if it.bool_at("isOwnedBySelf") == Some(true) || it.bool_at("canAdd") == Some(true) {
+                    out.push((uri, it.str_at("name").unwrap_or_default()));
+                }
+            }
+        }
+        let root = self.service("RootlistAPI", "getContents", json!([]))?;
+        let mut out = Vec::new();
+        walk(root.list("items"), &mut out);
+        Ok(out)
+    }
+
+    /// A new empty playlist at the top of the library; answers its uri.
+    pub fn create_playlist(&self, name: &str) -> Result<String, String> {
+        let r = self.service("RootlistAPI", "createPlaylist", json!([name, {"before": "start"}]))?;
+        r.str_at("uri").or_else(|| r.as_str().map(str::to_owned)).ok_or_else(|| "createPlaylist : pas d'uri".into())
+    }
+
+    /// Name and description, as the page's "Modifier les informations".
+    /// Only the fields given change.
+    pub fn edit_playlist(&self, uri: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
+        let mut details = serde_json::Map::new();
+        if let Some(n) = name {
+            details.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            details.insert("description".into(), json!(d));
+        }
+        if details.is_empty() {
+            return Ok(());
+        }
+        self.service("PlaylistAPI", "updateDetails", json!([uri, details])).map(|_| ())
+    }
+
+    /// Removes the playlist from the library (for its owner, that is deleting it).
+    pub fn delete_playlist(&self, uri: &str) -> Result<(), String> {
+        self.service("RootlistAPI", "remove", json!([[{"uri": uri}]])).map(|_| ())
+    }
+
+    /// Adds songs at the bottom of the playlist, 100 a request so they keep their order.
+    pub fn add_to_playlist(&self, uri: &str, uris: &[String]) -> Result<(), String> {
+        for chunk in uris.chunks(100) {
+            self.gql(
+                "addToPlaylist",
+                json!({"playlistItemUris": chunk, "playlistUri": uri, "newPosition": {"moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null}}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Removes rows (by their uid: the same song can be in a playlist twice).
+    pub fn remove_from_playlist(&self, uri: &str, uids: &[String]) -> Result<(), String> {
+        self.gql("removeFromPlaylist", json!({"playlistUri": uri, "uids": uids})).map(|_| ())
+    }
+}
+
+fn check_errors(name: &str, response: &Value) -> Result<(), String> {
+    let errors = response.list("errors");
+    let has_data = response.at("data").is_some_and(Value::is_object);
+    let failed = if is_mutation(name) { !errors.is_empty() || !has_data } else { !errors.is_empty() && !has_data };
+    if failed {
+        let msg = errors.first().and_then(|e| e.str_at("message")).unwrap_or_else(|| "pas de résultat".into());
+        return Err(format!("{name} : {msg}"));
+    }
+    Ok(())
+}
+
+fn entity<'a>(v: &'a Value, path: &str) -> Result<&'a Value, String> {
+    let e = v.at(path).ok_or_else(|| format!("pas de {path}"))?;
+    if e.typename().as_deref() == Some("NotFound") {
+        return Err("introuvable".into());
+    }
+    Ok(e)
+}
+
+fn shelf(section: &Value) -> Option<Shelf> {
+    if is_promotion(section.at("data").typename().as_deref()) || is_promotion(section.typename().as_deref()) {
+        return None;
+    }
+    let mut items = Vec::new();
+    for entry in section.list("sectionItems.items") {
+        let content = entry.at("content");
+        let data = content.at("data");
+        if is_promotion(content.typename().as_deref()) || is_promotion(data.typename().as_deref()) {
+            continue;
+        }
+        if data.typename().as_deref() == Some("List") || content.typename().as_deref() == Some("ListResponseWrapper") {
+            for row in data.list("items.items") {
+                if let Some(entity) = row.at("entity")
+                    && let Some(c) = card(entity.at("data.typedEntity")).or_else(|| card(Some(entity))) {
+                        items.push(c);
+                    }
+            }
+        } else if let Some(c) = card(content) {
+            items.push(c);
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    let title = section
+        .str_at("data.title.transformedLabel")
+        .or_else(|| section.str_at("data.title.text"))
+        .unwrap_or_default();
+    let subtitle = section.str_at("data.subtitle.transformedLabel").or_else(|| section.str_at("data.subtitle.text")).filter(|s| !s.is_empty());
+    let shortcuts = section.at("data").typename().is_some_and(|t| t.contains("Shorts"));
+    Some(Shelf { title, subtitle, items, shortcuts })
+}
+
+fn long_duration(ms: i64) -> String {
+    let m = ms / 60_000;
+    if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min {} s", (ms / 1000) % 60) }
+}
+
+fn local_time_zone() -> String {
+    if let Ok(tz) = std::env::var("TZ")
+        && tz.contains('/') {
+            return tz;
+        }
+    #[cfg(unix)]
+    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy();
+        if let Some(i) = s.find("zoneinfo/") {
+            return s[i + 9..].to_owned();
+        }
+    }
+    "Europe/Paris".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutations() {
+        assert!(is_mutation("addToLibrary"));
+        assert!(is_mutation("SetItemsStateInWhatsNewFeed"));
+        assert!(!is_mutation("searchTracks"));
+        assert!(!is_mutation("settings"));
+    }
+
+    #[test]
+    fn bundled_ops_parse() {
+        let ops = parse_ops(BUNDLED_OPS).unwrap();
+        for n in ["home", "searchTracks", "getAlbum", "fetchPlaylist", "fetchPlaylistContents", "libraryV3", "queryArtistOverview"] {
+            assert_eq!(ops[n].len(), 64, "{n}");
+        }
+    }
+}
+
+/// Weighted by how vivid each pixel is, then brought to a dark, saturated shade.
+pub fn main_color(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    for [r, g, b] in pixels {
+        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.05 + sat * max;
+        sum = [sum[0] + r * w, sum[1] + g * w, sum[2] + b * w];
+        weight += w;
+    }
+    if weight == 0.0 {
+        return [83, 83, 83];
+    }
+    let [r, g, b] = sum.map(|c| c / weight);
+    // To HSV, then vivid and dark enough for white text: S ≥ 0.55 (unless grey), V = 0.5.
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d < 1e-4 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    let sat = if max > 0.0 { d / max } else { 0.0 };
+    let s = if sat < 0.08 { sat } else { sat.max(0.55) };
+    let v = 0.5;
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r, g, b].map(|ch| ((ch + m) * 255.0).round() as u8)
+}
+
+#[cfg(test)]
+mod color_tests {
+    #[test]
+    fn main_color_is_vivid_and_dark() {
+        // A mostly pink-red cover with some grey.
+        let px = std::iter::repeat_n([220u8, 60, 90], 60).chain(std::iter::repeat_n([120, 120, 120], 40));
+        let [r, g, b] = super::main_color(px);
+        assert!(r > g && r > b, "red stays red: {r},{g},{b}");
+        assert!(r <= 128 && r >= 120, "dark enough for white text: {r}");
+        // Grey stays grey.
+        let [r, g, b] = super::main_color(std::iter::repeat_n([90u8, 90, 90], 10));
+        assert!(r == g && g == b);
+    }
+}

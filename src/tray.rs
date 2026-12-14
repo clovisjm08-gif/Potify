@@ -1,0 +1,96 @@
+// Potify Desktop — GPL-3.0-only.
+// The icon by the clock (Windows). Closing the window hides it: the music goes on, and the icon's
+// menu plays, pauses, skips, brings the window back or quits.
+//
+// A hidden window gets no frames from eframe, so the menu acts on its own: player commands go to the
+// page from a thread, and the window is shown and hidden with the Win32 calls directly.
+
+use crate::spotify::Spotify;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::thread;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+
+static HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Keeps the icon on screen; dropped, it goes.
+pub struct Tray {
+    _icon: TrayIcon,
+}
+
+/// The window the icon brings back (from the creation context's handle).
+pub fn set_window(handle: raw_window_handle::RawWindowHandle) {
+    if let raw_window_handle::RawWindowHandle::Win32(h) = handle {
+        HWND.store(h.hwnd.get(), Ordering::Relaxed);
+    }
+}
+
+pub fn hide_window() {
+    let h = HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe { ShowWindow(h as _, SW_HIDE) };
+    }
+}
+
+pub fn show_window() {
+    let h = HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            ShowWindow(h as _, if IsIconic(h as _) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(h as _);
+        }
+    }
+}
+
+pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
+    let show = MenuItem::new("Afficher Potify", true, None);
+    let play = MenuItem::new("Lecture / Pause", true, None);
+    let next = MenuItem::new("Titre suivant", true, None);
+    let prev = MenuItem::new("Titre précédent", true, None);
+    let quit = MenuItem::new("Quitter Potify", true, None);
+    let menu = Menu::new();
+    let sep = PredefinedMenuItem::separator();
+    let sep2 = PredefinedMenuItem::separator();
+    menu.append_items(&[&show, &sep, &play, &next, &prev, &sep2, &quit]).ok()?;
+    let icon = Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok()?;
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("Potify")
+        .with_icon(icon)
+        .build()
+        .map_err(|e| eprintln!("tray: {e}"))
+        .ok()?;
+    let ids = (show.id().clone(), play.id().clone(), next.id().clone(), prev.id().clone(), quit.id().clone());
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+        let (show, play, next, prev, quit) = &ids;
+        let command = |method: &'static str| {
+            let s = spotify.clone();
+            thread::spawn(move || {
+                if let Err(e) = s.command(method, serde_json::json!({})) {
+                    eprintln!("tray {method}: {e}");
+                }
+            });
+        };
+        if e.id == *show {
+            show_window();
+        } else if e.id == *play {
+            command(if spotify.bridge.is_paused() { "player.resume" } else { "player.pause" });
+        } else if e.id == *next {
+            command("player.next");
+        } else if e.id == *prev {
+            command("player.previous");
+        } else if e.id == *quit {
+            spotify.bridge.shutdown();
+            std::process::exit(0);
+        }
+    })));
+    TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = e {
+            show_window();
+        }
+    }));
+    Some(Tray { _icon: tray })
+}

@@ -1,0 +1,268 @@
+// Potify Desktop — GPL-3.0-only.
+// Port of Myspoti's Bridge.kt (https://github.com/kota-zo/myspoti), GPL-3.0.
+//
+// Request/response with the player bridge injected into the Web Player page, plus the page's
+// pushed events (state, queue, ready). The bridge script itself (assets/player-bridge.js) is
+// Myspoti's, unchanged.
+
+use crate::cdp::{self, Browser, Cdp};
+use crate::models::{self, PlayerState, Queue};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
+const BINDING: &str = "__mspHostPost";
+
+#[derive(Debug, Clone)]
+pub enum PageEvent {
+    /// The bridge found the player in the page: commands work.
+    Ready,
+    /// The page is on Spotify's sign-in pages: the user must sign in in the browser window.
+    LoginRequired,
+    State(PlayerState),
+    Queue(Queue),
+    /// The page went away (reload, sign-out) or the browser closed.
+    Gone(String),
+}
+
+pub struct Bridge {
+    cdp: Mutex<Option<Arc<Cdp>>>,
+    pub browser: Mutex<Option<Browser>>,
+    pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
+    ids: AtomicU64,
+    /// Generation of the page: a call made for a page that went away is refused by the next one.
+    page: AtomicU64,
+    ready: AtomicBool,
+    /// The player's last state, kept here too: the tray reads it while the window is hidden.
+    paused: AtomicBool,
+    events: Sender<PageEvent>,
+    /// Wakes the UI when an event arrives.
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Bridge {
+    pub fn new(events: Sender<PageEvent>, notify: impl Fn() + Send + Sync + 'static) -> Arc<Bridge> {
+        Arc::new(Bridge {
+            cdp: Mutex::new(None),
+            browser: Mutex::new(None),
+            pending: Mutex::default(),
+            ids: AtomicU64::new(0),
+            page: AtomicU64::new(0),
+            ready: AtomicBool::new(false),
+            paused: AtomicBool::new(true),
+            events,
+            notify: Box::new(notify),
+        })
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Relaxed)
+    }
+
+    fn emit(&self, e: PageEvent) {
+        let _ = self.events.send(e);
+        (self.notify)();
+    }
+
+    /// Starts (or finds) the browser, attaches to the Web Player tab and injects the bridge.
+    pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        let browser = Browser::start()?;
+        let ws = browser.web_player_target()?;
+        *self.browser.lock().unwrap() = Some(browser);
+        let weak = Arc::downgrade(self);
+        let cdp = Cdp::connect(
+            &ws,
+            Box::new(move |method, params| {
+                if let Some(b) = weak.upgrade() {
+                    b.on_cdp_event(method, params);
+                }
+            }),
+        )?;
+        *self.cdp.lock().unwrap() = Some(cdp.clone());
+        cdp.send("Runtime.enable", json!({}))?;
+        cdp.send("Page.enable", json!({}))?;
+        cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
+        // The page may already be loaded (a browser kept from a previous launch).
+        let url = self.current_url().unwrap_or_default();
+        self.on_url(&url);
+        Ok(())
+    }
+
+    fn cdp(&self) -> Result<Arc<Cdp>, String> {
+        self.cdp.lock().unwrap().clone().ok_or_else(|| "navigateur pas encore lancé".to_owned())
+    }
+
+    /// False once the browser closed (or its tab went away).
+    pub fn is_connected(&self) -> bool {
+        self.cdp.lock().unwrap().as_ref().is_some_and(|c| c.is_alive())
+    }
+
+    /// Closes the browser Potify started (when Potify quits).
+    pub fn shutdown(&self) {
+        *self.cdp.lock().unwrap() = None;
+        *self.browser.lock().unwrap() = None;
+    }
+
+    fn current_url(&self) -> Result<String, String> {
+        let r = self.cdp()?.send("Runtime.evaluate", json!({"expression": "location.href", "returnByValue": true}))?;
+        Ok(r["result"]["value"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Shows the browser window (to sign in) or minimizes it (it only plays the sound).
+    pub fn show_window(&self, visible: bool) -> Result<(), String> {
+        let c = self.cdp()?;
+        cdp::set_window_visible(&c, visible)
+    }
+
+    /// Loads `url` in the Web Player tab (the sign-in page).
+    pub fn navigate(&self, url: &str) -> Result<(), String> {
+        self.cdp()?.send("Page.navigate", json!({"url": url})).map(|_| ())
+    }
+
+    fn on_url(self: &Arc<Self>, url: &str) {
+        if url.starts_with("https://open.spotify.com") {
+            let me = self.clone();
+            thread::spawn(move || {
+                if let Err(e) = me.inject() {
+                    eprintln!("bridge: injection failed: {e}");
+                }
+            });
+        } else if url.contains("accounts.spotify.com") || url.contains("/login") || url.contains("challenge.spotify.com") {
+            self.emit(PageEvent::LoginRequired);
+        }
+    }
+
+    fn on_cdp_event(self: &Arc<Self>, method: &str, params: &Value) {
+        match method {
+            "Runtime.bindingCalled" if params["name"] == BINDING => {
+                if let Some(payload) = params["payload"].as_str() {
+                    self.handle(payload);
+                }
+            }
+            "Page.frameNavigated" if params["frame"].get("parentId").is_none() => {
+                let url = params["frame"]["url"].as_str().unwrap_or_default().to_owned();
+                // A new document: what was waiting on the old one will never be answered.
+                self.page_gone("page rechargée");
+                if !url.starts_with("https://open.spotify.com") {
+                    self.on_url(&url);
+                }
+            }
+            "Page.loadEventFired" => {
+                let me = self.clone();
+                thread::spawn(move || {
+                    if let Ok(url) = me.current_url() {
+                        me.on_url(&url);
+                    }
+                });
+            }
+            "Inspector.detached" | "Inspector.targetCrashed" => self.page_gone("le navigateur s'est fermé"),
+            _ => {}
+        }
+    }
+
+    fn page_gone(&self, why: &str) {
+        self.page.fetch_add(1, Ordering::Relaxed);
+        let was_ready = self.ready.swap(false, Ordering::Relaxed);
+        for (_, tx) in self.pending.lock().unwrap().drain() {
+            let _ = tx.send(Err(why.to_owned()));
+        }
+        if was_ready {
+            self.emit(PageEvent::Gone(why.to_owned()));
+        }
+    }
+
+    fn inject(&self) -> Result<(), String> {
+        let page = self.page.load(Ordering::Relaxed);
+        let script = format!(
+            "window.__mspPage = {page}; window.__mspReannounce = {}; {BRIDGE_SCRIPT}",
+            !self.is_ready()
+        );
+        self.cdp()?.send("Runtime.evaluate", json!({"expression": script, "awaitPromise": false}))?;
+        Ok(())
+    }
+
+    fn handle(&self, raw: &str) {
+        let Ok(msg) = serde_json::from_str::<Value>(raw) else { return };
+        match msg["type"].as_str().unwrap_or_default() {
+            "ready" => {
+                self.ready.store(true, Ordering::Relaxed);
+                self.emit(PageEvent::Ready);
+            }
+            "result" => {
+                let Some(id) = msg["id"].as_u64() else { return };
+                if let Some(tx) = self.pending.lock().unwrap().remove(&id) {
+                    let r = if msg["ok"] == true {
+                        Ok(msg.get("value").cloned().unwrap_or(Value::Null))
+                    } else {
+                        Err(msg["error"].as_str().unwrap_or("erreur du bridge").to_owned())
+                    };
+                    let _ = tx.send(r);
+                }
+            }
+            "state" => {
+                if let Some(s) = models::player_state(&msg["state"]) {
+                    self.paused.store(s.is_paused, Ordering::Relaxed);
+                    self.emit(PageEvent::State(s));
+                }
+            }
+            "queue" => {
+                if msg["queue"].is_object() {
+                    self.emit(PageEvent::Queue(models::queue(&msg["queue"])));
+                }
+            }
+            "error" => {
+                self.ready.store(false, Ordering::Relaxed);
+                eprintln!("bridge: {}", msg["error"]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Calls `method` in the page and waits for its answer.
+    /// Whether the player is paused (or has nothing), as its last state said.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+        self.call_timeout(method, args, Duration::from_secs(20))
+    }
+
+    pub fn call_timeout(&self, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        if !self.is_ready() {
+            return Err("le lecteur Spotify n'est pas prêt".into());
+        }
+        let page = self.page.load(Ordering::Relaxed);
+        let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        let script = format!(
+            "(window.Myspoti && window.__mspPage === {page}) ? (window.Myspoti.call({id}, {}, {}).catch(() => {{}}), true) : false",
+            Value::from(method),
+            if args.is_null() { json!({}) } else { args }
+        );
+        let sent = self
+            .cdp()
+            .and_then(|c| c.send("Runtime.evaluate", json!({"expression": script, "returnByValue": true})));
+        match sent {
+            Ok(r) if r["result"]["value"] == false => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err("le bridge n'est pas dans cette page".into());
+            }
+            Err(e) => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(e);
+            }
+            _ => {}
+        }
+        let r = rx.recv_timeout(timeout).map_err(|_| format!("{method} : délai dépassé"));
+        self.pending.lock().unwrap().remove(&id);
+        r?
+    }
+}
