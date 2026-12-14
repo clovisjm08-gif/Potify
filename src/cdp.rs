@@ -159,12 +159,20 @@ pub fn find_browser() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]
     {
-        for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
-            if let Ok(base) = std::env::var(var) {
-                let b = PathBuf::from(base);
-                candidates.push(b.join(r"Google\Chrome\Application\chrome.exe"));
-                candidates.push(b.join(r"Microsoft\Edge\Application\msedge.exe"));
-                candidates.push(b.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        // Browser first, then the folders: Edge in Program Files (x86) must win over Brave in
+        // Program Files. Brave comes last: its Widevine is off in a new profile, so Spotify
+        // cannot play there ("No supported keysystem was found").
+        let bases: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok().map(PathBuf::from))
+            .collect();
+        for exe in [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        ] {
+            for b in &bases {
+                candidates.push(b.join(exe));
             }
         }
     }
@@ -192,8 +200,14 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
-fn profile_dir() -> PathBuf {
-    data_dir().join("chrome-profile")
+/// One profile per browser: a profile left by another browser (Brave, say) is not reused.
+fn profile_dir(exe: &Path) -> PathBuf {
+    let name = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if name.contains("chrome") || name.is_empty() {
+        data_dir().join("chrome-profile")
+    } else {
+        data_dir().join(format!("{name}-profile"))
+    }
 }
 
 /// The port of a Chrome already running on Potify's profile (a previous launch), if it answers.
@@ -211,7 +225,7 @@ impl Browser {
             "Aucun navigateur compatible trouvé. Installe Google Chrome (ou Microsoft Edge), \
              ou indique son chemin dans la variable POTIFY_CHROME.",
         )?;
-        let profile = profile_dir();
+        let profile = profile_dir(&exe);
         crate::log::log(&format!("navigateur : {}", exe.display()));
         if let Some(port) = running_port(&profile) {
             crate::log::log("navigateur déjà ouvert, réutilisé");

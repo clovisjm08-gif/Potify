@@ -28,6 +28,8 @@ pub enum PageEvent {
     Queue(Queue),
     /// The page went away (reload, sign-out) or the browser closed.
     Gone(String),
+    /// The browser has no Widevine: Spotify cannot play any song in it.
+    NoDrm,
 }
 
 pub struct Bridge {
@@ -38,6 +40,8 @@ pub struct Bridge {
     /// Generation of the page: a call made for a page that went away is refused by the next one.
     page: AtomicU64,
     ready: AtomicBool,
+    /// "No supported keysystem" already reported (once is enough).
+    no_drm: AtomicBool,
     /// The player's last state, kept here too: the tray reads it while the window is hidden.
     paused: AtomicBool,
     /// The last state written to the journal (only changes are written).
@@ -56,6 +60,7 @@ impl Bridge {
             ids: AtomicU64::new(0),
             page: AtomicU64::new(0),
             ready: AtomicBool::new(false),
+            no_drm: AtomicBool::new(false),
             paused: AtomicBool::new(true),
             last_state: Mutex::new(String::new()),
             events,
@@ -216,6 +221,10 @@ impl Bridge {
                 let d = &params["exceptionDetails"];
                 let text = d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or_default();
                 crate::log::log(&format!("page : exception {text}"));
+                if text.contains("No supported keysystem") && !self.no_drm.swap(true, Ordering::Relaxed) {
+                    crate::log::log("le navigateur n'a pas Widevine : Spotify ne peut rien lire dedans");
+                    self.emit(PageEvent::NoDrm);
+                }
             }
             "Runtime.consoleAPICalled" if matches!(params["type"].as_str(), Some("error" | "warning")) => {
                 let args: Vec<String> = params["args"]

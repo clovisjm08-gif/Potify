@@ -564,6 +564,10 @@ impl PotifyApp {
                     self.player = Some(st);
                 }
                 PageEvent::Queue(q) => self.queue = Some(q),
+                PageEvent::NoDrm => self.toast(
+                    "Ce navigateur ne peut pas lire la musique de Spotify (Widevine absent). \
+                     Installe Google Chrome ou Microsoft Edge, puis relance Potify.",
+                ),
                 PageEvent::Gone(why) => {
                     if self.status == Status::Ready {
                         self.status = Status::Starting;
