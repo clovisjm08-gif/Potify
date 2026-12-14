@@ -47,8 +47,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Potify")
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size([1180.0, 700.0])
+            .with_min_inner_size([860.0, 540.0])
             .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 })),
         ..Default::default()
     };

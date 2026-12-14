@@ -239,7 +239,9 @@ impl Bridge {
     }
 
     fn on_url(self: &Arc<Self>, url: &str) {
-        crate::log::log(&format!("page : {url}"));
+        // Without what follows "?" or "#": sign-in pages carry the e-mail address and tokens there.
+        let shown = url.split(['?', '#']).next().unwrap_or_default();
+        crate::log::log(&format!("page : {shown}"));
         if url.starts_with("https://open.spotify.com") {
             let me = self.clone();
             thread::spawn(move || {

@@ -48,6 +48,8 @@ pub struct Spotify {
     device_id: String,
     language: String,
     username: Mutex<Option<String>>,
+    /// Counts the pauses asked: a resume that sees one go by does not start the song again.
+    pauses: std::sync::atomic::AtomicU64,
 }
 
 fn parse_ops(text: &str) -> Option<HashMap<String, String>> {
@@ -115,6 +117,7 @@ impl Spotify {
             device_id: device_id(),
             language: sys_language(),
             username: Mutex::new(None),
+            pauses: std::sync::atomic::AtomicU64::new(0),
         });
         let updater = me.clone();
         thread::spawn(move || updater.refresh_ops());
@@ -667,16 +670,58 @@ impl Spotify {
     /// plays nothing, as the page's device has not played anything yet. When the player is
     /// still paused a moment later, the same song is played again from the same place.
     pub fn resume(&self) -> Result<(), String> {
-        let before = self.bridge.state();
-        let resumed = self.bridge.call_timeout("player.resume", json!({}), Duration::from_secs(6));
-        if resumed.is_ok() {
-            for _ in 0..15 {
-                if self.bridge.state().is_some_and(|s| !s.is_paused) {
-                    return Ok(());
+        use std::sync::atomic::Ordering;
+        let pauses = self.pauses.load(Ordering::SeqCst);
+        // Another device of the account (the phone, a browser tab) has the playback: it comes
+        // back to this PC, playing, instead of being started over there.
+        if let Ok(devices) = self.devices()
+            && let Some(other) = devices.iter().find(|d| d.3 && !d.4)
+            && let Some(here) = devices.iter().find(|d| d.4)
+        {
+            crate::log::log(&format!("lecture sur « {} » : ramenée sur ce PC", other.1));
+            if self.service("ConnectTransferAPI", "transferPlayback", json!([here.0, {"playOnTransfer": true}])).is_ok() {
+                for _ in 0..25 {
+                    if self.bridge.state().is_some_and(|s| !s.is_paused) {
+                        return Ok(());
+                    }
+                    thread::sleep(Duration::from_millis(200));
                 }
-                thread::sleep(Duration::from_millis(200));
             }
         }
+        let before = self.bridge.state();
+        // The answer can come late while the song already plays: the state is watched meanwhile.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bridge = self.bridge.clone();
+        thread::spawn(move || {
+            let _ = tx.send(bridge.call_timeout("player.resume", json!({}), Duration::from_secs(6)));
+        });
+        let started = std::time::Instant::now();
+        let mut resumed: Option<Result<Value, String>> = None;
+        let mut answered_at = None;
+        loop {
+            if self.bridge.state().is_some_and(|s| !s.is_paused) {
+                return Ok(());
+            }
+            if self.pauses.load(Ordering::SeqCst) != pauses {
+                return Ok(());
+            }
+            if resumed.is_none()
+                && let Ok(r) = rx.try_recv()
+            {
+                answered_at = Some(std::time::Instant::now());
+                resumed = Some(r);
+            }
+            // Answered: 3 s more for the song to start. Not answered: 7 s in all.
+            let done = match answered_at {
+                Some(at) => at.elapsed() > Duration::from_secs(3),
+                None => started.elapsed() > Duration::from_secs(7),
+            };
+            if done {
+                break;
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+        let resumed = resumed.unwrap_or_else(|| Err("délai dépassé".into()));
         let Some(s) = self.bridge.state().or(before) else { return resumed.map(|_| ()) };
         let Some(item) = s.item.as_ref().filter(|i| !i.uri.is_empty()) else { return resumed.map(|_| ()) };
         let context = s.context_uri.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| item.uri.clone());
@@ -692,6 +737,10 @@ impl Spotify {
     /// A player command. The page refuses some while its player is not set up yet ("No such device"
     /// before the first play, "not ready" during a reload): those are tried again a few times.
     pub fn command(&self, method: &str, args: Value) -> Result<Value, String> {
+        if method == "player.pause" {
+            self.pauses.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::log::log("clic pause");
+        }
         const TRANSIENT: [&str; 4] = ["No such device", "not ready", "page reloaded", "local player is disabled"];
         let mut last = String::new();
         for attempt in 0..4 {
