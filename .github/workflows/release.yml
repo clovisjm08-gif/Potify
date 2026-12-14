@@ -1,0 +1,109 @@
+# Builds Potify for Windows (this repository) and Android (amorish/Potify) and publishes both
+# in a GitHub Release named after the version in Cargo.toml. Runs when that version changes on
+# main, or by hand (Actions → Release → Run workflow). An existing release is left as it is.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml, release/**, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # The Android app's source: amorish/Potify at this commit.
+  ANDROID_REPO: amorish/Potify
+  ANDROID_REF: 447ac8fbedd312c1f0db97866118d00b132dd561
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/potify-desktop.exe dist/Potify.exe
+          Copy-Item LICENSE dist/LICENSE
+          Compress-Archive -Path dist/* -DestinationPath Potify-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Potify-Windows.zip
+
+  android:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ANDROID_REPO }}
+          ref: ${{ env.ANDROID_REF }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.0 build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: base
+        run: ./gradlew assembleDebug
+      - name: Pick the universal APK
+        run: |
+          ls -la base/app/build/outputs/apk/debug/
+          apk=$(ls base/app/build/outputs/apk/debug/*.apk | grep -i universal | head -1)
+          [ -n "$apk" ] || apk=$(ls -S base/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$apk" Potify-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: Potify-Android.apk
+
+  release:
+    needs: [version, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Potify ${{ needs.version.outputs.tag }} — Windows et Android
+          body_path: release/notes.md
+          files: |
+            Potify-Windows.zip
+            Potify-Android.apk

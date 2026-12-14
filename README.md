@@ -101,6 +101,13 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 
 Tests : `cargo test`.
 
+### Publier une version
+
+Changer `version` dans `Cargo.toml` (et les notes dans `release/notes.md`), puis pousser sur
+`main` : le workflow **Release** (`.github/workflows/release.yml`) compile le `.exe` sur Windows
+et l'APK depuis [amorish/Potify](https://github.com/amorish/Potify), puis crée la release
+`vX.Y.Z` avec les deux fichiers. Il peut aussi être lancé à la main depuis l'onglet *Actions*.
+
 ## Licence et crédits
 
 **GPL-3.0-only** (voir `LICENSE`), comme le projet d'origine. Toute redistribution doit rester
