@@ -54,16 +54,26 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
-    menu.append_items(&[&show, &sep, &play, &next, &prev, &sep2, &journal, &quit]).ok()?;
-    let icon = Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok()?;
+    if let Err(e) = menu.append_items(&[&show, &sep, &play, &next, &prev, &sep2, &journal, &quit]) {
+        crate::log::log(&format!("icône près de l'horloge : menu impossible ({e})"));
+        return None;
+    }
+    let icon = match Icon::from_rgba(crate::icon::rgba(32), 32, 32) {
+        Ok(i) => i,
+        Err(e) => {
+            crate::log::log(&format!("icône près de l'horloge : image refusée ({e})"));
+            return None;
+        }
+    };
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_tooltip("Potify")
         .with_icon(icon)
         .build()
-        .map_err(|e| eprintln!("tray: {e}"))
+        .map_err(|e| crate::log::log(&format!("icône près de l'horloge : création impossible ({e})")))
         .ok()?;
+    crate::log::log("icône près de l'horloge créée");
     let ids = (show.id().clone(), play.id().clone(), next.id().clone(), prev.id().clone(), journal.id().clone(), quit.id().clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         let (show, play, next, prev, journal, quit) = &ids;
