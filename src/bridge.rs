@@ -298,16 +298,23 @@ impl Bridge {
                     .flatten()
                     .map(|a| a["value"].as_str().map(str::to_owned).or_else(|| a["description"].as_str().map(str::to_owned)).unwrap_or_else(|| a["value"].to_string()))
                     .collect();
-                crate::log::log(&format!("page : console.{} {}", params["type"].as_str().unwrap_or_default(), args.join(" ")));
+                let text = args.join(" ");
+                // Edge's tracking prevention notes every blocked tracker: noise, not a problem.
+                if !text.contains("Tracking Prevention") {
+                    crate::log::log(&format!("page : console.{} {text}", params["type"].as_str().unwrap_or_default()));
+                }
             }
             "Log.entryAdded" if matches!(params["entry"]["level"].as_str(), Some("error" | "warning")) => {
                 let e = &params["entry"];
-                crate::log::log(&format!(
-                    "page : {} {} {}",
-                    e["source"].as_str().unwrap_or_default(),
-                    e["text"].as_str().unwrap_or_default(),
-                    e["url"].as_str().unwrap_or_default()
-                ));
+                let text = e["text"].as_str().unwrap_or_default();
+                if !text.contains("Tracking Prevention") {
+                    crate::log::log(&format!(
+                        "page : {} {} {}",
+                        e["source"].as_str().unwrap_or_default(),
+                        text,
+                        e["url"].as_str().unwrap_or_default().split(['?', '#']).next().unwrap_or_default()
+                    ));
+                }
             }
             _ => {}
         }
