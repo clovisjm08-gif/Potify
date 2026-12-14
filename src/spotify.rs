@@ -426,6 +426,7 @@ impl Spotify {
             tracks,
             footer,
             is_album: true,
+            editable: false,
         })
     }
 
@@ -435,6 +436,7 @@ impl Spotify {
             json!({"uri": uri, "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false, "includeEpisodeContentRatingsV2": true}),
         )?;
         let p = playlist(Some(entity(&head, "data.playlistV2")?)).ok_or("playlist illisible")?;
+        let editable = head.bool_at("data.playlistV2.currentUserCapabilities.canEditItems").unwrap_or(false);
         let mut tracks = Vec::new();
         let mut offset = 0;
         loop {
@@ -472,6 +474,7 @@ impl Spotify {
             tracks,
             footer: vec![],
             is_album: false,
+            editable,
         })
     }
 
@@ -512,6 +515,7 @@ impl Spotify {
             tracks,
             footer: vec![],
             is_album: false,
+            editable: false,
         })
     }
 
@@ -657,6 +661,77 @@ impl Spotify {
     pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
         let m = if liked { "library.add" } else { "library.remove" };
         self.bridge.call(m, json!({"uris": [uri]})).map(|_| ())
+    }
+
+    // --- Playlists of the account ------------------------------------------------------------
+
+    /// One of the page's own services (RootlistAPI, PlaylistAPI…), as the Web Player calls it.
+    fn service(&self, service: &str, method: &str, args: Value) -> Result<Value, String> {
+        self.bridge.call("service.call", json!({"service": service, "method": method, "args": args}))
+    }
+
+    /// The playlists songs can be added to: the account's own and those it collaborates on,
+    /// in the library's order (folders opened).
+    pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {
+        fn walk(items: &[Value], out: &mut Vec<(String, String)>) {
+            for it in items {
+                if it.str_at("type").as_deref() == Some("folder") {
+                    walk(it.list("items"), out);
+                    continue;
+                }
+                let Some(uri) = it.str_at("uri").filter(|u| u.starts_with("spotify:playlist:")) else { continue };
+                if it.bool_at("isOwnedBySelf") == Some(true) || it.bool_at("canAdd") == Some(true) {
+                    out.push((uri, it.str_at("name").unwrap_or_default()));
+                }
+            }
+        }
+        let root = self.service("RootlistAPI", "getContents", json!([]))?;
+        let mut out = Vec::new();
+        walk(root.list("items"), &mut out);
+        Ok(out)
+    }
+
+    /// A new empty playlist at the top of the library; answers its uri.
+    pub fn create_playlist(&self, name: &str) -> Result<String, String> {
+        let r = self.service("RootlistAPI", "createPlaylist", json!([name, {"before": "start"}]))?;
+        r.str_at("uri").or_else(|| r.as_str().map(str::to_owned)).ok_or_else(|| "createPlaylist : pas d'uri".into())
+    }
+
+    /// Name and description, as the page's "Modifier les informations".
+    /// Only the fields given change.
+    pub fn edit_playlist(&self, uri: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
+        let mut details = serde_json::Map::new();
+        if let Some(n) = name {
+            details.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            details.insert("description".into(), json!(d));
+        }
+        if details.is_empty() {
+            return Ok(());
+        }
+        self.service("PlaylistAPI", "updateDetails", json!([uri, details])).map(|_| ())
+    }
+
+    /// Removes the playlist from the library (for its owner, that is deleting it).
+    pub fn delete_playlist(&self, uri: &str) -> Result<(), String> {
+        self.service("RootlistAPI", "remove", json!([[{"uri": uri}]])).map(|_| ())
+    }
+
+    /// Adds songs at the bottom of the playlist, 100 a request so they keep their order.
+    pub fn add_to_playlist(&self, uri: &str, uris: &[String]) -> Result<(), String> {
+        for chunk in uris.chunks(100) {
+            self.gql(
+                "addToPlaylist",
+                json!({"playlistItemUris": chunk, "playlistUri": uri, "newPosition": {"moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null}}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Removes rows (by their uid: the same song can be in a playlist twice).
+    pub fn remove_from_playlist(&self, uri: &str, uids: &[String]) -> Result<(), String> {
+        self.gql("removeFromPlaylist", json!({"playlistUri": uri, "uids": uids})).map(|_| ())
     }
 }
 

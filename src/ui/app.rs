@@ -62,6 +62,21 @@ enum Msg {
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
     Toast(String),
+    /// The playlists songs can be added to (uri, name).
+    MyPlaylists(Result<Vec<(String, String)>, String>),
+    /// A playlist changed: its page and the library are read again; `open` goes to it.
+    PlaylistChanged { uri: String, toast: String, open: bool },
+    PlaylistDeleted(String),
+}
+
+/// Work for a worker thread, answered as a message.
+type Job = Box<dyn FnOnce(&Spotify) -> Msg + Send>;
+
+/// A dialog over the window.
+enum Dialog {
+    /// `description` is None when it is not known (opened from the library): it is then left as it is.
+    Edit { uri: String, name: String, description: Option<String>, old_name: String, old_description: Option<String>, opened: bool },
+    Delete { uri: String, name: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +140,11 @@ pub struct PotifyApp {
     side: Side,
     toast: Option<(String, Instant)>,
     selected_row: Option<(String, usize)>,
+    my_playlists: Vec<(String, String)>,
+    dialog: Option<Dialog>,
+    /// The icon by the clock: with it, closing the window only hides it.
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
 }
 
 impl PotifyApp {
@@ -138,7 +158,7 @@ impl PotifyApp {
         let spotify = Spotify::new(bridge.clone());
         let (tx, rx) = channel();
         let app = PotifyApp {
-            spotify,
+            spotify: spotify.clone(),
             page_rx,
             tx,
             rx,
@@ -169,6 +189,16 @@ impl PotifyApp {
             side: Side::NowPlaying,
             toast: None,
             selected_row: None,
+            my_playlists: Vec::new(),
+            dialog: None,
+            #[cfg(windows)]
+            tray: {
+                use raw_window_handle::HasWindowHandle;
+                if let Ok(h) = cc.window_handle() {
+                    crate::tray::set_window(h.as_raw());
+                }
+                crate::tray::create(spotify.clone())
+            },
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
         app
@@ -235,6 +265,165 @@ impl PotifyApp {
 
     fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
+    }
+
+    // --- Playlists ------------------------------------------------------------------
+
+    fn refresh_library(&self) {
+        self.run(|s| Msg::Library(s.library()));
+        self.run(|s| Msg::MyPlaylists(s.my_playlists()));
+    }
+
+    /// Reads a page again, keeping the one shown until the new one is there.
+    fn refresh_page(&mut self, route: Route) {
+        if !self.pages.contains_key(&route) {
+            return;
+        }
+        self.run(move |s| {
+            let data = match &route {
+                Route::Playlist(u) => s.playlist(u).map(PageData::List),
+                _ => Err("page inconnue".into()),
+            };
+            Msg::Page(route, data)
+        });
+    }
+
+    fn is_mine(&self, uri: &str) -> bool {
+        self.my_playlists.iter().any(|(u, _)| u == uri)
+    }
+
+    /// As the desktop app: "Ma playlist n°N", then its page opens (when it is empty).
+    fn create_playlist(&self, songs: Vec<String>) {
+        let name = format!("Ma playlist n°{}", self.my_playlists.len() + 1);
+        self.run(move |s| {
+            let made = s.create_playlist(&name).and_then(|uri| {
+                if !songs.is_empty() {
+                    s.add_to_playlist(&uri, &songs)?;
+                }
+                Ok(uri)
+            });
+            match made {
+                Ok(uri) => {
+                    let toast = if songs.is_empty() { format!("« {name} » créée") } else { format!("Ajouté à « {name} »") };
+                    Msg::PlaylistChanged { uri, toast, open: songs.is_empty() }
+                }
+                Err(e) => Msg::Toast(format!("Impossible de créer la playlist : {e}")),
+            }
+        });
+    }
+
+    fn add_to_playlist(&self, uri: String, name: String, songs: Vec<String>) {
+        self.run(move |s| match s.add_to_playlist(&uri, &songs) {
+            Ok(()) => Msg::PlaylistChanged { uri, toast: format!("Ajouté à « {name} »"), open: false },
+            Err(e) => Msg::Toast(format!("Impossible d'ajouter : {e}")),
+        });
+    }
+
+    fn remove_from_playlist(&mut self, uri: String, uid: String) {
+        // Gone from the page at once; the page is read again once Spotify took it.
+        if let Some(Load::Ready(PageData::List(l))) = self.pages.get_mut(&Route::Playlist(uri.clone())) {
+            l.tracks.retain(|t| t.uid.as_deref() != Some(uid.as_str()));
+        }
+        self.run(move |s| match s.remove_from_playlist(&uri, std::slice::from_ref(&uid)) {
+            Ok(()) => Msg::PlaylistChanged { uri, toast: "Retiré de la playlist".into(), open: false },
+            // Read again: the row comes back.
+            Err(e) => Msg::PlaylistChanged { uri, toast: format!("Impossible de retirer : {e}"), open: false },
+        });
+    }
+
+    fn edit_dialog(&mut self, uri: &str) {
+        let page = match self.pages.get(&Route::Playlist(uri.to_owned())) {
+            Some(Load::Ready(PageData::List(l))) => Some((l.title.clone(), l.description.clone().unwrap_or_default())),
+            _ => None,
+        };
+        let (name, description) = match page {
+            Some((n, d)) => (n, Some(d)),
+            None => (self.my_playlists.iter().find(|(u, _)| u == uri).map(|(_, n)| n.clone()).unwrap_or_default(), None),
+        };
+        self.dialog = Some(Dialog::Edit { uri: uri.to_owned(), old_name: name.clone(), old_description: description.clone(), name, description, opened: false });
+    }
+
+    fn dialog_overlay(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.as_mut() else { return };
+        let mut done = false;
+        let mut job: Option<Job> = None;
+        let shown = egui::Modal::new(egui::Id::unique("dialog")).backdrop_color(Color32::from_black_alpha(160)).frame(
+            Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(24)),
+        ).show(ctx, |ui| {
+            ui.set_width(440.0);
+            match dialog {
+                Dialog::Edit { uri, name, description, old_name, old_description, opened } => {
+                    ui.label(RichText::new("Modifier les informations").size(22.0).color(TEXT).strong());
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("Nom").color(SUBDUED).size(12.0));
+                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).font(egui::FontId::proportional(15.0)));
+                    if !*opened {
+                        *opened = true;
+                        field.request_focus();
+                    }
+                    let enter = (field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+                    if let Some(d) = description.as_mut() {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Description").color(SUBDUED).size(12.0));
+                        ui.add(
+                            egui::TextEdit::multiline(d)
+                                .hint_text("Ajoute une description (facultatif)")
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(10, 8)),
+                        );
+                    }
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ok = !name.trim().is_empty();
+                        let save = ui.add_enabled(ok, egui::Button::new(RichText::new("Enregistrer").color(Color32::BLACK).strong()).fill(TEXT).corner_radius(16).min_size(vec2(110.0, 34.0)));
+                        if ui.add(egui::Button::new("Annuler").frame(false)).clicked() {
+                            done = true;
+                        }
+                        if ok && (save.clicked() || enter) {
+                            done = true;
+                            let new_name = (name.trim() != old_name.as_str()).then(|| name.trim().to_owned());
+                            let new_desc = description.as_ref().filter(|d| Some(d.trim()) != old_description.as_deref().map(str::trim)).map(|d| d.trim().to_owned());
+                            let uri = uri.clone();
+                            if new_name.is_some() || new_desc.is_some() {
+                                job = Some(Box::new(move |s: &Spotify| match s.edit_playlist(&uri, new_name.as_deref(), new_desc.as_deref()) {
+                                    Ok(()) => Msg::PlaylistChanged { uri, toast: "Informations enregistrées".into(), open: false },
+                                    Err(e) => Msg::Toast(format!("Impossible d'enregistrer : {e}")),
+                                }));
+                            }
+                        }
+                    });
+                }
+                Dialog::Delete { uri, name } => {
+                    ui.label(RichText::new("Supprimer de ta bibliothèque ?").size(22.0).color(TEXT).strong());
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(format!("« {name} » sera supprimée de ta bibliothèque.")).color(SUBDUED).size(14.0));
+                    ui.add_space(20.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let del = ui.add(egui::Button::new(RichText::new("Supprimer").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(110.0, 34.0)));
+                        if ui.add(egui::Button::new("Annuler").frame(false)).clicked() {
+                            done = true;
+                        }
+                        if del.clicked() {
+                            done = true;
+                            let uri = uri.clone();
+                            job = Some(Box::new(move |s: &Spotify| match s.delete_playlist(&uri) {
+                                Ok(()) => Msg::PlaylistDeleted(uri),
+                                Err(e) => Msg::Toast(format!("Impossible de supprimer : {e}")),
+                            }));
+                        }
+                    });
+                }
+            }
+        });
+        // Escape closes it; not a click beside it (the click that opened it would close it at once).
+        let _ = shown;
+        if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.dialog = None;
+        }
+        if let Some(job) = job {
+            self.run(job);
+        }
     }
 
     // --- Navigation ---------------------------------------------------------------
@@ -366,6 +555,7 @@ impl PotifyApp {
                         self.show_browser(false);
                         self.library = Some(Load::Loading);
                         self.run(|s| Msg::Library(s.library()));
+                        self.run(|s| Msg::MyPlaylists(s.my_playlists()));
                         self.run(|s| {
                             Msg::Volume(s.command("volume.get", json!({})).ok().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32)
                         });
@@ -415,6 +605,28 @@ impl PotifyApp {
                     if !t.is_empty() {
                         self.toast(t);
                     }
+                }
+                Msg::MyPlaylists(Ok(list)) => self.my_playlists = list,
+                Msg::MyPlaylists(Err(e)) => eprintln!("playlists: {e}"),
+                Msg::PlaylistChanged { uri, toast, open } => {
+                    self.refresh_library();
+                    self.refresh_page(Route::Playlist(uri.clone()));
+                    self.toast(toast);
+                    if open {
+                        self.navigate(Route::Playlist(uri));
+                    }
+                }
+                Msg::PlaylistDeleted(uri) => {
+                    self.refresh_library();
+                    let route = Route::Playlist(uri);
+                    self.pages.remove(&route);
+                    self.back.retain(|r| *r != route);
+                    self.forward.retain(|r| *r != route);
+                    if self.route == route {
+                        self.route = Route::Home;
+                        self.ensure_loaded();
+                    }
+                    self.toast("Supprimée de ta bibliothèque");
                 }
             }
         }
@@ -529,6 +741,13 @@ impl eframe::App for PotifyApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // With the tray icon, the close button hides the window: the music goes on.
+        #[cfg(windows)]
+        if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            crate::tray::hide_window();
+            return;
+        }
         self.pump();
         self.watch_browser(&ctx);
         self.keyboard(&ctx);
@@ -589,6 +808,7 @@ impl eframe::App for PotifyApp {
             });
         });
         self.toast_overlay(&ctx);
+        self.dialog_overlay(&ctx);
     }
 }
 
@@ -656,11 +876,18 @@ impl PotifyApp {
 
     fn library_panel(&mut self, ui: &mut Ui) {
         Frame::new().inner_margin(Margin { left: 16, right: 12, top: 14, bottom: 6 }).show(ui, |ui| {
+            let mut create = false;
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                 paint_icon(ui.painter(), r, Icon::Library, SUBDUED);
                 ui.label(RichText::new("Bibliothèque").size(16.0).color(TEXT).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    create = icon_button(ui, Icon::Plus, 18.0, false, "Créer une playlist").clicked();
+                });
             });
+            if create {
+                self.create_playlist(vec![]);
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 for (f, label) in [(LibFilter::Playlists, "Playlists"), (LibFilter::Artists, "Artistes"), (LibFilter::Albums, "Albums")] {
@@ -673,6 +900,8 @@ impl PotifyApp {
         let current_ctx = self.context_uri().map(str::to_owned);
         let mut open: Option<(String, MediaKind)> = None;
         let mut play: Option<String> = None;
+        let mut edit: Option<String> = None;
+        let mut delete: Option<(String, String)> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             match &self.library {
@@ -705,6 +934,32 @@ impl PotifyApp {
                             _ => false,
                         };
                         let r = library_row(ui, it, active, selected);
+                        if it.kind == MediaKind::Playlist {
+                            let mine = self.is_mine(&it.uri);
+                            r.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui.button("Lire").clicked() {
+                                    play = Some(it.uri.clone());
+                                    ui.close();
+                                }
+                                if mine {
+                                    ui.separator();
+                                    if ui.button("Modifier les informations").clicked() {
+                                        edit = Some(it.uri.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Supprimer").clicked() {
+                                        delete = Some((it.uri.clone(), it.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Copier le lien de la playlist").clicked() {
+                                    ui.ctx().copy_text(format!("https://open.spotify.com/playlist/{}", id_of(&it.uri)));
+                                    ui.close();
+                                }
+                            });
+                        }
                         if r.double_clicked() {
                             play = Some(it.uri.clone());
                         } else if r.clicked() {
@@ -729,6 +984,12 @@ impl PotifyApp {
         });
         if let Some((uri, kind)) = open {
             self.open_uri(&uri, kind);
+        }
+        if let Some(uri) = edit {
+            self.edit_dialog(&uri);
+        }
+        if let Some((uri, name)) = delete {
+            self.dialog = Some(Dialog::Delete { uri, name });
         }
         if let Some(uri) = play {
             let ctx = if uri.contains("collection") { self.spotify.liked_songs_uri().unwrap_or(uri) } else { uri };
@@ -816,7 +1077,11 @@ impl PotifyApp {
         let text = text.clone();
         egui::Area::new(egui::Id::unique("toast")).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -110.0)).show(ctx, |ui| {
             Frame::new().fill(Color32::from_rgb(46, 119, 208)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
-                ui.label(RichText::new(text).color(TEXT));
+                // As wide as the text, up to 560 px, then it wraps.
+                let font = egui::FontId::proportional(14.0);
+                let w = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), TEXT).size().x);
+                ui.set_width(w.min(560.0));
+                ui.label(RichText::new(text).color(TEXT).font(font));
             });
         });
     }
@@ -989,7 +1254,7 @@ impl PotifyApp {
                 });
                 ui.add_space(6.0);
                 let tracks: Vec<Track> = res.tracks.iter().take(5).cloned().collect();
-                self.track_table(ui, &tracks, None, false, false, "search");
+                self.track_table(ui, &tracks, None, false, false, "search", None);
                 ui.add_space(20.0);
             }
             self.shelf_row(ui, "s-artists", "Artistes", &res.artists);
@@ -1015,6 +1280,8 @@ impl PotifyApp {
         let liked = *route == Route::Liked;
         self.header(ui, &list.kind_label, &list.title, list.description.as_deref(), &list.subtitle, best_image(&list.images, 300), liked, false);
         let context = list.uri.clone();
+        // The page's capability, or the library's word that the playlist is the account's.
+        let editable = !liked && (list.editable || self.is_mine(&context));
         let playing_this = self.is_playing() && self.context_uri() == Some(context.as_str());
         Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1028,9 +1295,29 @@ impl PotifyApp {
                 if icon_button(ui, Icon::Shuffle, 26.0, shuffle_on, tip).clicked() {
                     self.toggle_shuffle();
                 }
+                if editable {
+                    ui.add_space(4.0);
+                    let more = icon_button(ui, Icon::More, 26.0, false, "Plus d'options pour cette playlist");
+                    let mut pick = 0;
+                    egui::Popup::menu(&more).show(|ui| {
+                        ui.set_min_width(220.0);
+                        if ui.button("Modifier les informations").clicked() {
+                            pick = 1;
+                        }
+                        if ui.button("Supprimer").clicked() {
+                            pick = 2;
+                        }
+                    });
+                    match pick {
+                        1 => self.edit_dialog(&context),
+                        2 => self.dialog = Some(Dialog::Delete { uri: context.clone(), name: list.title.clone() }),
+                        _ => {}
+                    }
+                }
             });
             ui.add_space(8.0);
-            self.track_table(ui, &list.tracks, Some(&context), !list.is_album, !list.is_album, &context);
+            let editable = editable.then_some(context.as_str());
+            self.track_table(ui, &list.tracks, Some(&context), !list.is_album, !list.is_album, &context, editable);
             if !list.footer.is_empty() {
                 ui.add_space(24.0);
                 for line in &list.footer {
@@ -1076,7 +1363,9 @@ impl PotifyApp {
     }
 
     /// The song table of a list page: `# | Titre | Album | Ajouté le | durée`.
-    fn track_table(&mut self, ui: &mut Ui, tracks: &[Track], context: Option<&str>, show_album: bool, show_cover: bool, key: &str) {
+    /// `editable`: the own playlist shown, whose songs can be removed.
+    #[allow(clippy::too_many_arguments)]
+    fn track_table(&mut self, ui: &mut Ui, tracks: &[Track], context: Option<&str>, show_album: bool, show_cover: bool, key: &str, editable: Option<&str>) {
         let width = ui.available_width();
         let show_added = show_album && width > 820.0 && tracks.iter().any(|t| t.added_at.is_some());
         let show_album = show_album && width > 600.0;
@@ -1201,6 +1490,29 @@ impl PotifyApp {
                     actions.push(RowAction::Queue(t.uri.clone()));
                     ui.close();
                 }
+                if t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:") {
+                    ui.menu_button("Ajouter à la playlist", |ui| {
+                        ui.set_min_width(220.0);
+                        if ui.button("+  Nouvelle playlist").clicked() {
+                            actions.push(RowAction::NewPlaylist(t.uri.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            for (uri, name) in self.my_playlists.iter().filter(|(u, _)| Some(u.as_str()) != editable) {
+                                if ui.button(name).clicked() {
+                                    actions.push(RowAction::AddTo(uri.clone(), name.clone(), t.uri.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+                if let (Some(_), Some(uid)) = (editable, &t.uid)
+                    && ui.button("Retirer de cette playlist").clicked() {
+                        actions.push(RowAction::Remove(uid.clone()));
+                        ui.close();
+                    }
                 let like_label = if liked == Some(true) { "Retirer des Titres likés" } else { "Ajouter aux Titres likés" };
                 if ui.button(like_label).clicked() {
                     actions.push(RowAction::Like(t.uri.clone(), liked != Some(true)));
@@ -1243,6 +1555,13 @@ impl PotifyApp {
                     self.toast("Ajouté à la file d'attente");
                 }
                 RowAction::Like(u, v) => self.set_liked(u, v),
+                RowAction::AddTo(pl, name, u) => self.add_to_playlist(pl, name, vec![u]),
+                RowAction::NewPlaylist(u) => self.create_playlist(vec![u]),
+                RowAction::Remove(uid) => {
+                    if let Some(pl) = editable {
+                        self.remove_from_playlist(pl.to_owned(), uid);
+                    }
+                }
             }
         }
     }
@@ -1328,7 +1647,7 @@ impl PotifyApp {
                 let key = format!("top-{uri}");
                 let n = if self.expanded.contains(&key) { 10 } else { 5 };
                 let tracks: Vec<Track> = page.top_tracks.iter().take(n).map(|(t, _)| t.clone()).collect();
-                self.track_table(ui, &tracks, None, false, true, &key);
+                self.track_table(ui, &tracks, None, false, true, &key, None);
                 if page.top_tracks.len() > 5 {
                     let label = if n == 5 { "Voir plus" } else { "Afficher moins" };
                     ui.horizontal(|ui| {
@@ -1660,6 +1979,11 @@ enum RowAction {
     Open(String, MediaKind),
     Queue(String),
     Like(String, bool),
+    /// (playlist, its name, song)
+    AddTo(String, String, String),
+    NewPlaylist(String),
+    /// The row's uid in the playlist shown.
+    Remove(String),
 }
 
 fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool) -> egui::Response {

@@ -39,7 +39,7 @@ pub struct AlbumRef {
 #[derive(Clone, Debug, Default)]
 pub struct Track {
     pub uri: String,
-    #[allow(dead_code)] // kept for queue commands by uid
+    /// The row's id in a playlist: what removing it from the playlist names.
     pub uid: Option<String>,
     pub name: String,
     pub duration_ms: i64,
@@ -210,6 +210,8 @@ pub struct TrackList {
     pub footer: Vec<String>,
     /// Albums: the album's own cover is the songs' cover, and the album column is left out.
     pub is_album: bool,
+    /// An own (or collaborative) playlist: its songs and details can be changed.
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug)]

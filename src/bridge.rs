@@ -38,6 +38,8 @@ pub struct Bridge {
     /// Generation of the page: a call made for a page that went away is refused by the next one.
     page: AtomicU64,
     ready: AtomicBool,
+    /// The player's last state, kept here too: the tray reads it while the window is hidden.
+    paused: AtomicBool,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -52,6 +54,7 @@ impl Bridge {
             ids: AtomicU64::new(0),
             page: AtomicU64::new(0),
             ready: AtomicBool::new(false),
+            paused: AtomicBool::new(true),
             events,
             notify: Box::new(notify),
         })
@@ -203,6 +206,7 @@ impl Bridge {
             }
             "state" => {
                 if let Some(s) = models::player_state(&msg["state"]) {
+                    self.paused.store(s.is_paused, Ordering::Relaxed);
                     self.emit(PageEvent::State(s));
                 }
             }
@@ -220,6 +224,12 @@ impl Bridge {
     }
 
     /// Calls `method` in the page and waits for its answer.
+    /// Whether the player is paused (or has nothing), as its last state said.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
         self.call_timeout(method, args, Duration::from_secs(20))
     }

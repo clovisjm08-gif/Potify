@@ -149,6 +149,8 @@ pub enum Icon {
     Browser,
     Clock,
     Check,
+    Plus,
+    More,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -299,6 +301,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Check => {
             painter.circle_filled(c, 0.42 * s, ACCENT);
             painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width, Color32::BLACK)));
+        }
+        Icon::Plus => {
+            painter.line_segment([p(-0.34, 0.0), p(0.34, 0.0)], stroke);
+            painter.line_segment([p(0.0, -0.34), p(0.0, 0.34)], stroke);
+        }
+        Icon::More => {
+            for x in [-0.32, 0.0, 0.32] {
+                painter.circle_filled(p(x, 0.0), 0.08 * s, color);
+            }
         }
     }
 }
