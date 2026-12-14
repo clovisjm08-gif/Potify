@@ -158,13 +158,14 @@ impl Bridge {
         #[cfg(windows)]
         {
             let pid = self.browser.lock().unwrap().as_ref().and_then(|b| b.pid);
-            let w = c.send("Browser.getWindowForTarget", json!({}))?;
+            // The window's id, for a browser (Potify's own WebView2 window has none: Win32 alone).
+            let w = c.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
             let id = &w["windowId"];
             // Back to a normal window first: a minimized one would come back minimized, and a
             // position cannot be set on a minimized window.
             let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": "normal"}}));
             if visible {
-                crate::winhide::show();
+                crate::winhide::show(pid);
                 // The window opens off the screen (cdp::launch): brought onto it.
                 let _ = c.send(
                     "Browser.setWindowBounds",

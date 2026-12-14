@@ -1161,7 +1161,7 @@ impl PotifyApp {
     fn main_view(&mut self, ui: &mut Ui) {
         match &self.status {
             Status::Starting => {
-                centered_message(ui, "Démarrage du lecteur…", "Potify ouvre le lecteur web Spotify dans une fenêtre de Chrome qui lit le son.", true);
+                centered_message(ui, "Démarrage du lecteur…", "Potify démarre le lecteur Spotify intégré, qui lit le son.", true);
                 return;
             }
             Status::Login => {

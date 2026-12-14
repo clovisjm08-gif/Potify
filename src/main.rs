@@ -22,10 +22,23 @@ mod spotify;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod webhost;
+#[cfg(windows)]
 mod winhide;
 mod ui;
 
 fn main() -> eframe::Result<()> {
+    // Potify started again to hold the Web Player (see webhost.rs).
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some(webhost::ARG) {
+            let port = args.get(2).and_then(|p| p.parse().ok()).unwrap_or(9222);
+            let profile = args.get(3).map(std::path::PathBuf::from).unwrap_or_else(|| cdp::data_dir().join("webview2-profile"));
+            webhost::run(port, profile);
+            return Ok(());
+        }
+    }
     log::init();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

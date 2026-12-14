@@ -259,6 +259,15 @@ fn running_port(profile: &Path) -> Option<u16> {
 impl Browser {
     /// Reuses Potify's Chrome when it still runs, starts it otherwise.
     pub fn start() -> Result<Browser, String> {
+        // Windows: the Web Player in Potify's own WebView2 window, no outside browser.
+        // An outside browser only if that fails (or when POTIFY_CHROME names one).
+        #[cfg(windows)]
+        if std::env::var_os("POTIFY_CHROME").is_none() {
+            match start_webview2() {
+                Ok(b) => return Ok(b),
+                Err(e) => crate::log::log(&format!("lecteur intégré (WebView2) impossible : {e} ; navigateur à la place")),
+            }
+        }
         let exe = find_browser().ok_or(
             "Aucun navigateur compatible trouvé. Installe Google Chrome (google.com/chrome) \
              ou Microsoft Edge (microsoft.com/edge), puis clique sur « Relancer le lecteur ». \
@@ -318,6 +327,39 @@ impl Browser {
                 thread::sleep(Duration::from_millis(200));
             }
         }
+    }
+}
+
+/// Starts Potify again as the Web Player's host (webhost.rs) and waits for its DevTools port.
+#[cfg(windows)]
+fn start_webview2() -> Result<Browser, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let profile = data_dir().join("webview2-profile");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let mut child = Command::new(&exe)
+        .arg(crate::webhost::ARG)
+        .arg(port.to_string())
+        .arg(&profile)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    tie_to_potify(&child);
+    let started = Instant::now();
+    loop {
+        let up = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().is_ok_and(|r| r.status().as_u16() == 200);
+        if up {
+            crate::log::log(&format!("lecteur intégré (WebView2) lancé, port {port}, processus {}", child.id()));
+            return Ok(Browser { port, pid: Some(child.id()), child: Some(child) });
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("s'est arrêté ({status}) : WebView2 absent ?"));
+        }
+        if started.elapsed() > Duration::from_secs(25) {
+            let _ = child.kill();
+            return Err("pas de réponse sur le port DevTools".into());
+        }
+        thread::sleep(Duration::from_millis(200));
     }
 }
 
