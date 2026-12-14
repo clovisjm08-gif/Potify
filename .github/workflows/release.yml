@@ -120,14 +120,16 @@ jobs:
         run: |
           git tag -f "${{ needs.version.outputs.tag }}" "${{ github.sha }}"
           git push -f origin "refs/tags/${{ needs.version.outputs.tag }}"
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          name: Potify ${{ needs.version.outputs.tag }} — Windows, Linux et Android
-          body_path: release/notes.md
-          make_latest: true
-          overwrite_files: true
-          files: |
-            Potify-Windows.zip
-            Potify-Linux.tar.gz
-            Potify-Android.apk
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          files="Potify-Windows.zip Potify-Linux.tar.gz Potify-Android.apk"
+          title="Potify $TAG — Windows, Linux et Android"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+            gh release edit "$TAG" --title "$title" --notes-file release/notes.md --latest
+          else
+            gh release create "$TAG" $files --title "$title" --notes-file release/notes.md --latest
+          fi

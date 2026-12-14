@@ -1,5 +1,11 @@
 ## Potify 0.2.5
 
+### Nouveau sur Windows : plus de navigateur externe
+- Le lecteur Spotify tourne maintenant **dans Potify**, avec WebView2, le moteur web intégré à Windows (il contient déjà Widevine et PlayReady). Edge et Chrome ne sont plus lancés.
+- Il faut se reconnecter à Spotify une fois, dans la fenêtre qui s'ouvre.
+- Si WebView2 ne démarre pas, Potify revient tout seul à Edge ou Chrome.
+- Lecteur caché plus léger : il ne charge plus les traqueurs, la bannière de cookies, Chromecast, les vidéos des titres ni les pochettes (Potify affiche les siennes).
+
 ### Nouveau : version Linux
 - `Potify-Linux.tar.gz` : Potify pour PC Linux (64 bits). Google Chrome, Microsoft Edge ou Brave doit être installé (Chromium seul ne lit pas la musique de Spotify).
 
