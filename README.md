@@ -3,9 +3,11 @@
 <p align="center">
   <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Windows.zip"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
   &nbsp;
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Linux.tar.gz"><img alt="Télécharger pour Linux" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
+  &nbsp;
   <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Android%20(.apk)-3DDC84?style=for-the-badge&logo=android&logoColor=white"></a>
 </p>
-<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>Potify.exe</code>.</p>
+<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>Potify.exe</code>. Linux : <code>tar xzf Potify-Linux.tar.gz</code> puis <code>./Potify/potify</code>.</p>
 
 Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
 inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
@@ -23,6 +25,7 @@ Tout est sur la page [**Releases**](https://github.com/clovisjm08-gif/Potify/rel
 | Fichier | Pour | Installation |
 |---|---|---|
 | `Potify-Windows.zip` | **PC Windows** 10 / 11 (64 bits) | Extraire, lancer `Potify.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
+| `Potify-Linux.tar.gz` | **PC Linux** (64 bits) | `tar xzf Potify-Linux.tar.gz`, puis `./Potify/potify`. Google Chrome ou Edge doit être installé. |
 | `Potify-Android.apk` | **Téléphone Android** | L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source. Ouvrir le fichier sur le téléphone et autoriser l'installation. |
 
 Le dépôt contient le code de la version PC (Rust) ; le code de la version Android est celui de

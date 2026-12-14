@@ -1,4 +1,4 @@
-# Builds Potify for Windows (this repository) and Android (amorish/Potify) and publishes both
+# Builds Potify for Windows and Linux (this repository) and Android (amorish/Potify) and publishes both
 # in a GitHub Release named after the version in Cargo.toml. Runs when that version changes on
 # main, or by hand (Actions → Release → Run workflow). An existing release is left as it is.
 name: Release
@@ -59,6 +59,29 @@ jobs:
           name: windows
           path: Potify-Windows.zip
 
+  linux:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
+    # The oldest runner: its glibc is the lowest the binary asks for.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Archive
+        run: |
+          mkdir -p dist/Potify
+          cp target/release/potify-desktop dist/Potify/potify
+          chmod +x dist/Potify/potify
+          cp LICENSE dist/Potify/LICENSE
+          tar -C dist -czf Potify-Linux.tar.gz Potify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: Potify-Linux.tar.gz
+
   android:
     needs: version
     if: needs.version.outputs.exists == 'false'
@@ -91,7 +114,7 @@ jobs:
           path: Potify-Android.apk
 
   release:
-    needs: [version, windows, android]
+    needs: [version, windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -102,8 +125,9 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Potify ${{ needs.version.outputs.tag }} — Windows et Android
+          name: Potify ${{ needs.version.outputs.tag }} — Windows, Linux et Android
           body_path: release/notes.md
           files: |
             Potify-Windows.zip
+            Potify-Linux.tar.gz
             Potify-Android.apk
