@@ -134,10 +134,13 @@ pub struct Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        // The window plays the music: closing Potify closes it too.
+        // The window plays the music: closing Potify closes it too, also a browser kept from an
+        // earlier launch (it would go on playing, hidden, with no way to stop it).
         if let Some(c) = self.child.as_mut() {
             let _ = c.kill();
             let _ = c.wait();
+        } else {
+            browser_command(self.port, "Browser.close");
         }
     }
 }
@@ -166,14 +169,23 @@ pub fn find_browser() -> Option<PathBuf> {
             .iter()
             .filter_map(|v| std::env::var(v).ok().map(PathBuf::from))
             .collect();
-        for exe in [
-            r"Google\Chrome\Application\chrome.exe",
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        // The usual folders too, should a variable be missing.
+        let mut bases = bases;
+        for b in [r"C:\Program Files", r"C:\Program Files (x86)"] {
+            if !bases.iter().any(|x| x == Path::new(b)) {
+                bases.push(PathBuf::from(b));
+            }
+        }
+        for (exe, app) in [
+            (r"Google\Chrome\Application\chrome.exe", "chrome.exe"),
+            (r"Microsoft\Edge\Application\msedge.exe", "msedge.exe"),
+            (r"BraveSoftware\Brave-Browser\Application\brave.exe", "brave.exe"),
         ] {
             for b in &bases {
                 candidates.push(b.join(exe));
             }
+            // Installed elsewhere: where Windows itself finds it ("App Paths" in the registry).
+            candidates.extend(app_path(app));
         }
     }
     #[cfg(target_os = "macos")]
@@ -191,7 +203,33 @@ pub fn find_browser() -> Option<PathBuf> {
         }
         candidates.push("/opt/google/chrome/chrome".into());
     }
-    candidates.into_iter().find(|p| p.is_file())
+    let found = candidates.iter().find(|p| p.is_file()).cloned();
+    if found.is_none() {
+        crate::log::log(&format!("aucun navigateur trouvé ; cherché : {}", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" ; ")));
+    }
+    found
+}
+
+/// Where the registry says `exe` is installed (HKCU then HKLM "App Paths").
+#[cfg(target_os = "windows")]
+fn app_path(exe: &str) -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut found = Vec::new();
+    for hive in ["HKCU", "HKLM"] {
+        let key = format!(r"{hive}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+        let Ok(out) = Command::new("reg").args(["query", &key, "/ve"]).creation_flags(CREATE_NO_WINDOW).output() else { continue };
+        // "    (Default)    REG_SZ    C:\...\msedge.exe"
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(i) = line.find("REG_SZ") {
+                let path = line[i + "REG_SZ".len()..].trim().trim_matches('"');
+                if !path.is_empty() {
+                    found.push(PathBuf::from(path));
+                }
+            }
+        }
+    }
+    found
 }
 
 pub fn data_dir() -> PathBuf {
@@ -222,8 +260,9 @@ impl Browser {
     /// Reuses Potify's Chrome when it still runs, starts it otherwise.
     pub fn start() -> Result<Browser, String> {
         let exe = find_browser().ok_or(
-            "Aucun navigateur compatible trouvé. Installe Google Chrome (ou Microsoft Edge), \
-             ou indique son chemin dans la variable POTIFY_CHROME.",
+            "Aucun navigateur compatible trouvé. Installe Google Chrome (google.com/chrome) \
+             ou Microsoft Edge (microsoft.com/edge), puis clique sur « Relancer le lecteur ». \
+             Tu peux aussi indiquer son chemin dans la variable POTIFY_CHROME.",
         )?;
         let profile = profile_dir(&exe);
         crate::log::log(&format!("navigateur : {}", exe.display()));
@@ -309,33 +348,43 @@ const OFF_SCREEN: &[&str] = &[];
 /// The id of the browser process listening on `port`, asked to the browser itself.
 /// On Windows its windows belong to that process, which is not always the one Potify launched.
 fn browser_pid(port: u16) -> Option<u32> {
+    browser_command(port, "SystemInfo.getProcessInfo")?["processInfo"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["type"] == "browser")
+        .and_then(|p| p["id"].as_u64())
+        .map(|id| id as u32)
+}
+
+/// Sends one command to the browser itself (not a tab) and returns its result.
+fn browser_command(port: u16, method: &str) -> Option<Value> {
     let version: Value = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().ok()?.body_mut().read_json().ok()?;
     let ws = version["webSocketDebuggerUrl"].as_str()?;
     let (mut socket, _) = tungstenite::connect(ws).ok()?;
     if let MaybeTlsStream::Plain(s) = socket.get_mut() {
         s.set_read_timeout(Some(Duration::from_secs(5))).ok();
     }
-    socket.send(Message::text(json!({"id": 1, "method": "SystemInfo.getProcessInfo"}).to_string())).ok()?;
+    socket.send(Message::text(json!({"id": 1, "method": method}).to_string())).ok()?;
     let started = Instant::now();
-    let pid = loop {
+    let result = loop {
         if started.elapsed() > Duration::from_secs(5) {
             break None;
         }
-        let Ok(Message::Text(text)) = socket.read() else { continue };
-        let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-        if msg["id"] != 1 {
-            continue;
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                if msg["id"] == 1 {
+                    break msg.get("result").cloned();
+                }
+            }
+            Ok(_) => {}
+            // Browser.close: the browser goes away without answering.
+            Err(_) => break None,
         }
-        break msg["result"]["processInfo"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["type"] == "browser")
-            .and_then(|p| p["id"].as_u64())
-            .map(|id| id as u32);
     };
     let _ = socket.close(None);
-    pid
+    result
 }
 
 /// Starts the browser on Potify's profile, on the Web Player, on Windows its window off the screen: Potify

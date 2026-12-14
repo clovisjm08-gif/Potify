@@ -624,8 +624,28 @@ impl Spotify {
 
     // --- Playback (through the page) ------------------------------------------------
 
+    /// Plays `context_uri`, from `track_uri` (at `index` in it) when given.
+    /// Spotify sometimes refuses a song picked by its uri and its place (403 on the command, the
+    /// page answers ok all the same): it is asked again by its uri alone, then by its place alone.
     pub fn play(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>) -> Result<(), String> {
-        self.play_at(context_uri, track_uri, index, 0)
+        let mut tries = vec![(track_uri, index)];
+        if track_uri.is_some() && index.is_some() {
+            tries.push((track_uri, None));
+            tries.push((None, index));
+        }
+        let mut refused = false;
+        for (t, i) in tries {
+            let sent = std::time::Instant::now();
+            self.play_at(context_uri, t, i, 0)?;
+            match self.bridge.command_status_after(sent, Duration::from_millis(2500)) {
+                Some(403) => {
+                    crate::log::log(&format!("Spotify refuse la lecture (403) : titre={t:?} position={i:?}"));
+                    refused = true;
+                }
+                _ => return Ok(()),
+            }
+        }
+        if refused { Err("Spotify refuse de lire ce titre (il n'est peut-être pas disponible)".into()) } else { Ok(()) }
     }
 
     fn play_at(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>, position_ms: i64) -> Result<(), String> {

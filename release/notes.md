@@ -13,6 +13,11 @@
 - Au démarrage, le lecteur web affiche le dernier titre écouté, en pause, mais « reprendre » ne le jouait pas. Si rien ne démarre, Potify relance maintenant ce titre là où il s'était arrêté.
 - La page du lecteur, cachée, n'est plus mise en veille par le navigateur (Edge) : les commandes ne restent plus sans réponse.
 - Le journal note aussi ce que le lecteur demande aux serveurs de Spotify, pour trouver plus vite la cause d'un souci.
+- Un titre que Spotify refuse (plus disponible) affiche maintenant un message clair, après un second essai.
+- « Quitter Potify » ferme aussi le navigateur caché, même s'il venait d'un lancement précédent : la musique s'arrête vraiment.
+
+### Navigateur mieux trouvé
+- Potify cherche aussi Chrome, Edge et Brave là où Windows les a enregistrés, pas seulement dans les dossiers habituels. S'il n'en trouve aucun, il dit quoi installer.
 
 ### 💻 Windows — `Potify-Windows.zip`
 Client Spotify pour PC, écrit en Rust, à l'allure de Spotify desktop.

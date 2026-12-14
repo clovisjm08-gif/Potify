@@ -48,6 +48,8 @@ pub struct Bridge {
     last_state: Mutex<String>,
     /// The player's last state, for a resume that must check it took.
     state: Mutex<Option<PlayerState>>,
+    /// The last answer of Spotify's servers to a player command: (when, HTTP status).
+    command_status: Mutex<Option<(std::time::Instant, i64)>>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -66,6 +68,7 @@ impl Bridge {
             paused: AtomicBool::new(true),
             last_state: Mutex::new(String::new()),
             state: Mutex::new(None),
+            command_status: Mutex::new(None),
             events,
             notify: Box::new(notify),
         })
@@ -337,10 +340,13 @@ impl Bridge {
             }
             // The bridge's own diagnostics: what the player asked Spotify's servers, page errors,
             // and whether the browser can decrypt the music.
-            "net" => crate::log::log(&format!(
-                "réseau : {} {} ({} octets, {} ms)",
-                msg["status"], msg["url"].as_str().unwrap_or_default(), msg["bytes"], msg["ms"]
-            )),
+            "net" => {
+                let url = msg["url"].as_str().unwrap_or_default();
+                crate::log::log(&format!("réseau : {} {url} ({} octets, {} ms)", msg["status"], msg["bytes"], msg["ms"]));
+                if url.contains("/player/command/") {
+                    *self.command_status.lock().unwrap() = Some((std::time::Instant::now(), msg["status"].as_i64().unwrap_or(0)));
+                }
+            }
             "jserror" => crate::log::log(&format!("page : erreur {}", msg["error"].as_str().unwrap_or_default())),
             "drm" => crate::log::log(&format!("DRM : ok={} {}", msg["ok"], msg["error"].as_str().unwrap_or_default())),
             "error" => {
@@ -362,6 +368,23 @@ impl Bridge {
     /// The player's last state.
     pub fn state(&self) -> Option<PlayerState> {
         self.state.lock().unwrap().clone()
+    }
+
+    /// The status of Spotify's answer to the first player command sent after `since`, waited
+    /// for up to `timeout` (None: no answer seen).
+    pub fn command_status_after(&self, since: std::time::Instant, timeout: Duration) -> Option<i64> {
+        let end = std::time::Instant::now() + timeout;
+        loop {
+            if let Some((at, status)) = *self.command_status.lock().unwrap()
+                && at >= since
+            {
+                return Some(status);
+            }
+            if std::time::Instant::now() >= end {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Wakes the page if the browser froze it (a hidden page, paused: Edge's sleeping tabs).

@@ -3,9 +3,9 @@
 // neither on screen nor in the taskbar, so it cannot be closed by mistake, and it keeps playing.
 
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
     SetForegroundWindow, ShowWindow, GW_OWNER, SW_HIDE, SW_SHOW,
 };
 
@@ -22,8 +22,16 @@ unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
         let s = &mut *(lp as *mut Search);
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid != s.pid || IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+        if pid != s.pid || !GetWindow(hwnd, GW_OWNER).is_null() {
             return 1;
+        }
+        // A window already hidden (by a previous Potify, the browser being kept): counted too,
+        // so that it can be shown again, when it has a window's size (not a helper window).
+        if IsWindowVisible(hwnd) == 0 {
+            let mut r: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut r) == 0 || r.right - r.left < 200 || r.bottom - r.top < 200 {
+                return 1;
+            }
         }
         let mut class = [0u16; 64];
         let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
@@ -45,7 +53,12 @@ pub fn hide(pid: u32) -> bool {
         }
     }
     let ok = !s.found.is_empty();
-    HIDDEN.lock().unwrap().extend(s.found);
+    let mut hidden = HIDDEN.lock().unwrap();
+    for h in s.found {
+        if !hidden.contains(&h) {
+            hidden.push(h);
+        }
+    }
     ok
 }
 
