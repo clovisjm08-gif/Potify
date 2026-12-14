@@ -17,7 +17,38 @@ pub const DIM: Color32 = Color32::from_rgb(110, 110, 110);
 pub const ACCENT: Color32 = Color32::from_rgb(30, 215, 96);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(60, 228, 120);
 
+/// Figtree (SIL Open Font License, assets/fonts/OFL.txt) in three weights, egui's own fonts
+/// after it for the letters it lacks (Cyrillic, Greek, emoji…).
+fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    let mut fonts = FontDefinitions::default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    for (name, bytes) in [
+        ("figtree", &include_bytes!("../../assets/fonts/Figtree-Regular.ttf")[..]),
+        ("figtree-bold", &include_bytes!("../../assets/fonts/Figtree-Bold.ttf")[..]),
+        ("figtree-black", &include_bytes!("../../assets/fonts/Figtree-ExtraBold.ttf")[..]),
+    ] {
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_static(bytes)));
+    }
+    let family = |first: &str| std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
+    fonts.families.insert(FontFamily::Proportional, family("figtree"));
+    fonts.families.insert(FontFamily::Name("bold".into()), family("figtree-bold"));
+    fonts.families.insert(FontFamily::Name("black".into()), family("figtree-black"));
+    ctx.set_fonts(fonts);
+}
+
+/// Bold text, as Spotify's titles and names.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("bold".into()))
+}
+
+/// The heaviest weight: page titles.
+pub fn black(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("black".into()))
+}
+
 pub fn apply_theme(ctx: &egui::Context) {
+    install_fonts(ctx);
     ctx.set_visuals(egui::Visuals::dark());
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
@@ -66,18 +97,19 @@ pub fn text_trunc(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, max
 }
 
 pub fn trunc_galley(ui: &Ui, text: &str, size: f32, color: Color32, max_width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
-    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(FontId::proportional(size), color));
+    galley_font(ui, text, FontId::proportional(size), color, max_width, rows)
+}
+
+pub fn galley_font(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
     job.wrap = TextWrapping { max_width: max_width.max(1.0), max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     ui.painter().layout_job(job)
 }
 
-/// A bold-looking line: egui's default font has no bold, so the text is drawn twice, a hair apart.
+/// A bold line, cut with "…" past `max_width`.
 pub fn text_bold(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, max_width: f32) -> Rect {
-    let galley = trunc_galley(ui, text, size, color, max_width, 1);
+    let galley = galley_font(ui, text, bold(size), color, max_width, 1);
     let rect = Rect::from_min_size(pos, galley.size());
-    // One physical pixel apart, whatever the screen's scale.
-    let px = 1.0 / ui.pixels_per_point();
-    ui.painter().galley(pos + vec2(px, 0.0), galley.clone(), color);
     ui.painter().galley(pos, galley, color);
     rect
 }
@@ -88,18 +120,15 @@ pub fn title(ui: &mut Ui, text: &str, size: f32) {
     let w = ui.available_width();
     let mut chosen = None;
     for s in [size, size * 0.8, size * 0.65, size * 0.5] {
-        let g = trunc_galley(ui, text, s, TEXT, f32::INFINITY, 1);
+        let g = galley_font(ui, text, black(s), TEXT, f32::INFINITY, 1);
         if g.size().x <= w {
-            chosen = Some(trunc_galley(ui, text, s, TEXT, w, 1));
+            chosen = Some(g);
             break;
         }
     }
-    let galley = chosen.unwrap_or_else(|| trunc_galley(ui, text, (size * 0.45).max(24.0), TEXT, w, 2));
+    let galley = chosen.unwrap_or_else(|| galley_font(ui, text, black((size * 0.45).max(24.0)), TEXT, w, 2));
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    let px = 1.0 / ui.pixels_per_point();
-    for dx in [0.0, px, 2.0 * px] {
-        ui.painter().galley(rect.min + vec2(dx, 0.0), galley.clone(), TEXT);
-    }
+    ui.painter().galley(rect.min, galley, TEXT);
 }
 
 /// A vertical gradient filling `rect`, from `top` to `bottom`.
@@ -116,9 +145,8 @@ pub fn gradient(rect: Rect, top: Color32, bottom: Color32) -> Shape {
 
 pub fn section_title(ui: &mut Ui, text: &str) -> Response {
     let w = ui.available_width();
-    let galley = trunc_galley(ui, text, 22.0, TEXT, w, 1);
+    let galley = galley_font(ui, text, bold(24.0), TEXT, w, 1);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-    ui.painter().galley(rect.min + vec2(0.6, 0.0), galley.clone(), TEXT);
     ui.painter().galley(rect.min, galley, TEXT);
     resp
 }
@@ -134,11 +162,9 @@ pub enum Icon {
     Shuffle,
     Repeat,
     RepeatOne,
-    Heart,
     HeartFilled,
     Home,
     Search,
-    Library,
     Lyrics,
     Queue,
     NowPlaying,
@@ -151,6 +177,12 @@ pub enum Icon {
     Check,
     Plus,
     More,
+    /// Spotify's "save" sign: a ring with a plus (not saved) …
+    Save,
+    /// … and a green disc with a tick (saved).
+    Saved,
+    Pin,
+    Pencil,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -202,7 +234,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 painter.text(p(0.0, 0.01), Align2::CENTER_CENTER, "1", FontId::proportional(0.36 * s), color);
             }
         }
-        Icon::Heart | Icon::HeartFilled => {
+        Icon::HeartFilled => {
             let mut pts = Vec::new();
             for i in 0..=48 {
                 let t = i as f32 / 48.0 * std::f32::consts::TAU;
@@ -233,11 +265,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Search => {
             painter.circle_stroke(p(-0.08, -0.08), 0.26 * s, stroke);
             painter.line_segment([p(0.11, 0.11), p(0.38, 0.38)], stroke);
-        }
-        Icon::Library => {
-            painter.line_segment([p(-0.34, -0.36), p(-0.34, 0.36)], stroke);
-            painter.line_segment([p(-0.1, -0.36), p(-0.1, 0.36)], stroke);
-            painter.line_segment([p(0.1, -0.33), p(0.36, 0.34)], stroke);
         }
         Icon::Lyrics => {
             // A microphone: capsule, cradle and stand.
@@ -305,6 +332,24 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Plus => {
             painter.line_segment([p(-0.34, 0.0), p(0.34, 0.0)], stroke);
             painter.line_segment([p(0.0, -0.34), p(0.0, 0.34)], stroke);
+        }
+        Icon::Save => {
+            painter.circle_stroke(c, 0.42 * s, stroke);
+            painter.line_segment([p(-0.2, 0.0), p(0.2, 0.0)], stroke);
+            painter.line_segment([p(0.0, -0.2), p(0.0, 0.2)], stroke);
+        }
+        Icon::Saved => {
+            painter.circle_filled(c, 0.46 * s, ACCENT);
+            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width * 1.2, Color32::BLACK)));
+        }
+        Icon::Pin => {
+            // A push pin, tilted.
+            painter.add(Shape::convex_polygon(vec![p(-0.05, -0.45), p(0.45, 0.05), p(0.2, 0.15), p(-0.15, -0.2)], color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![p(-0.32, -0.08), p(0.08, 0.32), p(-0.02, 0.02)], color, Stroke::NONE));
+            painter.line_segment([p(-0.08, 0.08), p(-0.42, 0.42)], Stroke::new(stroke.width * 1.1, color));
+        }
+        Icon::Pencil => {
+            painter.add(Shape::line(vec![p(-0.32, 0.32), p(-0.3, 0.12), p(0.2, -0.38), p(0.38, -0.2), p(-0.12, 0.3), p(-0.32, 0.32)], stroke));
         }
         Icon::More => {
             for x in [-0.32, 0.0, 0.32] {
@@ -421,9 +466,9 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         }
     }
     let ty = img_rect.bottom() + 8.0;
-    text_bold(ui, pos2(rect.left() + pad, ty), &c.title, 15.0, if playing { ACCENT } else { TEXT }, img);
+    text_trunc(ui, pos2(rect.left() + pad, ty), &c.title, 16.0, if playing { ACCENT } else { TEXT }, img);
     if let Some(sub) = &c.subtitle {
-        let g = trunc_galley(ui, sub, 13.0, SUBDUED, img, 2);
+        let g = trunc_galley(ui, sub, 14.0, SUBDUED, img, 2);
         ui.painter().galley(pos2(rect.left() + pad, ty + 22.0), g, SUBDUED);
     }
     CardResponse { open: resp.clicked() && !play, play }
@@ -458,9 +503,9 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
 
 /// A rounded "chip" (library filters).
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(14.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if selected { Color32::BLACK } else { TEXT });
-    let size = galley.size() + vec2(24.0, 12.0);
+    let size = vec2(galley.size().x + 28.0, 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if selected {
         TEXT
@@ -471,5 +516,16 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     };
     ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+    resp
+}
+
+/// A rounded button with an icon and a bold label ("+ Ajouter", "Nom et informations").
+pub fn pill_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), bold(14.0), TEXT);
+    let size = vec2(galley.size().x + 56.0, 36.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    ui.painter().rect_filled(rect, 18.0, if resp.hovered() { Color32::from_white_alpha(40) } else { Color32::from_white_alpha(22) });
+    paint_icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(18.0)), icon, TEXT);
+    ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
     resp
 }

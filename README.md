@@ -26,12 +26,19 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 
 ## Fonctionnalités
 
-- Accueil avec les étagères personnalisées (« Tout afficher » pour les déplier).
+- Interface calquée sur Spotify desktop : police grasse (Figtree), grande barre de recherche
+  centrée, en-têtes teintés de la couleur de la pochette, grille de raccourcis sur l'accueil.
+- Accueil avec les raccourcis récents et les étagères personnalisées (« Tout afficher »).
 - Recherche instantanée : titres, artistes, albums, playlists.
 - Pages album, playlist, Titres likés (tableau « # / Titre / Album / Ajouté le / durée »),
   page artiste (bannière, populaires, discographie, artistes similaires, « À propos »).
-- Bibliothèque avec filtres Playlists / Artistes / Albums.
-- Barre de lecture : pochette, ♥, aléatoire, précédent, lecture/pause, suivant, répétition
+- Bibliothèque avec filtres Playlists / Artistes / Albums et recherche intégrée.
+- **Playlists modifiables** : créer (bouton + de la bibliothèque), renommer, changer la
+  description, supprimer ; clic droit sur un titre → « Ajouter à la playlist » / « Retirer
+  de cette playlist ».
+- **Windows** : fermer la fenêtre la cache et la musique continue ; l'icône près de l'horloge
+  propose Lecture/Pause, Suivant, Précédent, Afficher Potify et **Quitter Potify**.
+- Barre de lecture : pochette, ⊕ (ajouter aux Titres likés), aléatoire, précédent, lecture/pause, suivant, répétition
   (off / contexte / titre), barre de progression cliquable, volume.
 - Panneau droit : vue « En cours de lecture », **paroles synchronisées** (cliquer une ligne
   pour s'y rendre), file d'attente (double-clic pour sauter à un titre).
@@ -71,6 +78,8 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
+| `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |
+| `src/tray.rs` | icône de la zone de notification (Windows) | — |
 
 Tests : `cargo test`.
 
@@ -82,7 +91,9 @@ sous GPL-3.0 avec son code source complet et garder ces crédits :
 - [Myspoti](https://github.com/kota-zo/myspoti) — origine du bridge, de la table GraphQL et du
   code porté ;
 - [Orpheon](https://github.com/kota-zo/Orpheon), [Revera](https://github.com/caruno-git/Revera) ;
-- [Potify](https://github.com/amorish/Potify).
+- [Potify](https://github.com/amorish/Potify) ;
+- police [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License 1.1,
+  `assets/fonts/OFL.txt`).
 
 Potify n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
 respecte les conditions d'utilisation de Spotify.

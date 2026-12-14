@@ -335,7 +335,7 @@ impl Spotify {
         )?;
         let home = entity(&home, "data.home")?;
         let shelves = home.list("sectionContainer.sections.items").iter().filter_map(shelf).collect();
-        Ok(HomeFeed { greeting: home.str_at("greeting.transformedLabel").unwrap_or_default(), shelves })
+        Ok(HomeFeed { shelves })
     }
 
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
@@ -427,6 +427,7 @@ impl Spotify {
             footer,
             is_album: true,
             editable: false,
+            color: self.cover_color(&a.images),
         })
     }
 
@@ -462,7 +463,8 @@ impl Spotify {
         if let Some(f) = p.followers.filter(|f| *f > 0) {
             subtitle.push_str(&format!(" • {} sauvegardes", format_count(f)));
         }
-        subtitle.push_str(&format!(" • {} titres", p.track_count));
+        let total_ms: i64 = tracks.iter().map(|t| t.duration_ms).sum();
+        subtitle.push_str(&format!(" • {} titres, {}", p.track_count, long_duration(total_ms)));
         Ok(TrackList {
             uri: p.uri.clone(),
             kind_label: "Playlist".into(),
@@ -475,6 +477,7 @@ impl Spotify {
             footer: vec![],
             is_album: false,
             editable,
+            color: self.cover_color(&p.images),
         })
     }
 
@@ -516,6 +519,7 @@ impl Spotify {
             footer: vec![],
             is_album: false,
             editable: false,
+            color: None,
         })
     }
 
@@ -663,6 +667,15 @@ impl Spotify {
         self.bridge.call(m, json!({"uris": [uri]})).map(|_| ())
     }
 
+    /// The cover's main colour: the average of its vivid pixels, made dark enough for white text
+    /// (as the desktop app's header band).
+    fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
+        let url = best_image(images, 64)?;
+        let bytes = self.agent.get(&url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
+        Some(main_color(img.pixels().map(|p| p.0)))
+    }
+
     // --- Playlists of the account ------------------------------------------------------------
 
     /// One of the page's own services (RootlistAPI, PlaylistAPI…), as the Web Player calls it.
@@ -783,7 +796,9 @@ fn shelf(section: &Value) -> Option<Shelf> {
         .str_at("data.title.transformedLabel")
         .or_else(|| section.str_at("data.title.text"))
         .unwrap_or_default();
-    Some(Shelf { title, items })
+    let subtitle = section.str_at("data.subtitle.transformedLabel").or_else(|| section.str_at("data.subtitle.text")).filter(|s| !s.is_empty());
+    let shortcuts = section.at("data").typename().is_some_and(|t| t.contains("Shorts"));
+    Some(Shelf { title, subtitle, items, shortcuts })
 }
 
 fn long_duration(ms: i64) -> String {
@@ -824,5 +839,66 @@ mod tests {
         for n in ["home", "searchTracks", "getAlbum", "fetchPlaylist", "fetchPlaylistContents", "libraryV3", "queryArtistOverview"] {
             assert_eq!(ops[n].len(), 64, "{n}");
         }
+    }
+}
+
+/// Weighted by how vivid each pixel is, then brought to a dark, saturated shade.
+pub fn main_color(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    for [r, g, b] in pixels {
+        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.05 + sat * max;
+        sum = [sum[0] + r * w, sum[1] + g * w, sum[2] + b * w];
+        weight += w;
+    }
+    if weight == 0.0 {
+        return [83, 83, 83];
+    }
+    let [r, g, b] = sum.map(|c| c / weight);
+    // To HSV, then vivid and dark enough for white text: S ≥ 0.55 (unless grey), V = 0.5.
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d < 1e-4 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    let sat = if max > 0.0 { d / max } else { 0.0 };
+    let s = if sat < 0.08 { sat } else { sat.max(0.55) };
+    let v = 0.5;
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r, g, b].map(|ch| ((ch + m) * 255.0).round() as u8)
+}
+
+#[cfg(test)]
+mod color_tests {
+    #[test]
+    fn main_color_is_vivid_and_dark() {
+        // A mostly pink-red cover with some grey.
+        let px = std::iter::repeat_n([220u8, 60, 90], 60).chain(std::iter::repeat_n([120, 120, 120], 40));
+        let [r, g, b] = super::main_color(px);
+        assert!(r > g && r > b, "red stays red: {r},{g},{b}");
+        assert!(r <= 128 && r >= 120, "dark enough for white text: {r}");
+        // Grey stays grey.
+        let [r, g, b] = super::main_color(std::iter::repeat_n([90u8, 90, 90], 10));
+        assert!(r == g && g == b);
     }
 }

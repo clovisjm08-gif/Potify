@@ -167,12 +167,15 @@ pub struct MediaCard {
 #[derive(Clone, Debug)]
 pub struct Shelf {
     pub title: String,
+    /// The small line above the title ("Sans interruption, inspirée de…").
+    pub subtitle: Option<String>,
     pub items: Vec<MediaCard>,
+    /// The grid of recent items at the top of Home.
+    pub shortcuts: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct HomeFeed {
-    pub greeting: String,
     pub shelves: Vec<Shelf>,
 }
 
@@ -212,6 +215,8 @@ pub struct TrackList {
     pub is_album: bool,
     /// An own (or collaborative) playlist: its songs and details can be changed.
     pub editable: bool,
+    /// The cover's main colour, for the header's gradient.
+    pub color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Debug)]
