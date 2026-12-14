@@ -126,6 +126,9 @@ fn io_loop(
 
 pub struct Browser {
     pub port: u16,
+    /// The browser's process (also for a browser kept from an earlier launch).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub pid: Option<u32>,
     child: Option<Child>,
 }
 
@@ -134,6 +137,7 @@ impl Drop for Browser {
         // The window plays the music: closing Potify closes it too.
         if let Some(c) = self.child.as_mut() {
             let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
@@ -209,7 +213,8 @@ impl Browser {
         )?;
         let profile = profile_dir();
         if let Some(port) = running_port(&profile) {
-            return Ok(Browser { port, child: None });
+            let pid = std::fs::read_to_string(profile.join("potify.pid")).ok().and_then(|p| p.trim().parse().ok());
+            return Ok(Browser { port, pid, child: None });
         }
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
         let child = Command::new(&exe)
@@ -223,16 +228,20 @@ impl Browser {
                 "--disable-renderer-backgrounding",
                 "--disable-backgrounding-occluded-windows",
                 "--window-size=480,720",
+                // A hidden window is not "occluded": the page keeps running as if on screen.
+                "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
             ])
             .arg(format!("--app={WEB_PLAYER}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Impossible de lancer {} : {e}", exe.display()))?;
+        let pid = child.id();
+        let _ = std::fs::write(profile.join("potify.pid"), pid.to_string());
         let started = Instant::now();
         loop {
             if let Some(port) = running_port(&profile) {
-                return Ok(Browser { port, child: Some(child) });
+                return Ok(Browser { port, pid: Some(pid), child: Some(child) });
             }
             if started.elapsed() > Duration::from_secs(25) {
                 return Err("Le navigateur ne répond pas sur le port DevTools.".into());

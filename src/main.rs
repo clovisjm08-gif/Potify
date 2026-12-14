@@ -20,6 +20,8 @@ mod models;
 mod spotify;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod winhide;
 mod ui;
 
 fn main() -> eframe::Result<()> {

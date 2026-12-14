@@ -70,7 +70,24 @@ impl Bridge {
     }
 
     /// Starts (or finds) the browser, attaches to the Web Player tab and injects the bridge.
+    /// A browser that was just closed can still answer for a moment: tried again a few times.
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                *self.cdp.lock().unwrap() = None;
+                *self.browser.lock().unwrap() = None;
+                thread::sleep(Duration::from_millis(1500));
+            }
+            match self.start_once() {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    fn start_once(self: &Arc<Self>) -> Result<(), String> {
         let browser = Browser::start()?;
         let ws = browser.web_player_target()?;
         *self.browser.lock().unwrap() = Some(browser);
@@ -97,9 +114,9 @@ impl Bridge {
         self.cdp.lock().unwrap().clone().ok_or_else(|| "navigateur pas encore lancé".to_owned())
     }
 
-    /// False once the browser closed (or its tab went away).
-    pub fn is_connected(&self) -> bool {
-        self.cdp.lock().unwrap().as_ref().is_some_and(|c| c.is_alive())
+    /// True when the browser was attached and has gone away since (its window was closed).
+    pub fn is_lost(&self) -> bool {
+        self.cdp.lock().unwrap().as_ref().is_some_and(|c| !c.is_alive())
     }
 
     /// Closes the browser Potify started (when Potify quits).
@@ -113,10 +130,32 @@ impl Bridge {
         Ok(r["result"]["value"].as_str().unwrap_or_default().to_owned())
     }
 
-    /// Shows the browser window (to sign in) or minimizes it (it only plays the sound).
+    /// Shows the browser window (to sign in) or puts it away (it only plays the sound).
+    /// On Windows it is hidden altogether: off the screen and the taskbar, it cannot be closed.
     pub fn show_window(&self, visible: bool) -> Result<(), String> {
         let c = self.cdp()?;
+        #[cfg(windows)]
+        {
+            let pid = self.browser.lock().unwrap().as_ref().and_then(|b| b.pid);
+            if visible {
+                crate::winhide::show();
+            } else if let Some(pid) = pid {
+                // Back to a normal window first: a minimized one would come back minimized.
+                if let Ok(w) = c.send("Browser.getWindowForTarget", json!({})) {
+                    let _ = c.send("Browser.setWindowBounds", json!({"windowId": w["windowId"], "bounds": {"windowState": "normal"}}));
+                }
+                if crate::winhide::hide(pid) {
+                    return Ok(());
+                }
+                return Err("fenêtre du navigateur introuvable".into());
+            }
+        }
         cdp::set_window_visible(&c, visible)
+    }
+
+    /// Reloads the Web Player (when it is stuck).
+    pub fn reload(&self) -> Result<(), String> {
+        self.cdp()?.send("Page.reload", json!({"ignoreCache": false})).map(|_| ())
     }
 
     /// Loads `url` in the Web Player tab (the sign-in page).

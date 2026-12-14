@@ -71,6 +71,8 @@ enum Msg {
 
 /// Work for a worker thread, answered as a message.
 type Job = Box<dyn FnOnce(&Spotify) -> Msg + Send>;
+/// What was asked to play: context, song, index, when.
+type PlayRequest = (String, Option<String>, Option<usize>, Instant);
 
 /// A dialog over the window.
 enum Dialog {
@@ -113,6 +115,15 @@ pub struct PotifyApp {
     status: Status,
     user: Option<String>,
     window_shown: bool,
+    /// The last play request, and when it was sent (to replay it once the player is reloaded).
+    last_play: std::cell::RefCell<Option<PlayRequest>>,
+    /// Since when the player has been stuck (playing, but nothing loads).
+    stuck_since: Option<Instant>,
+    /// When the player was last reloaded because it was stuck, and whether to replay after.
+    unstuck_at: Option<Instant>,
+    replay: bool,
+    /// Browser restarts after the window was closed: (count, last one).
+    restarts: (u32, Option<Instant>),
 
     route: Route,
     back: Vec<Route>,
@@ -169,6 +180,11 @@ impl PotifyApp {
             status: Status::Starting,
             user: None,
             window_shown: false,
+            last_play: Default::default(),
+            stuck_since: None,
+            unstuck_at: None,
+            replay: false,
+            restarts: (0, None),
             route: Route::Home,
             back: vec![],
             forward: vec![],
@@ -234,6 +250,7 @@ impl PotifyApp {
     }
 
     fn play(&self, context: String, track: Option<String>, index: Option<usize>) {
+        *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
         let shuffle = self.shuffle_choice;
         self.run(move |s| match s.play(&context, track.as_deref(), index) {
             // The page has a device once it plays: the shuffle chosen before can be set now.
@@ -560,6 +577,10 @@ impl PotifyApp {
                     let first = self.status != Status::Ready;
                     self.status = Status::Ready;
                     self.user = name;
+                    let replay = if std::mem::take(&mut self.replay) { self.last_play.borrow().clone() } else { None };
+                    if let Some((c, t, i, _)) = replay {
+                        self.play(c, t, i);
+                    }
                     if first {
                         self.show_browser(false);
                         self.library = Some(Load::Loading);
@@ -641,19 +662,79 @@ impl PotifyApp {
         }
     }
 
-    /// The user closed the browser window: the player is gone, Potify offers to start it again.
+    /// The browser window was closed: the player is gone, Potify starts it again by itself.
+    /// After three closes in a row (within a minute each) it stops and offers a button.
     fn watch_browser(&mut self, ctx: &egui::Context) {
-        if matches!(self.status, Status::Ready | Status::Login) {
+        if matches!(self.status, Status::Ready | Status::Login | Status::Starting) {
             ctx.request_repaint_after(Duration::from_secs(2));
-            if !self.spotify.bridge.is_connected() {
-                self.status = Status::Failed("La fenêtre du lecteur web a été fermée.".into());
-                self.player = None;
+            if self.spotify.bridge.is_lost() {
+                // What was playing starts again once the player is back.
+                if let Some(p) = self.player.take().filter(|p| !p.is_paused)
+                    && let (Some(c), Some(i)) = (p.context_uri, p.item)
+                {
+                    *self.last_play.borrow_mut() = Some((c, Some(i.uri), None, Instant::now()));
+                }
+                let recent = self.restarts.1.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+                self.restarts = (if recent { self.restarts.0 + 1 } else { 1 }, Some(Instant::now()));
+                if self.restarts.0 > 3 {
+                    self.status = Status::Failed("La fenêtre du lecteur web a été fermée.".into());
+                } else {
+                    self.replay = self.player_was_playing();
+                    self.toast("Lecteur fermé : je le relance…");
+                    self.restart();
+                }
             }
         }
+        self.watch_stall(ctx);
+    }
+
+    fn player_was_playing(&self) -> bool {
+        self.last_play.borrow().as_ref().is_some_and(|p| p.3.elapsed() < Duration::from_secs(30))
+    }
+
+    /// Playing but nothing loads ("-:--" in the Web Player), or a play request that never
+    /// started: after 12 s the Web Player is reloaded and the request sent again (once a minute).
+    fn watch_stall(&mut self, ctx: &egui::Context) {
+        if self.status != Status::Ready {
+            self.stuck_since = None;
+            return;
+        }
+        let loaded = |p: &PlayerState| p.item.is_some() && p.duration_ms > 0 && !p.is_buffering;
+        let playing_nothing = self.player.as_ref().is_some_and(|p| !p.is_paused && !loaded(p));
+        let request_unanswered = self.last_play.borrow().as_ref().is_some_and(|p| {
+            p.3.elapsed() > Duration::from_secs(1) && !self.player.as_ref().is_some_and(|st| loaded(st) || st.is_paused && st.item.is_some())
+        });
+        if !(playing_nothing || request_unanswered) {
+            self.stuck_since = None;
+            if self.player.as_ref().is_some_and(loaded) {
+                *self.last_play.borrow_mut() = None;
+            }
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+        let since = *self.stuck_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < Duration::from_secs(12) {
+            return;
+        }
+        self.stuck_since = None;
+        if self.unstuck_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            *self.last_play.borrow_mut() = None;
+            self.toast("La musique ne démarre pas. Ouvre le lecteur web (🌐) pour voir ce qu'il affiche.");
+            return;
+        }
+        self.unstuck_at = Some(Instant::now());
+        self.replay = self.last_play.borrow().is_some();
+        self.toast("Le lecteur était bloqué : je le recharge…");
+        let bridge = self.spotify.bridge.clone();
+        thread::spawn(move || {
+            let _ = bridge.reload();
+        });
     }
 
     fn restart(&mut self) {
         self.status = Status::Starting;
+        self.player = None;
+        self.queue = None;
         self.spotify.bridge.shutdown();
         self.run(|s| Msg::Started(s.bridge.start()));
     }
