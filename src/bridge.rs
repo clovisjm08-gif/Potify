@@ -124,16 +124,18 @@ impl Bridge {
         bridge
     }
 
-    /// Normal while Potify's window is on screen (or the player's, or the player not ready yet);
-    /// low memory while it is minimized or by the clock; frozen once paused for a while too.
+    /// Normal while the player is not ready or its window is on screen (to sign in); low memory
+    /// otherwise; frozen once paused for a while with Potify's window minimized or by the clock.
     fn update_mode(&self) {
         #[cfg(windows)]
         let away = crate::tray::window_away();
         #[cfg(not(windows))]
         let away = false;
-        let mode = if !away || !self.is_ready() || self.window_shown.load(Ordering::Relaxed) {
+        // The page is never looked at but to sign in: low memory as soon as it is ready, even with
+        // Potify on screen (the music plays the same, tested).
+        let mode = if !self.is_ready() || self.window_shown.load(Ordering::Relaxed) {
             HostMode::Normal
-        } else if self.is_paused() && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
+        } else if away && self.is_paused() && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
             HostMode::Sleep
         } else {
             HostMode::Low
