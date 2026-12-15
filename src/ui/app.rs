@@ -169,11 +169,15 @@ pub struct PotifyApp {
     /// The icon by the clock: with it, closing the window only hides it.
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
+    /// The window was minimized at the last frame.
+    was_minimized: bool,
 }
 
 impl PotifyApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> PotifyApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Once on the graphics card, an image's file and decoded pixels are not kept too.
+        cc.egui_ctx.options_mut(|o| o.reduce_texture_memory = true);
         apply_theme(&cc.egui_ctx);
         let (page_tx, page_rx) = channel();
         let ctx = cc.egui_ctx.clone();
@@ -237,6 +241,7 @@ impl PotifyApp {
                 }
                 crate::tray::create(spotify.clone())
             },
+            was_minimized: false,
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
         app
@@ -870,7 +875,7 @@ fn round_frame(fill: Color32) -> Frame {
 }
 
 impl eframe::App for PotifyApp {
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.spotify.bridge.shutdown();
     }
 
@@ -881,6 +886,7 @@ impl eframe::App for PotifyApp {
         if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             crate::tray::hide_window();
+            super::widgets::forget_images(&ctx, true);
             return;
         }
         self.pump();
@@ -905,9 +911,18 @@ impl eframe::App for PotifyApp {
         let shown = crate::tray::window_visible();
         #[cfg(not(windows))]
         let shown = true;
-        if self.is_playing() && shown && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.is_playing() && shown && !minimized {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        // Less memory: images not seen for a while are let go, all of them once minimized.
+        if minimized != self.was_minimized {
+            self.was_minimized = minimized;
+            if minimized {
+                super::widgets::forget_images(&ctx, true);
+            }
+        }
+        super::widgets::forget_images(&ctx, false);
 
         ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
         egui::Panel::top("topbar").exact_size(64.0).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
@@ -1908,6 +1923,7 @@ impl PotifyApp {
             let r = Rect::from_min_size(top.min, vec2(top.width(), h));
             if ui.is_rect_visible(r) {
                 // Cover the width, cropped vertically from the middle.
+                super::widgets::seen(banner);
                 egui::Image::new(banner.clone())
                     .uv(Rect::from_min_max(pos2(0.0, 0.1), pos2(1.0, 0.1 + (h / top.width()).min(0.9))))
                     .paint_at(ui, r);

@@ -400,6 +400,40 @@ pub fn paint_disc(ui: &Ui, rect: Rect, icon: Icon, fill: Color32, fg: Color32, h
 
 // --- Images ----------------------------------------------------------------------
 
+/// When each image was last drawn: egui keeps every image it ever loaded, Potify lets go of the
+/// ones not seen for a while.
+static SEEN: std::sync::Mutex<Option<(std::collections::HashMap<String, std::time::Instant>, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// An image is about to be drawn.
+pub fn seen(url: &str) {
+    let mut seen = SEEN.lock().unwrap();
+    let (map, _) = seen.get_or_insert_with(|| (Default::default(), std::time::Instant::now()));
+    match map.get_mut(url) {
+        Some(t) => *t = std::time::Instant::now(),
+        None => {
+            map.insert(url.to_owned(), std::time::Instant::now());
+        }
+    }
+}
+
+/// Forgets the images not drawn for two minutes (looked at every 30 s), or all of them when the
+/// window goes away: their memory goes back to Windows, and one shown again is loaded again.
+pub fn forget_images(ctx: &egui::Context, all: bool) {
+    let mut seen = SEEN.lock().unwrap();
+    let Some((map, checked)) = seen.as_mut() else { return };
+    if !all && checked.elapsed() < std::time::Duration::from_secs(30) {
+        return;
+    }
+    *checked = std::time::Instant::now();
+    map.retain(|url, at| {
+        let keep = !all && at.elapsed() < std::time::Duration::from_secs(120);
+        if !keep {
+            ctx.forget_image(url);
+        }
+        keep
+    });
+}
+
 /// Cover art (or a placeholder) painted in `rect`, only when on screen.
 pub fn paint_cover(ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
     if !ui.is_rect_visible(rect) {
@@ -408,6 +442,7 @@ pub fn paint_cover(ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
     let cr = CornerRadius::same(radius.min(255.0) as u8);
     ui.painter().rect_filled(rect, cr, HOVER);
     if let Some(url) = url {
+        seen(url);
         egui::Image::new(url.to_owned()).corner_radius(cr).show_loading_spinner(false).paint_at(ui, rect);
     } else {
         paint_icon(ui.painter(), Rect::from_center_size(rect.center(), rect.size() * 0.4), Icon::NowPlaying, DIM);
