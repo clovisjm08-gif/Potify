@@ -23,6 +23,8 @@ mod spotify;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod audioname;
+#[cfg(windows)]
 mod webhost;
 #[cfg(windows)]
 mod winhide;

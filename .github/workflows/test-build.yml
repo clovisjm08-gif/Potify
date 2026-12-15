@@ -1,0 +1,28 @@
+# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip as
+# the run's artifact (no release).
+name: Test build
+
+on:
+  push:
+    branches: ['test/**']
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
+          Copy-Item LICENSE dist/LICENSE
+          Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows-test.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoodWave-Windows-test
+          path: MoodWave-Windows-test.zip

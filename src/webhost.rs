@@ -105,6 +105,8 @@ IsolateOrigins,site-per-process,BackForwardCache"
         Ok(v) => v,
         Err(e) => return fail("WebView2 impossible", e),
     };
+    // The mixer shows the player's sound as MoodWave, not as WebView2.
+    crate::audioname::watch();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
