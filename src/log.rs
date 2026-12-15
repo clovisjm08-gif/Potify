@@ -19,7 +19,7 @@ pub fn init() {
     if let Ok(f) = std::fs::File::create(&p) {
         *FILE.lock().unwrap() = Some(f);
     }
-    log(&format!("Potify {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+    log(&format!("MoodWave {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
 }
 
 pub fn log(line: &str) {

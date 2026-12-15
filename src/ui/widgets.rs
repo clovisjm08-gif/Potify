@@ -77,13 +77,54 @@ pub fn apply_theme(ctx: &egui::Context) {
         v.menu_corner_radius = CornerRadius::same(6);
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(12.0, 6.0);
-        style.spacing.scroll.bar_width = 8.0;
-        style.spacing.scroll.floating = true;
+        // A thin grey bar, seen only while the pointer is over the list (as the desktop app).
+        style.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 8.0,
+            floating_width: 3.0,
+            foreground_color: false,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 0.0,
+            active_handle_opacity: 0.45,
+            interact_handle_opacity: 0.7,
+            ..egui::style::ScrollStyle::floating()
+        };
         style.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
         style.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
         style.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(24.0));
         style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
     });
+}
+
+/// 0 → 1 in a sixth of a second when `on` turns true (and back): hover fades, buttons that slide in.
+/// egui keeps one number per id and redraws only while it moves.
+pub fn ease(ui: &Ui, id: egui::Id, on: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(id.with("ease"), on, 0.16)
+}
+
+/// A hover background that fades in and out.
+pub fn hover_fill(ui: &Ui, rect: Rect, radius: f32, color: Color32, t: f32) {
+    if t > 0.0 {
+        ui.painter().rect_filled(rect, radius, color.gamma_multiply(t));
+    }
+}
+
+/// The three green bars of the song playing, moving while it plays (still when paused).
+pub fn paint_equalizer(ui: &Ui, rect: Rect, moving: bool) {
+    let t = if moving && ui.is_rect_visible(rect) {
+        // About 12 images a second, and only while the bars are on screen.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+        ui.input(|i| i.time) as f32
+    } else {
+        0.0
+    };
+    for (k, (speed, phase)) in [(7.0f32, 0.0f32), (9.0, 1.7), (6.0, 3.1)].iter().enumerate() {
+        let h = if moving { 0.3 + 0.7 * (0.5 + 0.5 * (t * speed + phase).sin()) } else { [0.6, 1.0, 0.4][k] };
+        let x = rect.left() + 2.0 + k as f32 * 5.0;
+        let bar = Rect::from_min_max(pos2(x, rect.bottom() - 14.0 * h), pos2(x + 3.0, rect.bottom()));
+        ui.painter().rect_filled(bar, 0.0, ACCENT);
+    }
 }
 
 // --- Text ----------------------------------------------------------------------
@@ -485,9 +526,7 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         return CardResponse { open: false, play: false };
     }
     let hovered = resp.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, 6.0, ELEVATED);
-    }
+    hover_fill(ui, rect, 6.0, ELEVATED, ease(ui, resp.id, hovered));
     let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
     let round = c.kind.round();
     if c.kind == crate::models::MediaKind::Collection {
@@ -497,12 +536,18 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
     }
     let mut play = false;
     let playable = !matches!(c.kind, crate::models::MediaKind::Genre | crate::models::MediaKind::User | crate::models::MediaKind::Folder);
-    if (hovered || playing) && playable {
+    // The green button rises and fades in on hover; it stays while the card plays.
+    let shown = if playable { ease(ui, resp.id.with("play"), hovered || playing) } else { 0.0 };
+    if shown > 0.0 {
         let d = 46.0;
-        let btn = Rect::from_min_size(img_rect.right_bottom() - vec2(d + 8.0, d + 8.0), Vec2::splat(d));
+        let btn = Rect::from_min_size(img_rect.right_bottom() - vec2(d + 8.0, d + 8.0), Vec2::splat(d)).translate(vec2(0.0, 8.0 * (1.0 - shown)));
         let pointer_in = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| btn.contains(p));
-        ui.painter().circle_filled(btn.center() + vec2(0.0, 2.0), d / 2.0 + 1.0, Color32::from_black_alpha(120));
-        paint_disc(ui, btn, if playing { Icon::Pause } else { Icon::Play }, ACCENT, Color32::BLACK, pointer_in);
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(shown);
+        painter.circle_filled(btn.center() + vec2(0.0, 2.0), d / 2.0 + 1.0, Color32::from_black_alpha(120));
+        let r = if pointer_in { d * 0.52 } else { d * 0.5 };
+        painter.circle_filled(btn.center(), r, if pointer_in { ACCENT_HOVER } else { ACCENT });
+        paint_icon(&painter, Rect::from_center_size(btn.center(), Vec2::splat(d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, Color32::BLACK);
         if resp.clicked() && pointer_in {
             play = true;
         }
@@ -526,13 +571,14 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 14.0), Sense::click_and_drag());
     let bar = Rect::from_center_size(rect.center(), vec2(width, 4.0));
     let active = resp.hovered() || resp.dragged();
+    let knob = ease(ui, resp.id, active);
     let pick = resp.interact_pointer_pos().map(|p| ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0));
     let shown = if resp.dragged() { pick.unwrap_or(fraction) } else { fraction.clamp(0.0, 1.0) };
     ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(77, 77, 77));
     let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
     ui.painter().rect_filled(fill, 2.0, if active { ACCENT } else { TEXT });
-    if active {
-        ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0, TEXT);
+    if knob > 0.0 {
+        ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0 * knob, TEXT);
     }
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

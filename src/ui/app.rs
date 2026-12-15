@@ -72,12 +72,54 @@ enum Msg {
     /// A playlist changed: its page and the library are read again; `open` goes to it.
     PlaylistChanged { uri: String, toast: String, open: bool },
     PlaylistDeleted(String),
+    /// The main colour of a Home shortcut's cover (for the band behind the shortcuts).
+    CoverColor(String, Option<[u8; 3]>),
+    /// The artist of the song playing, for the right panel (artist uri).
+    ArtistCard(String, Option<ArtistBrief>),
 }
 
 /// Work for a worker thread, answered as a message.
 type Job = Box<dyn FnOnce(&Spotify) -> Msg + Send>;
 /// What was asked to play: context, song, index, when.
 type PlayRequest = (String, Option<String>, Option<usize>, Instant);
+
+/// The bar that slides in at the top of a page once its header has scrolled away: the page's
+/// colour, its play button and its name.
+struct Sticky {
+    title: String,
+    color: Color32,
+    /// How far down the page (from its top) the big play button ends.
+    threshold: f32,
+    uri: String,
+}
+
+/// The little "À propos de l'artiste" card of the right panel: only what it shows is kept.
+#[derive(Clone)]
+struct ArtistBrief {
+    uri: String,
+    name: String,
+    image: Option<String>,
+    listeners: Option<String>,
+    bio: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeFilter {
+    All,
+    Music,
+    Podcasts,
+}
+
+impl HomeFilter {
+    fn keeps(self, kind: MediaKind) -> bool {
+        let podcast = matches!(kind, MediaKind::Show | MediaKind::Episode | MediaKind::Audiobook);
+        match self {
+            HomeFilter::All => true,
+            HomeFilter::Music => !podcast,
+            HomeFilter::Podcasts => podcast,
+        }
+    }
+}
 
 /// A dialog over the window.
 enum Dialog {
@@ -171,6 +213,17 @@ pub struct PotifyApp {
     tray: Option<crate::tray::Tray>,
     /// The window was minimized at the last frame.
     was_minimized: bool,
+    /// The page's bar shown once its header scrolled away (set again at each frame).
+    sticky: Option<Sticky>,
+    /// The library shrunk to a column of covers.
+    lib_collapsed: bool,
+    home_filter: HomeFilter,
+    /// The cover colours of Home's shortcuts (None: asked, or none found).
+    cover_colors: HashMap<String, Option<[u8; 3]>>,
+    /// The shortcut under the pointer, for the band's colour.
+    hovered_shortcut: Option<String>,
+    /// The artist card of the right panel: the artist asked for, and what came.
+    artist_card: Option<(String, Option<ArtistBrief>)>,
 }
 
 impl PotifyApp {
@@ -229,7 +282,7 @@ impl PotifyApp {
             dialog: None,
             logo: cc.egui_ctx.load_texture(
                 "logo",
-                egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::icon::rgba(128)),
+                egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::rgba(64)),
                 egui::TextureOptions::LINEAR,
             ),
             lib_query: None,
@@ -242,6 +295,12 @@ impl PotifyApp {
                 crate::tray::create(spotify.clone())
             },
             was_minimized: false,
+            sticky: None,
+            lib_collapsed: false,
+            home_filter: HomeFilter::All,
+            cover_colors: HashMap::new(),
+            hovered_shortcut: None,
+            artist_card: None,
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
         app
@@ -584,7 +643,7 @@ impl PotifyApp {
                 PageEvent::Queue(q) => self.queue = Some(q),
                 PageEvent::NoDrm => self.toast(
                     "Ce navigateur ne peut pas lire la musique de Spotify (Widevine absent). \
-                     Installe Google Chrome ou Microsoft Edge, puis relance Potify.",
+                     Installe Google Chrome ou Microsoft Edge, puis relance MoodWave.",
                 ),
                 PageEvent::Gone(why) => {
                     if self.status == Status::Ready {
@@ -686,6 +745,14 @@ impl PotifyApp {
                     self.toast(toast);
                     if open {
                         self.navigate(Route::Playlist(uri));
+                    }
+                }
+                Msg::CoverColor(uri, c) => {
+                    self.cover_colors.insert(uri, c);
+                }
+                Msg::ArtistCard(uri, card) => {
+                    if self.artist_card.as_ref().is_some_and(|(u, _)| *u == uri) {
+                        self.artist_card = Some((uri, card));
                     }
                 }
                 Msg::PlaylistDeleted(uri) => {
@@ -931,18 +998,25 @@ impl eframe::App for PotifyApp {
         egui::Panel::bottom("player").exact_size(84.0).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 6))).show(ui, |ui| {
             self.player_bar(ui);
         });
-        egui::Panel::left("library")
-            .default_size(300.0)
-            .size_range(220.0..=480.0)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(BG).inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 }))
-            .show(ui, |ui| {
+        let lib_frame = Frame::new().fill(BG).inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 });
+        if self.lib_collapsed {
+            egui::Panel::left("library-mini").exact_size(84.0).resizable(false).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
+                round_frame(SURFACE).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.library_mini(ui);
+                });
+            });
+        } else {
+            egui::Panel::left("library").default_size(300.0).size_range(220.0..=480.0).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
                 round_frame(SURFACE).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     self.library_panel(ui);
                 });
             });
-        if self.side != Side::None {
+        }
+        // The right panel goes away while nothing plays, as the desktop app's.
+        let has_item = self.player.as_ref().is_some_and(|p| p.item.is_some());
+        if self.side != Side::None && has_item {
             egui::Panel::right("side")
                 .default_size(320.0)
                 .size_range(260.0..=480.0)
@@ -1046,9 +1120,11 @@ impl PotifyApp {
         Frame::new().inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 4 }).show(ui, |ui| {
             let mut create = false;
             let w = ui.available_width();
+            let mut collapse = false;
             ui.allocate_ui_with_layout(vec2(w, 36.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Bibliothèque").font(bold(17.0)).color(TEXT));
+                collapse = icon_button(ui, Icon::Back, 18.0, false, "Réduire la bibliothèque").clicked();
+                let title = ui.add(egui::Label::new(RichText::new("Bibliothèque").font(bold(17.0)).color(TEXT)).sense(Sense::click()));
+                collapse |= title.on_hover_text("Réduire la bibliothèque").clicked();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
                     ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { HOVER } else { ELEVATED });
@@ -1058,6 +1134,9 @@ impl PotifyApp {
             });
             if create {
                 self.create_playlist(vec![]);
+            }
+            if collapse {
+                self.lib_collapsed = true;
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -1209,10 +1288,87 @@ impl PotifyApp {
         }
     }
 
+    /// The library shrunk to its covers: a tooltip gives each name.
+    fn library_mini(&mut self, ui: &mut Ui) {
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            if icon_button(ui, Icon::Forward, 18.0, false, "Agrandir la bibliothèque").clicked() {
+                self.lib_collapsed = false;
+            }
+            ui.add_space(4.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { HOVER } else { ELEVATED });
+            paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), Icon::Plus, if resp.hovered() { TEXT } else { SUBDUED });
+            if resp.on_hover_text("Créer une playlist").clicked() {
+                self.create_playlist(vec![]);
+            }
+        });
+        ui.add_space(8.0);
+        let current_ctx = self.context_uri().map(str::to_owned);
+        let mut open: Option<(String, MediaKind)> = None;
+        let mut play: Option<String> = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let Some(Load::Ready(items)) = &self.library else { return };
+            let liked = LibraryItem {
+                uri: "spotify:collection".into(),
+                kind: MediaKind::Collection,
+                name: "Titres likés".into(),
+                subtitle: None,
+                images: vec![],
+                pinned: true,
+            };
+            let extra = (!items.iter().any(|it| it.kind == MediaKind::Collection)).then_some(&liked);
+            for it in items.iter().chain(extra) {
+                let w = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let selected = match (&self.route, it.kind) {
+                    (Route::Liked, MediaKind::Collection) => true,
+                    (Route::Album(u) | Route::Playlist(u) | Route::Artist(u), _) => *u == it.uri,
+                    _ => false,
+                };
+                let tile = Rect::from_center_size(rect.center(), vec2(64.0, 64.0));
+                if selected {
+                    ui.painter().rect_filled(tile, 6.0, HOVER);
+                } else {
+                    hover_fill(ui, tile, 6.0, ELEVATED, ease(ui, resp.id, resp.hovered()));
+                }
+                let img = Rect::from_center_size(rect.center(), vec2(48.0, 48.0));
+                if it.kind == MediaKind::Collection {
+                    paint_liked_cover(ui, img, 4.0);
+                } else {
+                    paint_cover(ui, img, best_image(&it.images, 64).as_deref(), if it.kind.round() { 24.0 } else { 4.0 });
+                }
+                let active = current_ctx.as_deref().is_some_and(|c| c == it.uri || (it.kind == MediaKind::Collection && c.ends_with(":collection")));
+                if active {
+                    ui.painter().circle_filled(pos2(img.right() + 4.0, img.center().y), 3.0, ACCENT);
+                }
+                let resp = resp.on_hover_text(match &it.subtitle {
+                    Some(sub) => format!("{}\n{sub}", it.name),
+                    None => it.name.clone(),
+                });
+                if resp.double_clicked() {
+                    play = Some(it.uri.clone());
+                } else if resp.clicked() {
+                    open = Some((it.uri.clone(), it.kind));
+                }
+            }
+        });
+        if let Some((uri, kind)) = open {
+            self.open_uri(&uri, kind);
+        }
+        if let Some(uri) = play {
+            let ctx = if uri.contains("collection") { self.spotify.liked_songs_uri().unwrap_or(uri) } else { uri };
+            self.play(ctx, None, None);
+        }
+    }
+
     fn main_view(&mut self, ui: &mut Ui) {
         match &self.status {
             Status::Starting => {
-                centered_message(ui, "Démarrage du lecteur…", "Potify démarre le lecteur Spotify intégré, qui lit le son.", true);
+                centered_message(ui, "Démarrage du lecteur…", "MoodWave démarre le lecteur Spotify intégré, qui lit le son.", true);
                 return;
             }
             Status::Login => {
@@ -1224,7 +1380,7 @@ impl PotifyApp {
                     ui.label(
                         RichText::new(
                             "Une fenêtre du navigateur s'est ouverte sur la page de connexion de Spotify.\n\
-                             Connecte-toi dedans : Potify continue tout seul ensuite.",
+                             Connecte-toi dedans : MoodWave continue tout seul ensuite.",
                         )
                         .color(SUBDUED)
                         .size(15.0),
@@ -1250,7 +1406,9 @@ impl PotifyApp {
             Status::Ready => {}
         }
         let route = self.route.clone();
-        ScrollArea::vertical().id_salt(("main", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
+        let area = ui.max_rect();
+        self.sticky = None;
+        let out = ScrollArea::vertical().id_salt(("main", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| match route {
                 Route::Home => self.home_view(ui),
                 Route::Search(q) => self.search_view(ui, &q),
@@ -1258,6 +1416,46 @@ impl PotifyApp {
                 _ => self.list_view(ui, &route),
             });
         });
+        if let Some(st) = self.sticky.take() {
+            self.sticky_bar(ui, area, out.state.clamped_offset().y, st);
+        }
+    }
+
+    /// The bar at the top of a page once its header has gone: the page's colour fades in, then its
+    /// play button and its name.
+    fn sticky_bar(&mut self, ui: &mut Ui, area: Rect, offset: f32, st: Sticky) {
+        let t = ((offset - (st.threshold - 160.0)) / 80.0).clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return;
+        }
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), 64.0));
+        let k = 0.6;
+        let fill = Color32::from_rgb((st.color.r() as f32 * k) as u8, (st.color.g() as f32 * k) as u8, (st.color.b() as f32 * k) as u8);
+        let mut painter = ui.painter_at(area);
+        painter.multiply_opacity(t);
+        painter.rect_filled(bar, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill);
+        // Clicks on the bar do not reach the page under it.
+        let _ = ui.interact(bar, egui::Id::unique("sticky-bar"), Sense::click());
+        let shown = ease(ui, egui::Id::unique("sticky-content"), offset > st.threshold);
+        if shown <= 0.0 {
+            return;
+        }
+        painter.multiply_opacity(shown);
+        let d = 48.0;
+        let btn = Rect::from_min_size(pos2(bar.left() + 24.0, bar.center().y - d / 2.0), vec2(d, d)).translate(vec2(0.0, 6.0 * (1.0 - shown)));
+        let resp = ui.interact(btn, egui::Id::unique("sticky-play"), Sense::click());
+        let playing = self.is_playing() && self.context_uri() == Some(st.uri.as_str());
+        let r = if resp.hovered() { d * 0.52 } else { d * 0.5 };
+        painter.circle_filled(btn.center(), r, if resp.hovered() { ACCENT_HOVER } else { ACCENT });
+        paint_icon(&painter, Rect::from_center_size(btn.center(), vec2(d * 0.42, d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, Color32::BLACK);
+        let g = galley_font(ui, &st.title, bold(24.0), TEXT, bar.right() - btn.right() - 40.0, 1);
+        painter.galley(pos2(btn.right() + 16.0, bar.center().y - g.size().y / 2.0), g, TEXT);
+        if resp.on_hover_text("Lecture").clicked() && !st.uri.is_empty() {
+            match self.pages.get(&self.route) {
+                Some(Load::Ready(PageData::List(l))) => self.play_list(&st.uri, &l.tracks),
+                _ => self.play_or_toggle(&st.uri),
+            }
+        }
     }
 
     fn side_panel(&mut self, ui: &mut Ui) {
@@ -1299,6 +1497,33 @@ impl PotifyApp {
     }
 }
 
+/// "Bonjour" or "Bonsoir", by the PC's clock.
+fn greeting() -> &'static str {
+    // The hour is read again every five minutes, not at each image.
+    static HOUR: std::sync::Mutex<Option<(Instant, Option<u16>)>> = std::sync::Mutex::new(None);
+    let mut cached = HOUR.lock().unwrap();
+    if cached.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(300)) {
+        *cached = Some((Instant::now(), local_hour()));
+    }
+    match cached.and_then(|(_, h)| h) {
+        Some(h) if !(5..18).contains(&h) => "Bonsoir",
+        _ => "Bonjour",
+    }
+}
+
+#[cfg(windows)]
+fn local_hour() -> Option<u16> {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    Some(t.wHour)
+}
+
+#[cfg(not(windows))]
+fn local_hour() -> Option<u16> {
+    let out = std::process::Command::new("date").arg("+%H").output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
 fn centered_message(ui: &mut Ui, head: &str, body: &str, spinner: bool) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
@@ -1321,8 +1546,8 @@ fn library_row(ui: &mut Ui, it: &LibraryItem, active: bool, selected: bool) -> e
     let inner = rect.shrink2(vec2(8.0, 0.0));
     if selected {
         ui.painter().rect_filled(inner, 6.0, HOVER);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(inner, 6.0, ELEVATED);
+    } else {
+        hover_fill(ui, inner, 6.0, ELEVATED, ease(ui, resp.id, resp.hovered()));
     }
     let img = Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(48.0, 48.0));
     if it.kind == MediaKind::Collection {
@@ -1428,16 +1653,20 @@ impl PotifyApp {
                 return;
             }
         };
-        // A soft band at the top, as on the desktop app.
+        // A soft band at the top, in the colour of the shortcut under the pointer (it eases there).
         let top = ui.max_rect();
-        ui.painter().add(gradient(Rect::from_min_size(top.min, vec2(top.width(), 320.0)), Color32::from_rgb(44, 44, 58), SURFACE));
+        let target = self.hovered_shortcut.as_ref().and_then(|u| self.cover_colors.get(u).copied().flatten()).unwrap_or([44, 44, 58]);
+        let ch = |k: &str, v: u8| ui.ctx().animate_value_with_time(egui::Id::unique(k), v as f32, 0.4) as u8;
+        let tint = Color32::from_rgb(ch("home-tint-r", target[0]), ch("home-tint-g", target[1]), ch("home-tint-b", target[2]));
+        ui.painter().add(gradient(Rect::from_min_size(top.min, vec2(top.width(), 320.0)), tint, SURFACE));
+        let filter = self.home_filter;
         // The shortcuts: Spotify's own when Home has them, else the library's most recent.
         let shortcuts: Vec<MediaCard> = match feed.shelves.iter().find(|s| s.shortcuts) {
-            Some(s) => s.items.clone(),
+            Some(s) => s.items.iter().filter(|c| filter.keeps(c.kind)).cloned().collect(),
             None => match &self.library {
                 Some(Load::Ready(items)) => items
                     .iter()
-                    .filter(|it| it.kind != MediaKind::Folder)
+                    .filter(|it| it.kind != MediaKind::Folder && filter.keeps(it.kind))
                     .take(8)
                     .map(|it| MediaCard { uri: it.uri.clone(), kind: it.kind, title: it.name.clone(), subtitle: None, images: it.images.clone() })
                     .collect(),
@@ -1445,12 +1674,43 @@ impl PotifyApp {
             },
         };
         Frame::new().inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 0 }).show(ui, |ui| {
+            // The filters, as the desktop app's chips.
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                for (f, label) in [(HomeFilter::All, "Tout"), (HomeFilter::Music, "Musique"), (HomeFilter::Podcasts, "Podcasts")] {
+                    if chip(ui, label, self.home_filter == f).clicked() {
+                        self.home_filter = f;
+                    }
+                }
+            });
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                title(ui, greeting(), 30.0);
+            });
+            ui.add_space(14.0);
+            self.hovered_shortcut = None;
             if !shortcuts.is_empty() {
                 self.shortcut_grid(ui, &shortcuts);
                 ui.add_space(28.0);
             }
+            let mut any = !shortcuts.is_empty();
             for (i, s) in feed.shelves.iter().enumerate().filter(|(_, s)| !s.shortcuts) {
-                self.shelf_row_sub(ui, &format!("home{i}"), s.subtitle.as_deref(), &s.title, &s.items);
+                if filter == HomeFilter::All {
+                    self.shelf_row_sub(ui, &format!("home{i}"), s.subtitle.as_deref(), &s.title, &s.items);
+                    any = true;
+                } else {
+                    let items: Vec<MediaCard> = s.items.iter().filter(|c| filter.keeps(c.kind)).cloned().collect();
+                    any |= !items.is_empty();
+                    self.shelf_row_sub(ui, &format!("home{i}-{}", filter as u8), s.subtitle.as_deref(), &s.title, &items);
+                }
+            }
+            if !any {
+                ui.add_space(24.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Rien de ce genre sur ton accueil pour l'instant.").color(SUBDUED).size(15.0));
+                });
             }
         });
     }
@@ -1465,6 +1725,15 @@ impl PotifyApp {
         let playing_ctx = self.context_uri().map(str::to_owned);
         let is_playing = self.is_playing();
         let (mut open, mut play) = (None, None);
+        // Each cover's colour, read once (a 64 px image, let go right after).
+        for c in items {
+            if c.kind != MediaKind::Collection && !self.cover_colors.contains_key(&c.uri) {
+                self.cover_colors.insert(c.uri.clone(), None);
+                let (uri, images) = (c.uri.clone(), c.images.clone());
+                self.run(move |s| Msg::CoverColor(uri, s.cover_color(&images)));
+            }
+        }
+        let mut hovered_uri = None;
         for row in items.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
@@ -1472,7 +1741,11 @@ impl PotifyApp {
                 for c in row {
                     let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, h), Sense::click());
                     let hovered = resp.hovered();
-                    ui.painter().rect_filled(rect, 4.0, if hovered { Color32::from_white_alpha(38) } else { Color32::from_white_alpha(22) });
+                    if hovered {
+                        hovered_uri = Some(c.uri.clone());
+                    }
+                    let t = ease(ui, resp.id, hovered);
+                    ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha((22.0 + 16.0 * t) as u8));
                     let img = Rect::from_min_size(rect.min, vec2(h, h));
                     if c.kind == MediaKind::Collection {
                         paint_liked_cover(ui, img, 4.0);
@@ -1499,6 +1772,7 @@ impl PotifyApp {
             });
             ui.add_space(gap - ui.spacing().item_spacing.y);
         }
+        self.hovered_shortcut = hovered_uri;
         if let Some(uri) = play {
             let uri = if uri.contains("collection") { self.spotify.liked_songs_uri().unwrap_or(uri) } else { uri };
             self.play_or_toggle(&uri);
@@ -1567,6 +1841,9 @@ impl PotifyApp {
         let liked = *route == Route::Liked;
         self.header(ui, &list.kind_label, &list.title, list.description.as_deref(), &list.subtitle, best_image(&list.images, 300), liked, false, list.color);
         let context = list.uri.clone();
+        if let Some(st) = &mut self.sticky {
+            st.uri = context.clone();
+        }
         // The page's capability, or the library's word that the playlist is the account's.
         let editable = !liked && (list.editable || self.is_mine(&context));
         let playing_this = self.is_playing() && self.context_uri() == Some(context.as_str());
@@ -1684,6 +1961,8 @@ impl PotifyApp {
         });
         let bottom = ui.min_rect().bottom();
         let right = ui.max_rect().right();
+        // The big play button sits about 80 px under the header.
+        self.sticky = Some(Sticky { title: name.to_owned(), color: base, threshold: bottom - top.y + 80.0, uri: String::new() });
         ui.painter().set(band, gradient(Rect::from_min_max(top, pos2(right, bottom)), base, shade(base, 0.55)));
         ui.painter().set(fade, gradient(Rect::from_min_max(pos2(top.x, bottom), pos2(right, bottom + 232.0)), shade(base, 0.42), SURFACE));
     }
@@ -1729,20 +2008,15 @@ impl PotifyApp {
             let hovered = resp.hovered();
             if selected {
                 ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(58, 58, 58));
-            } else if hovered {
-                ui.painter().rect_filled(rect, 4.0, ELEVATED);
+            } else {
+                hover_fill(ui, rect, 4.0, ELEVATED, ease(ui, resp.id, hovered));
             }
             let alpha = if t.playable { 1.0 } else { 0.4 };
             let num_rect = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(16.0, 16.0));
             if hovered {
                 paint_icon(ui.painter(), num_rect, if is_current && is_playing { Icon::Pause } else { Icon::Play }, TEXT);
             } else if is_current && is_playing {
-                // Three bars, as the equalizer of the desktop app (still).
-                for (k, h) in [0.6, 1.0, 0.4].iter().enumerate() {
-                    let x = num_rect.left() + 2.0 + k as f32 * 5.0;
-                    let bar = Rect::from_min_max(pos2(x, num_rect.bottom() - 14.0 * h), pos2(x + 3.0, num_rect.bottom()));
-                    ui.painter().rect_filled(bar, 0.0, ACCENT);
-                }
+                paint_equalizer(ui, num_rect, true);
             } else {
                 ui.painter().text(
                     num_rect.center(),
@@ -1937,6 +2211,7 @@ impl PotifyApp {
                 ui.painter().add(egui::Shape::mesh(mesh));
             }
             ui.add_space(110.0);
+            let top_y = top.top();
             Frame::new().inner_margin(Margin { left: 24, right: 24, top: 60, bottom: 20 }).show(ui, |ui| {
                 ui.set_min_height(150.0);
                 if a.verified {
@@ -1951,11 +2226,16 @@ impl PotifyApp {
                     ui.label(RichText::new(format!("{} auditeurs mensuels", format_count(m))).color(TEXT).size(14.0));
                 }
             });
+            let bottom = ui.min_rect().bottom();
+            self.sticky = Some(Sticky { title: a.name.clone(), color: Color32::from_rgb(83, 83, 83), threshold: bottom - top_y + 80.0, uri: String::new() });
         } else {
             let sub = a.monthly_listeners.map(|m| format!("{} auditeurs mensuels", format_count(m))).unwrap_or_default();
             self.header(ui, if a.verified { "Artiste vérifié" } else { "Artiste" }, &a.name, None, &sub, best_image(&a.images, 300), false, true, None);
         }
         let uri = a.uri.clone();
+        if let Some(st) = &mut self.sticky {
+            st.uri = uri.clone();
+        }
         let playing_this = self.is_playing() && self.context_uri() == Some(uri.as_str());
         Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -2055,6 +2335,49 @@ impl PotifyApp {
                             open = Some(album.uri.clone());
                         }
                     });
+                }
+                if let Some(artist) = item.artists.first() {
+                    if self.artist_card.as_ref().is_none_or(|(u, _)| *u != artist.uri) {
+                        let uri = artist.uri.clone();
+                        self.artist_card = Some((uri.clone(), None));
+                        self.run(move |s| {
+                            let brief = s.artist(&uri).ok().map(|p| ArtistBrief {
+                                uri: p.artist.uri.clone(),
+                                name: p.artist.name.clone(),
+                                image: best_image(&p.artist.images, 64),
+                                listeners: p.artist.monthly_listeners.map(|m| format!("{} auditeurs mensuels", format_count(m))),
+                                bio: p.biography.map(|b| b.chars().take(400).collect()),
+                            });
+                            Msg::ArtistCard(uri, brief)
+                        });
+                    }
+                    if let Some((_, Some(a))) = &self.artist_card {
+                        ui.add_space(12.0);
+                        Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("À propos de l'artiste").color(TEXT).size(14.0).strong());
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                                paint_cover(ui, r, a.image.as_deref(), 28.0);
+                                ui.vertical(|ui| {
+                                    ui.add_space(6.0);
+                                    if ui.add(egui::Label::new(RichText::new(&a.name).font(bold(16.0)).color(TEXT)).sense(Sense::click())).clicked() {
+                                        open = Some(a.uri.clone());
+                                    }
+                                    if let Some(l) = &a.listeners {
+                                        ui.label(RichText::new(l).color(SUBDUED).size(13.0));
+                                    }
+                                });
+                            });
+                            if let Some(bio) = &a.bio {
+                                ui.add_space(6.0);
+                                let g = trunc_galley(ui, bio, 13.0, SUBDUED, ui.available_width(), 3);
+                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                ui.painter().galley(r.min, g, SUBDUED);
+                            }
+                        });
+                    }
                 }
                 if let Some(q) = &self.queue
                     && let Some(next) = q.queued.first().or(q.next_up.first()) {
@@ -2312,7 +2635,7 @@ impl PotifyApp {
             let mut sorted: Vec<&Device> = self.devices.iter().collect();
             sorted.sort_by_key(|d| !d.4);
             for d in sorted {
-                let name = if d.4 { "Ce PC (Potify)".to_owned() } else { format!("{} ({})", d.1, device_kind(&d.2)) };
+                let name = if d.4 { "Ce PC (MoodWave)".to_owned() } else { format!("{} ({})", d.1, device_kind(&d.2)) };
                 let label = if d.3 { format!("{name} — en lecture") } else { name.clone() };
                 if ui.selectable_label(d.3, label).clicked() && !d.3 {
                     device = Some((d.0.clone(), name, d.4));
@@ -2388,9 +2711,7 @@ fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool) -> egui::Response {
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, HOVER);
-    }
+    hover_fill(ui, rect, 4.0, HOVER, ease(ui, resp.id, resp.hovered()));
     let img = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 8.0), vec2(40.0, 40.0));
     paint_cover(ui, img, t.image.as_deref(), 4.0);
     let tx = img.right() + 10.0;

@@ -1,31 +1,26 @@
-## Potify 0.2.5
+## MoodWave 0.3.0
 
-### Nouveau sur Windows : plus de navigateur externe
-- Le lecteur Spotify tourne maintenant **dans Potify**, avec WebView2, le moteur web intégré à Windows (il contient déjà Widevine et PlayReady). Edge et Chrome ne sont plus lancés.
-- Il faut se reconnecter à Spotify une fois, dans la fenêtre qui s'ouvre.
-- Si WebView2 ne démarre pas, Potify revient tout seul à Edge ou Chrome.
-- Lecteur caché plus léger : il ne charge plus les traqueurs, la bannière de cookies, Chromecast, les vidéos des titres ni les pochettes (Potify affiche les siennes).
+Potify Desktop s'appelle maintenant **MoodWave**, avec un nouveau logo. Ta connexion à Spotify et tes réglages sont gardés.
 
-### Nouveau : version Linux
-- `Potify-Linux.tar.gz` : Potify pour PC Linux (64 bits). Google Chrome, Microsoft Edge ou Brave doit être installé (Chromium seul ne lit pas la musique de Spotify).
+### Nouveautés de l'interface
+- **Barre en haut des pages** : sur une playlist, un album ou un artiste, une barre de la couleur de la pochette apparaît quand on descend, avec le bouton lecture et le nom.
+- **Animations douces** : le bouton vert des cartes glisse et apparaît en fondu, les survols s'allument progressivement, le curseur des barres de progression et de volume grandit au survol.
+- **Panneau de droite** : il se masque tant que rien ne joue, et affiche « À propos de l'artiste » pendant la lecture.
+- **Accueil** : « Bonjour » ou « Bonsoir », filtres Tout / Musique / Podcasts, et le fond prend la couleur du raccourci survolé.
+- **Bibliothèque réduite** : la flèche à côté de « Bibliothèque » la réduit à une colonne de pochettes.
+- **Détails** : barre de défilement fine qui n'apparaît qu'au survol, égaliseur animé sur le titre en cours.
 
-Tout ce que contient la 0.2.4 (lecteur web caché, lecture corrigée, relance du lecteur, navigateur fermé avec Potify) est dedans.
+### 💻 Windows — `MoodWave-Windows.zip`
+1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).
+2. Au premier lancement, se connecter à Spotify dans la fenêtre qui s'ouvre.
 
-### 💻 Windows — `Potify-Windows.zip`
-Client Spotify pour PC, écrit en Rust, à l'allure de Spotify desktop.
-1. Extraire le zip, lancer `Potify.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).
-2. Google Chrome ou Microsoft Edge doit être installé : Potify s'en sert pour lire le son.
-3. Au premier lancement, se connecter à Spotify dans la fenêtre qui s'ouvre.
-
-Nouveautés de la 0.2.0 : interface façon Spotify (police grasse, en-têtes colorés, raccourcis sur l'accueil), logo, playlists modifiables (créer, renommer, supprimer, ajouter/retirer des titres), lecture aléatoire corrigée, icône près de l'horloge (fermer la fenêtre ne coupe plus la musique ; « Quitter Potify » dans le menu de l'icône).
-
-### 🐧 Linux — `Potify-Linux.tar.gz`
-1. Extraire : `tar xzf Potify-Linux.tar.gz`
-2. Lancer : `./Potify/potify`
-3. Google Chrome (ou Edge) doit être installé. Au premier lancement, se connecter à Spotify dans la fenêtre qui s'ouvre.
+### 🐧 Linux — `MoodWave-Linux.tar.gz`
+1. Extraire : `tar xzf MoodWave-Linux.tar.gz`
+2. Lancer : `./MoodWave/moodwave`
+3. Google Chrome (ou Edge) doit être installé.
 
 ### 📱 Android — `Potify-Android.apk`
-L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source (commit `447ac8f`), version de débogage. Ouvrir le fichier sur le téléphone et autoriser l'installation d'applications inconnues. Elle s'installe à côté d'une version officielle éventuelle.
+L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source (commit `447ac8f`), version de débogage.
 
 ---
-Licence GPL-3.0. Code de la version PC : ce dépôt (tag `v0.2.5`). Code de la version Android : https://github.com/amorish/Potify/tree/447ac8f
+Licence GPL-3.0. MoodWave n'est ni affilié à Spotify ni approuvé par Spotify.

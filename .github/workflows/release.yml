@@ -1,4 +1,4 @@
-# Builds Potify for Windows and Linux (this repository) and Android (amorish/Potify) on every
+# Builds MoodWave for Windows and Linux (this repository) and Android (amorish/Potify) on every
 # push to main, and publishes the three files in the GitHub Release named after the version in
 # Cargo.toml: created when the version is new, its files replaced otherwise. The README's buttons
 # (releases/latest/download/...) therefore always give the newest build. Also by hand (Actions →
@@ -47,13 +47,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/potify-desktop.exe dist/Potify.exe
+          Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
-          Compress-Archive -Path dist/* -DestinationPath Potify-Windows.zip
+          Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: Potify-Windows.zip
+          path: MoodWave-Windows.zip
 
   linux:
     needs: version
@@ -67,15 +67,15 @@ jobs:
       - run: cargo build --release
       - name: Archive
         run: |
-          mkdir -p dist/Potify
-          cp target/release/potify-desktop dist/Potify/potify
-          chmod +x dist/Potify/potify
-          cp LICENSE dist/Potify/LICENSE
-          tar -C dist -czf Potify-Linux.tar.gz Potify
+          mkdir -p dist/MoodWave
+          cp target/release/potify-desktop dist/MoodWave/moodwave
+          chmod +x dist/MoodWave/moodwave
+          cp LICENSE dist/MoodWave/LICENSE
+          tar -C dist -czf MoodWave-Linux.tar.gz MoodWave
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: Potify-Linux.tar.gz
+          path: MoodWave-Linux.tar.gz
 
   android:
     needs: version
@@ -125,8 +125,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          files="Potify-Windows.zip Potify-Linux.tar.gz Potify-Android.apk"
-          title="Potify $TAG — Windows, Linux et Android"
+          files="MoodWave-Windows.zip MoodWave-Linux.tar.gz Potify-Android.apk"
+          title="MoodWave $TAG — Windows, Linux et Android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
             gh release edit "$TAG" --title "$title" --notes-file release/notes.md --latest

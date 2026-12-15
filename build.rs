@@ -1,4 +1,4 @@
-// Potify Desktop — GPL-3.0-only.
+// MoodWave — GPL-3.0-only.
 // Windows: the logo becomes the .exe's own icon (seen in the Explorer and on shortcuts).
 
 #[path = "src/icon.rs"]
@@ -7,6 +7,8 @@ mod icon;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-changed=assets/logo.png");
+    println!("cargo:rerun-if-changed=assets/logo-small.png");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

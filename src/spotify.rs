@@ -772,7 +772,7 @@ impl Spotify {
 
     /// The cover's main colour: the average of its vivid pixels, made dark enough for white text
     /// (as the desktop app's header band).
-    fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
+    pub fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
         let url = best_image(images, 64)?;
         let bytes = self.agent.get(&url).call().ok()?.body_mut().read_to_vec().ok()?;
         let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
