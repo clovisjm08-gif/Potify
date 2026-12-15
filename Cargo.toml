@@ -1,8 +1,8 @@
 [package]
 name = "potify-desktop"
-version = "0.2.6"
+version = "0.3.0"
 edition = "2024"
-description = "Client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
+description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
 repository = "https://github.com/clovisjm08-gif/Potify"
 
@@ -35,7 +35,7 @@ opt-level = 3
 # The icon by the clock (Windows): Potify keeps playing with its window closed.
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
 # The Web Player inside Potify (WebView2, part of Windows): no outside browser.
 wry = "0.58"

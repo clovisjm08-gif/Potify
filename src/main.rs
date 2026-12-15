@@ -46,11 +46,11 @@ fn main() -> eframe::Result<()> {
     log::init();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Potify")
+            .with_title("MoodWave")
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size([860.0, 540.0])
             .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 })),
         ..Default::default()
     };
-    eframe::run_native("Potify", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc)))))
+    eframe::run_native("MoodWave", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc)))))
 }

@@ -66,7 +66,7 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
         }
     });
     let window = match WindowBuilder::new()
-        .with_title("Potify — lecteur Spotify")
+        .with_title("MoodWave — lecteur Spotify")
         .with_inner_size(LogicalSize::new(480.0, 720.0))
         // Off the screen: Potify hides it at once, and shows it only to sign in.
         .with_position(LogicalPosition::new(-32000.0, -32000.0))

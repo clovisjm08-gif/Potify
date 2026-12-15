@@ -1,13 +1,13 @@
-# Potify Desktop (Rust)
+# MoodWave (Rust)
 
 <p align="center">
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Windows.zip"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Windows.zip"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
   &nbsp;
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Linux.tar.gz"><img alt="Télécharger pour Linux" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Linux.tar.gz"><img alt="Télécharger pour Linux" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
   &nbsp;
   <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Android%20(.apk)-3DDC84?style=for-the-badge&logo=android&logoColor=white"></a>
 </p>
-<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>Potify.exe</code>. Linux : <code>tar xzf Potify-Linux.tar.gz</code> puis <code>./Potify/potify</code>.</p>
+<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>MoodWave.exe</code>. Linux : <code>tar xzf MoodWave-Linux.tar.gz</code> puis <code>./MoodWave/moodwave</code>.</p>
 
 Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
 inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
@@ -24,8 +24,8 @@ Tout est sur la page [**Releases**](https://github.com/clovisjm08-gif/Potify/rel
 
 | Fichier | Pour | Installation |
 |---|---|---|
-| `Potify-Windows.zip` | **PC Windows** 10 / 11 (64 bits) | Extraire, lancer `Potify.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
-| `Potify-Linux.tar.gz` | **PC Linux** (64 bits) | `tar xzf Potify-Linux.tar.gz`, puis `./Potify/potify`. Google Chrome ou Edge doit être installé. |
+| `MoodWave-Windows.zip` | **PC Windows** 10 / 11 (64 bits) | Extraire, lancer `MoodWave.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
+| `MoodWave-Linux.tar.gz` | **PC Linux** (64 bits) | `tar xzf MoodWave-Linux.tar.gz`, puis `./MoodWave/moodwave`. Google Chrome ou Edge doit être installé. |
 | `Potify-Android.apk` | **Téléphone Android** | L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source. Ouvrir le fichier sur le téléphone et autoriser l'installation. |
 
 Le dépôt contient le code de la version PC (Rust) ; le code de la version Android est celui de
@@ -37,13 +37,13 @@ Le dépôt contient le code de la version PC (Rust) ; le code de la version Andr
 
 ## Comment ça marche
 
-Le son de Spotify est protégé par **Widevine**, que seul un vrai navigateur possède. Potify Desktop
+Le son de Spotify est protégé par **Widevine**, que seul un vrai navigateur possède. MoodWave
 reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`) :
 
-1. Au lancement, Potify démarre **Google Chrome** (ou Microsoft Edge / Brave) avec un profil
+1. Au lancement, MoodWave démarre **Google Chrome** (ou Microsoft Edge / Brave) avec un profil
    dédié et ouvre le lecteur web Spotify dedans. C'est cette fenêtre qui joue le son ; elle est
    réduite automatiquement.
-2. Potify pilote cette page par le **Chrome DevTools Protocol** et y injecte le *player bridge*
+2. MoodWave pilote cette page par le **Chrome DevTools Protocol** et y injecte le *player bridge*
    de Myspoti (`assets/player-bridge.js`, inchangé) : lecture, pause, saut, aléatoire, répétition,
    volume, file d'attente, titres likés…
 3. Les lectures du catalogue (accueil, recherche, albums, playlists, artistes, bibliothèque)
@@ -65,7 +65,7 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   description, supprimer ; clic droit sur un titre → « Ajouter à la playlist » / « Retirer
   de cette playlist ».
 - **Windows** : fermer la fenêtre la cache et la musique continue ; l'icône près de l'horloge
-  propose Lecture/Pause, Suivant, Précédent, Afficher Potify et **Quitter Potify**.
+  propose Lecture/Pause, Suivant, Précédent, Afficher MoodWave et **Quitter MoodWave**.
 - Barre de lecture : pochette, ⊕ (ajouter aux Titres likés), aléatoire, précédent, lecture/pause, suivant, répétition
   (off / contexte / titre), barre de progression cliquable, volume.
 - Panneau droit : vue « En cours de lecture », **paroles synchronisées** (cliquer une ligne
@@ -91,7 +91,7 @@ cargo run --release
 Le binaire se trouve ensuite dans `target/release/potify-desktop` (`.exe` sous Windows).
 
 Au premier lancement, la fenêtre du navigateur s'ouvre sur la page de connexion de Spotify :
-connecte-toi dedans, Potify continue tout seul. Le bouton 🌐 en haut à droite affiche ou réduit
+connecte-toi dedans, MoodWave continue tout seul. Le bouton 🌐 en haut à droite affiche ou réduit
 cette fenêtre à tout moment. Les données (profil du navigateur, identifiant d'appareil, table
 GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `PotifyDesktop`.
 
@@ -130,5 +130,5 @@ sous GPL-3.0 avec son code source complet et garder ces crédits :
 - police [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License 1.1,
   `assets/fonts/OFL.txt`).
 
-Potify n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
+MoodWave n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
 respecte les conditions d'utilisation de Spotify.

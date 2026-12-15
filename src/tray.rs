@@ -57,12 +57,12 @@ pub fn show_window() {
 }
 
 pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
-    let show = MenuItem::new("Afficher Potify", true, None);
+    let show = MenuItem::new("Afficher MoodWave", true, None);
     let play = MenuItem::new("Lecture / Pause", true, None);
     let next = MenuItem::new("Titre suivant", true, None);
     let prev = MenuItem::new("Titre précédent", true, None);
     let journal = MenuItem::new("Ouvrir le journal (diagnostic)", true, None);
-    let quit = MenuItem::new("Quitter Potify", true, None);
+    let quit = MenuItem::new("Quitter MoodWave", true, None);
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
@@ -80,7 +80,7 @@ pub fn create(spotify: Arc<Spotify>) -> Option<Tray> {
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Potify")
+        .with_tooltip("MoodWave")
         .with_icon(icon)
         .build()
         .map_err(|e| crate::log::log(&format!("icône près de l'horloge : création impossible ({e})")))
