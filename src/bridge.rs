@@ -5,7 +5,7 @@
 // pushed events (state, queue, ready). The bridge script itself (assets/player-bridge.js) is
 // Myspoti's, unchanged.
 
-use crate::cdp::{Browser, Cdp};
+use crate::cdp::{Browser, Cdp, HostMode};
 use crate::models::{self, PlayerState, Queue};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Paused this long with Potify's window away, the Web Player is frozen (WebView2 only).
+const SLEEP_AFTER: Duration = Duration::from_secs(180);
 
 pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
 const BINDING: &str = "__mspHostPost";
@@ -76,6 +79,13 @@ pub struct Bridge {
     state: Mutex<Option<PlayerState>>,
     /// The last answer of Spotify's servers to a player command: (when, HTTP status).
     command_status: Mutex<Option<(std::time::Instant, i64)>>,
+    /// The Web Player's memory mode, as last sent to the player host.
+    mode: Mutex<HostMode>,
+    /// The last command sent to the page, or the last state that played: the player sleeps only
+    /// after `SLEEP_AFTER` without either.
+    activity: Mutex<Instant>,
+    /// The Web Player's window is on screen (to sign in): never held back then.
+    window_shown: AtomicBool,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -83,7 +93,10 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(events: Sender<PageEvent>, notify: impl Fn() + Send + Sync + 'static) -> Arc<Bridge> {
-        Arc::new(Bridge {
+        let bridge = Arc::new(Bridge {
+            mode: Mutex::new(HostMode::Normal),
+            activity: Mutex::new(Instant::now()),
+            window_shown: AtomicBool::new(false),
             cdp: Mutex::new(None),
             browser: Mutex::new(None),
             pending: Mutex::default(),
@@ -97,7 +110,60 @@ impl Bridge {
             command_status: Mutex::new(None),
             events,
             notify: Box::new(notify),
-        })
+        });
+        // The player's memory follows Potify's window, on a thread of its own: a hidden window
+        // gets no frames from eframe.
+        let weak = Arc::downgrade(&bridge);
+        let _ = thread::Builder::new().name("player-memory".into()).spawn(move || {
+            while let Some(b) = weak.upgrade() {
+                b.update_mode();
+                drop(b);
+                thread::sleep(Duration::from_secs(3));
+            }
+        });
+        bridge
+    }
+
+    /// Normal while Potify's window is on screen (or the player's, or the player not ready yet);
+    /// low memory while it is minimized or by the clock; frozen once paused for a while too.
+    fn update_mode(&self) {
+        #[cfg(windows)]
+        let away = crate::tray::window_away();
+        #[cfg(not(windows))]
+        let away = false;
+        let mode = if !away || !self.is_ready() || self.window_shown.load(Ordering::Relaxed) {
+            HostMode::Normal
+        } else if self.is_paused() && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
+            HostMode::Sleep
+        } else {
+            HostMode::Low
+        };
+        self.set_mode(mode);
+    }
+
+    /// Sends `mode` to the player host when it changed. True when the player was asleep.
+    fn set_mode(&self, mode: HostMode) -> bool {
+        let mut current = self.mode.lock().unwrap();
+        if *current == mode {
+            return false;
+        }
+        let was = *current;
+        *current = mode;
+        drop(current);
+        let sent = self.browser.lock().unwrap().as_mut().is_some_and(|b| b.set_mode(mode));
+        if sent {
+            crate::log::log(&format!("mémoire du lecteur : {}", mode.word()));
+        }
+        sent && was == HostMode::Sleep
+    }
+
+    /// Before anything is asked of the page: wakes it if it was frozen (and gives it a moment to
+    /// reconnect to Spotify), and counts as activity.
+    fn awake(&self) {
+        *self.activity.lock().unwrap() = Instant::now();
+        if *self.mode.lock().unwrap() == HostMode::Sleep && self.set_mode(HostMode::Low) {
+            thread::sleep(Duration::from_millis(1500));
+        }
     }
 
     pub fn is_ready(&self) -> bool {
@@ -134,6 +200,9 @@ impl Bridge {
         let browser = Browser::start()?;
         let ws = browser.web_player_target()?;
         *self.browser.lock().unwrap() = Some(browser);
+        // A new player starts with nothing held back.
+        *self.mode.lock().unwrap() = HostMode::Normal;
+        *self.activity.lock().unwrap() = Instant::now();
         let weak = Arc::downgrade(self);
         let cdp = Cdp::connect(
             &ws,
@@ -171,6 +240,7 @@ impl Bridge {
     }
 
     fn cdp(&self) -> Result<Arc<Cdp>, String> {
+        self.awake();
         self.cdp.lock().unwrap().clone().ok_or_else(|| "navigateur pas encore lancé".to_owned())
     }
 
@@ -193,6 +263,10 @@ impl Bridge {
     /// Shows the browser window (to sign in) or puts it away (it only plays the sound).
     /// On Windows it is hidden altogether: off the screen and the taskbar, it cannot be closed.
     pub fn show_window(&self, visible: bool) -> Result<(), String> {
+        self.window_shown.store(visible, Ordering::Relaxed);
+        if visible {
+            self.set_mode(HostMode::Normal);
+        }
         let c = self.cdp()?;
         #[cfg(windows)]
         {
@@ -378,6 +452,9 @@ impl Bridge {
                     }
                     drop(last);
                     self.paused.store(s.is_paused, Ordering::Relaxed);
+                    if !s.is_paused {
+                        *self.activity.lock().unwrap() = Instant::now();
+                    }
                     *self.state.lock().unwrap() = Some(s.clone());
                     self.emit(PageEvent::State(s));
                 }

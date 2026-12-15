@@ -40,6 +40,12 @@ pub fn window_visible() -> bool {
     h == 0 || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h as _) != 0 }
 }
 
+/// True while the window is minimized or by the clock (the Web Player may hold less memory).
+pub fn window_away() -> bool {
+    let h = HWND.load(Ordering::Relaxed);
+    h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h as _) == 0 || IsIconic(h as _) != 0 }
+}
+
 pub fn show_window() {
     let h = HWND.load(Ordering::Relaxed);
     if h != 0 {

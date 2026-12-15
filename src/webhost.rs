@@ -6,11 +6,44 @@
 
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
-use wry::{NewWindowResponse, Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+use webview2_com::TrySuspendCompletedHandler;
+use windows_core::Interface;
+use wry::{MemoryUsageLevel, NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+use crate::cdp::HostMode as Mode;
 
 pub const ARG: &str = "--player-host";
+
+/// Puts the WebView in `mode`. Waking always comes first: a frozen page answers nothing.
+fn apply(webview: &WebView, mode: Mode) {
+    let level = if mode == Mode::Normal { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low };
+    let r: Result<(), String> = (|| {
+        let wv = webview.webview().cast::<ICoreWebView2_3>().map_err(|e| e.to_string())?;
+        let controller = webview.controller();
+        if mode == Mode::Sleep {
+            webview.set_memory_usage_level(level).map_err(|e| e.to_string())?;
+            // WebView2 freezes only a WebView that is not visible, and refuses while sound plays.
+            unsafe {
+                controller.SetIsVisible(false).map_err(|e| e.to_string())?;
+                let done = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+                wv.TrySuspend(&done).map_err(|e| e.to_string())?;
+            }
+        } else {
+            unsafe {
+                wv.Resume().map_err(|e| e.to_string())?;
+                controller.SetIsVisible(true).map_err(|e| e.to_string())?;
+            }
+            webview.set_memory_usage_level(level).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = r {
+        fail(&format!("mode {}", mode.word()), e);
+    }
+}
 
 /// Why the host stopped, for Potify's own journal (the host has none).
 fn fail(what: &str, e: impl std::fmt::Display) {
@@ -19,7 +52,19 @@ fn fail(what: &str, e: impl std::fmt::Display) {
 
 /// Runs the host: `Potify.exe --player-host <port> <profile>`. Returns when its window closes.
 pub fn run(port: u16, profile: std::path::PathBuf) {
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<Mode>::with_user_event().build();
+    // Potify's orders, on the host's input (nothing more once Potify is gone).
+    let proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if let Some(m) = Mode::parse(&line)
+                && proxy.send_event(m).is_err()
+            {
+                break;
+            }
+        }
+    });
     let window = match WindowBuilder::new()
         .with_title("Potify — lecteur Spotify")
         .with_inner_size(LogicalSize::new(480.0, 720.0))
@@ -33,15 +78,21 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
     };
     let mut context = WebContext::new(Some(profile));
     // wry's own options, plus the DevTools port and what keeps a hidden page playing.
-    // Lighter: one page process for the page and its frames, nothing Edge adds for a browser
-    // (shopping, translation, casting, hints, smart screen, PDF), no spare processes kept warm.
+    // Lighter: one page process for the page and its frames (no site isolation: the window only
+    // ever shows Spotify), nothing Edge adds for a browser (shopping, translation, casting, hints,
+    // smart screen, PDF), no spare processes kept warm. No graphics card either: the page is never
+    // looked at but to sign in, drawn by the processor then, and what is left of the GPU process
+    // runs inside the browser process instead of a process of its own. The music's decryption
+    // (Widevine) does not use the GPU.
     let args = format!(
         "--remote-debugging-port={port} --autoplay-policy=no-user-gesture-required \
          --disable-background-timer-throttling --disable-renderer-backgrounding \
          --disable-backgrounding-occluded-windows --renderer-process-limit=1 \
          --disable-spare-renderer-for-site-per-process --no-pings --disable-breakpad \
+         --disable-gpu --disable-gpu-compositing --in-process-gpu --disable-site-isolation-trials \
          --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,\
-Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppingAssistant,msEdgeCollections,SpareRendererForSitePerProcess"
+Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppingAssistant,msEdgeCollections,SpareRendererForSitePerProcess,\
+IsolateOrigins,site-per-process,BackForwardCache"
     );
     let webview = match WebViewBuilder::new_with_web_context(&mut context)
         .with_url(crate::cdp::WEB_PLAYER)
@@ -64,6 +115,7 @@ Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppi
                 });
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(mode) => apply(&webview, mode),
             _ => {}
         }
     });

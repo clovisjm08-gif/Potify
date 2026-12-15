@@ -21,6 +21,33 @@ use tungstenite::{Message, WebSocket};
 
 pub const WEB_PLAYER: &str = "https://open.spotify.com/";
 
+/// How much memory the Web Player may hold (Potify's own WebView2 player, webhost.rs), sent on
+/// the player host's input, one word a line. A browser started instead ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMode {
+    /// Potify's window is on screen: nothing held back.
+    Normal,
+    /// Potify's window is minimized or by the clock: WebView2 trims its caches (the music plays on).
+    Low,
+    /// Nothing plays and nobody looks: the page is frozen (no processor, memory handed back).
+    Sleep,
+}
+
+impl HostMode {
+    pub fn word(self) -> &'static str {
+        match self {
+            HostMode::Normal => "normal",
+            HostMode::Low => "low",
+            HostMode::Sleep => "sleep",
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn parse(word: &str) -> Option<HostMode> {
+        [HostMode::Normal, HostMode::Low, HostMode::Sleep].into_iter().find(|m| m.word() == word.trim())
+    }
+}
+
 /// Called on the connection's thread for every CDP event: (method, params). Must not block on `send`.
 type Pending = Arc<Mutex<HashMap<u64, Sender<Result<Value, String>>>>>;
 
@@ -130,6 +157,16 @@ pub struct Browser {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub pid: Option<u32>,
     child: Option<Child>,
+    /// The player host's input (Potify's own WebView2 player only): its memory mode.
+    control: Option<std::process::ChildStdin>,
+}
+
+impl Browser {
+    /// Tells the player host how much memory to hold. False when it has no such input.
+    pub fn set_mode(&mut self, mode: HostMode) -> bool {
+        use std::io::Write;
+        self.control.as_mut().is_some_and(|c| writeln!(c, "{}", mode.word()).and_then(|_| c.flush()).is_ok())
+    }
 }
 
 impl Drop for Browser {
@@ -279,7 +316,7 @@ impl Browser {
             crate::log::log("navigateur déjà ouvert, réutilisé");
             let saved = std::fs::read_to_string(profile.join("potify.pid")).ok().and_then(|p| p.trim().parse().ok());
             let pid = browser_pid(port).or(saved);
-            return Ok(Browser { port, pid, child: None });
+            return Ok(Browser { port, pid, child: None, control: None });
         }
         let started = Instant::now();
         let mut launches = 0;
@@ -290,7 +327,7 @@ impl Browser {
             while profile_busy(&profile) && waiting.elapsed() < Duration::from_secs(10) {
                 if let Some(port) = running_port(&profile) {
                     crate::log::log("navigateur encore ouvert, réutilisé");
-                    return Ok(Browser { port, pid: browser_pid(port), child: None });
+                    return Ok(Browser { port, pid: browser_pid(port), child: None, control: None });
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -312,7 +349,7 @@ impl Browser {
                     let pid = browser_pid(port).unwrap_or(child.id());
                     crate::log::log(&format!("navigateur lancé (essai {launches}), port {port}, processus {pid}"));
                     let _ = std::fs::write(profile.join("potify.pid"), pid.to_string());
-                    return Ok(Browser { port, pid: Some(pid), child: Some(child) });
+                    return Ok(Browser { port, pid: Some(pid), child: Some(child), control: None });
                 }
                 if started.elapsed() > Duration::from_secs(30) {
                     let _ = child.kill();
@@ -363,6 +400,7 @@ fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
         .arg(crate::webhost::ARG)
         .arg(port.to_string())
         .arg(&profile)
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -373,7 +411,8 @@ fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
         let up = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().is_ok_and(|r| r.status().as_u16() == 200);
         if up {
             crate::log::log(&format!("lecteur intégré (WebView2) lancé, port {port}, processus {}", child.id()));
-            return Ok(Browser { port, pid: Some(child.id()), child: Some(child) });
+            let control = child.stdin.take();
+            return Ok(Browser { port, pid: Some(child.id()), child: Some(child), control });
         }
         if let Ok(Some(status)) = child.try_wait() {
             let why = std::fs::read_to_string(data_dir().join("webview2-host.log")).unwrap_or_default();

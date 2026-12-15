@@ -37,3 +37,6 @@ raw-window-handle = "0.6"
 # The Web Player inside Potify (WebView2, part of Windows): no outside browser.
 wry = "0.58"
 tao = "0.38"
+# The player's memory (webhost.rs): the WebView2 calls wry does not offer (freeze, wake).
+webview2-com = "0.39"
+windows-core = "0.62"
