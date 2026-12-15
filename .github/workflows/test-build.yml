@@ -6,6 +6,9 @@ on:
   push:
     branches: ['test/**']
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -26,3 +29,12 @@ jobs:
         with:
           name: MoodWave-Windows-test
           path: MoodWave-Windows-test.zip
+      # Also as a pre-release (never "latest"), so the zip can be fetched without signing in.
+      - name: Pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="test-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" MoodWave-Windows-test.zip --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."
