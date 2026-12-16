@@ -981,6 +981,7 @@ impl PotifyApp {
             Route::Playlist(_) => "playlist",
             Route::Artist(_) => "artiste",
             Route::Liked => "titres likés",
+            Route::Settings => "réglages",
         };
         format!("{page}{}{}", if self.lyrics_full { ", paroles" } else { "" }, if self.is_playing() { ", en lecture" } else { "" })
     }
