@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// The Discord application whose name the status shows (discord.com/developers/applications).
 /// Empty: the status is not offered.
-pub const CLIENT_ID: &str = "";
+pub const CLIENT_ID: &str = "1582747378543235156";
 
 pub fn available() -> bool {
     !CLIENT_ID.is_empty()
