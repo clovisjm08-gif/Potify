@@ -226,6 +226,10 @@ pub enum Icon {
     Pencil,
     /// Where the sound goes: a loudspeaker box.
     Speaker,
+    /// Four corners pointing out …
+    FullScreen,
+    /// … and pointing in.
+    ExitFullScreen,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -362,6 +366,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(c, 0.38 * s, stroke);
             painter.line_segment([p(-0.38, 0.0), p(0.38, 0.0)], stroke);
             painter.add(Shape::ellipse_stroke(c, vec2(0.16 * s, 0.38 * s), stroke));
+        }
+        Icon::FullScreen | Icon::ExitFullScreen => {
+            let (a, b) = if icon == Icon::FullScreen { (0.4, 0.14) } else { (0.14, 0.4) };
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let corner = p(sx * a, sy * a);
+                painter.add(Shape::line(vec![p(sx * a, sy * b), corner, p(sx * b, sy * a)], stroke));
+            }
         }
         Icon::Clock => {
             painter.circle_stroke(c, 0.36 * s, stroke);
