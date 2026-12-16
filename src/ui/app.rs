@@ -36,6 +36,7 @@ pub enum Route {
     Playlist(String),
     Artist(String),
     Liked,
+    Settings,
 }
 
 impl Route {
@@ -91,6 +92,10 @@ enum Msg {
     CoverPalette(String, Option<[[u8; 3]; 4]>),
     /// The artist of the song playing, for the right panel (artist uri).
     ArtistCard(String, Option<ArtistBrief>),
+    /// A newer version, or none; `asked`: from the Settings page's button.
+    Update(Result<Option<crate::update::Release>, String>, bool),
+    /// The new version is in place: the program to start.
+    Installed(Result<std::path::PathBuf, String>),
 }
 
 /// Work for a worker thread, answered as a message.
@@ -141,6 +146,17 @@ enum Dialog {
     /// `description` is None when it is not known (opened from the library): it is then left as it is.
     Edit { uri: String, name: String, description: Option<String>, old_name: String, old_description: Option<String>, opened: bool },
     Delete { uri: String, name: String },
+    Logout,
+}
+
+/// Where the search for a new version stands (Settings page).
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::update::Release),
+    Installing(String),
+    Failed(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +271,12 @@ pub struct PotifyApp {
     canvas: Option<crate::canvas::Canvas>,
     /// The Canvas turned off by the user (kept between launches).
     canvas_off: bool,
+    settings: crate::settings::Settings,
+    /// MoodWave starts with the computer (read from the system, not from settings.json).
+    autostart: bool,
+    update: UpdateState,
+    /// Started with the computer: the window goes away at the first frame.
+    start_hidden: bool,
 }
 
 impl PotifyApp {
@@ -342,6 +364,10 @@ impl PotifyApp {
             artist_card: None,
             canvas: None,
             canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
+            settings: crate::settings::Settings::load(),
+            autostart: crate::settings::autostart(),
+            update: UpdateState::Idle,
+            start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
         };
         #[cfg(windows)]
         {
@@ -359,6 +385,9 @@ impl PotifyApp {
             }
         }
         app.run(move |s| Msg::Started(s.bridge.start()));
+        if app.settings.check_updates {
+            app.run(|_| Msg::Update(crate::update::check(), false));
+        }
         app
     }
 
@@ -509,6 +538,7 @@ impl PotifyApp {
         let Some(dialog) = self.dialog.as_mut() else { return };
         let mut done = false;
         let mut job: Option<Job> = None;
+        let mut logout = false;
         let shown = egui::Modal::new(egui::Id::unique("dialog")).backdrop_color(Color32::from_black_alpha(160)).frame(
             Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(24)),
         ).show(ctx, |ui| {
@@ -556,6 +586,22 @@ impl PotifyApp {
                         }
                     });
                 }
+                Dialog::Logout => {
+                    ui.label(RichText::new("Se déconnecter de Spotify ?").size(22.0).color(TEXT).strong());
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("La musique s'arrête et la page de connexion de Spotify s'ouvre, pour te reconnecter ou changer de compte.").color(SUBDUED).size(14.0));
+                    ui.add_space(20.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let out = ui.add(egui::Button::new(RichText::new("Se déconnecter").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(130.0, 34.0)));
+                        if ui.add(egui::Button::new("Annuler").frame(false)).clicked() {
+                            done = true;
+                        }
+                        if out.clicked() {
+                            done = true;
+                            logout = true;
+                        }
+                    });
+                }
                 Dialog::Delete { uri, name } => {
                     ui.label(RichText::new("Supprimer de ta bibliothèque ?").size(22.0).color(TEXT).strong());
                     ui.add_space(10.0);
@@ -585,6 +631,9 @@ impl PotifyApp {
         }
         if let Some(job) = job {
             self.run(job);
+        }
+        if logout {
+            self.logout();
         }
     }
 
@@ -644,6 +693,7 @@ impl PotifyApp {
                     self.run(move |s| Msg::Search(q.clone(), s.search(&q)));
                 }
             }
+            Route::Settings => {}
             r => {
                 if matches!(self.pages.get(&r), None | Some(Load::Failed(_))) {
                     self.pages.insert(r.clone(), Load::Loading);
@@ -831,6 +881,30 @@ impl PotifyApp {
                         self.artist_card = Some((uri, card));
                     }
                 }
+                Msg::Update(r, asked) => match r {
+                    Ok(Some(rel)) => {
+                        if !matches!(self.update, UpdateState::Available(_)) {
+                            self.toast(format!("MoodWave {} est disponible : Réglages pour l'installer", rel.version));
+                        }
+                        self.update = UpdateState::Available(rel);
+                    }
+                    Ok(None) => self.update = UpdateState::UpToDate,
+                    Err(e) => {
+                        crate::log::log(&format!("mise à jour : {e}"));
+                        // A failed check at launch stays quiet.
+                        self.update = if asked { UpdateState::Failed(e) } else { UpdateState::Idle };
+                    }
+                },
+                Msg::Installed(Ok(exe)) => {
+                    match crate::update::restart(&exe) {
+                        Ok(()) => {
+                            self.spotify.bridge.shutdown();
+                            std::process::exit(0);
+                        }
+                        Err(e) => self.update = UpdateState::Failed(format!("{e}. La nouvelle version démarrera au prochain lancement.")),
+                    }
+                }
+                Msg::Installed(Err(e)) => self.update = UpdateState::Failed(e),
                 Msg::PlaylistDeleted(uri) => {
                     self.refresh_library();
                     let route = Route::Playlist(uri);
@@ -1158,6 +1232,17 @@ impl eframe::App for PotifyApp {
             self.canvas = None;
             return;
         }
+        if std::mem::take(&mut self.start_hidden) {
+            // Started with the computer: by the clock (Windows), else minimized.
+            #[cfg(windows)]
+            if self.tray.is_some() {
+                crate::tray::hide_window();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            #[cfg(not(windows))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
         self.watch_browser(&ctx);
         self.keyboard(&ctx);
         // Search as you type, after a short pause.
@@ -1339,13 +1424,26 @@ impl PotifyApp {
         right.add_space(12.0);
         if let Some(name) = &self.user {
             let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            let (r, resp) = right.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-            right.painter().circle_filled(r.center(), 24.0, ELEVATED);
+            let (r, resp) = right.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+            right.painter().circle_filled(r.center(), 24.0, if resp.hovered() { HOVER } else { ELEVATED });
             right.painter().circle_filled(r.center(), 16.0, Color32::from_rgb(242, 140, 168));
             right.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, bold(16.0), Color32::BLACK);
-            resp.on_hover_text(name.as_str());
+            if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
+                self.navigate(Route::Settings);
+            }
         }
         right.add_space(8.0);
+        if icon_button(&mut right, Icon::Gear, 22.0, self.route == Route::Settings, "Réglages").clicked() {
+            self.navigate(Route::Settings);
+        }
+        if let UpdateState::Available(rel) = &self.update {
+            let tip = format!("MoodWave {} est disponible", rel.version);
+            right.add_space(6.0);
+            let b = egui::Button::new(RichText::new("Mettre à jour").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(0.0, 32.0));
+            if right.add(b).on_hover_text(tip).clicked() {
+                self.navigate(Route::Settings);
+            }
+        }
         if icon_button(&mut right, Icon::Browser, 22.0, self.window_shown, "Afficher / masquer la fenêtre du lecteur web").clicked() {
             let v = !self.window_shown;
             self.show_browser(v);
@@ -1650,6 +1748,7 @@ impl PotifyApp {
                 Route::Home => self.home_view(ui),
                 Route::Search(q) => self.search_view(ui, &q),
                 Route::Artist(_) => self.artist_view(ui, &route),
+                Route::Settings => self.settings_view(ui),
                 _ => self.list_view(ui, &route),
             });
         });
@@ -3224,4 +3323,217 @@ fn karaoke_job(line: &LyricsLine, text: &str, position: i64, next_start: i64, fo
     }
     job.wrap = TextWrapping { max_width: width.max(1.0), max_rows: 8, break_anywhere: false, overflow_character: Some('…') };
     job
+}
+
+// --- Settings, updates ---------------------------------------------------------------
+
+impl PotifyApp {
+    /// Back to Spotify's sign-in page: the Web Player's account is signed out.
+    fn logout(&mut self) {
+        crate::log::log("déconnexion demandée");
+        self.spotify.forget_account();
+        self.user = None;
+        self.player = None;
+        self.queue = None;
+        self.home = None;
+        self.library = None;
+        self.pages.clear();
+        self.searches.clear();
+        self.liked.clear();
+        self.my_playlists.clear();
+        self.artist_card = None;
+        self.route = Route::Home;
+        self.back.clear();
+        self.forward.clear();
+        *self.last_play.borrow_mut() = None;
+        self.status = Status::Login;
+        self.show_browser(true);
+        let bridge = self.spotify.bridge.clone();
+        thread::spawn(move || {
+            if let Err(e) = bridge.navigate("https://www.spotify.com/logout/") {
+                crate::log::log(&format!("déconnexion : {e}"));
+            }
+            thread::sleep(Duration::from_secs(4));
+            let _ = bridge.navigate(LOGIN_URL);
+        });
+    }
+
+    /// Forgets the pages, covers and lyrics kept in memory; the page shown is read again.
+    fn clear_cache(&mut self, ctx: &egui::Context) {
+        self.home = None;
+        self.pages.clear();
+        self.searches.clear();
+        self.lyrics.clear();
+        self.cover_colors.clear();
+        self.artist_card = None;
+        super::widgets::forget_images(ctx, true);
+        self.refresh_library();
+        self.toast("Cache vidé");
+    }
+
+    fn settings_view(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
+            title(ui, "Réglages", 36.0);
+            ui.add_space(8.0);
+
+            settings_section(ui, "Démarrage");
+            let mut on = self.autostart;
+            let label = if cfg!(windows) { "Lancer MoodWave à l'ouverture de Windows" } else { "Lancer MoodWave à l'ouverture de la session" };
+            let hint = if cfg!(windows) { "MoodWave démarre caché, avec son icône près de l'horloge." } else { "MoodWave démarre réduit." };
+            if setting_row(ui, label, TEXT, hint, |ui| switch(ui, &mut on, true).changed()) {
+                match crate::settings::set_autostart(on) {
+                    Ok(()) => self.autostart = on,
+                    Err(e) => self.toast(format!("Impossible de changer le démarrage : {e}")),
+                }
+            }
+
+            settings_section(ui, "Mises à jour");
+            let mut check = self.settings.check_updates;
+            if setting_row(ui, "Chercher les mises à jour au lancement", TEXT, "MoodWave regarde sur GitHub si une nouvelle version est sortie.", |ui| switch(ui, &mut check, true).changed()) {
+                self.settings.check_updates = check;
+                self.settings.save();
+            }
+            let current = crate::update::current();
+            let (status, color) = match &self.update {
+                UpdateState::Idle => (format!("Version installée : {current}"), SUBDUED),
+                UpdateState::Checking => ("Recherche d'une nouvelle version…".to_owned(), SUBDUED),
+                UpdateState::UpToDate => (format!("MoodWave {current} est à jour."), SUBDUED),
+                UpdateState::Available(r) => (format!("MoodWave {} est disponible (tu as la {current}).", r.version), ACCENT),
+                UpdateState::Installing(v) => (format!("Téléchargement et installation de MoodWave {v}… MoodWave redémarrera tout seul."), SUBDUED),
+                UpdateState::Failed(e) => (format!("La mise à jour n'a pas marché : {e}"), Color32::from_rgb(241, 94, 108)),
+            };
+            let mut action = None;
+            let busy = matches!(self.update, UpdateState::Checking | UpdateState::Installing(_));
+            setting_row(ui, &status, color, "", |ui| {
+                if busy {
+                    ui.add(egui::Spinner::new().size(20.0).color(SUBDUED));
+                } else if let UpdateState::Available(r) = &self.update {
+                    if ui.add(egui::Button::new(RichText::new("Installer et redémarrer").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
+                        action = Some(Some(r.clone()));
+                    }
+                } else if ui.add(egui::Button::new(RichText::new("Chercher maintenant").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
+                    action = Some(None);
+                }
+                false
+            });
+            if let UpdateState::Available(r) = &self.update
+                && !r.notes.trim().is_empty()
+            {
+                let notes: String = r.notes.lines().filter(|l| !l.trim().is_empty()).take(10).map(|l| format!("{}\n", l.trim_start_matches('#').trim())).collect();
+                Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Nouveautés").font(bold(14.0)).color(TEXT));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(notes.trim_end()).size(13.0).color(SUBDUED));
+                });
+            }
+            match action {
+                Some(Some(rel)) => {
+                    self.update = UpdateState::Installing(rel.version.clone());
+                    self.run(move |_| Msg::Installed(crate::update::install(&rel)));
+                }
+                Some(None) => {
+                    self.update = UpdateState::Checking;
+                    self.run(|_| Msg::Update(crate::update::check(), true));
+                }
+                None => {}
+            }
+
+            settings_section(ui, "Stockage");
+            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
+                ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
+            }) {
+                self.clear_cache(&ctx);
+            }
+
+            settings_section(ui, "Compte");
+            let who = match &self.user {
+                Some(n) => format!("Connecté à Spotify en tant que {n}"),
+                None => "Connecté à Spotify".to_owned(),
+            };
+            if setting_row(ui, &who, TEXT, "Pour changer de compte, déconnecte-toi puis reconnecte-toi.", |ui| {
+                ui.add(egui::Button::new(RichText::new("Se déconnecter").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
+            }) {
+                self.dialog = Some(Dialog::Logout);
+            }
+            ui.add_space(24.0);
+            ui.label(RichText::new(format!("MoodWave {current} · GPL-3.0 · Ni affilié à Spotify ni approuvé par Spotify.")).size(12.0).color(DIM));
+        });
+    }
+}
+
+fn settings_section(ui: &mut Ui, text: &str) {
+    ui.add_space(28.0);
+    ui.label(RichText::new(text).font(bold(20.0)).color(TEXT));
+    ui.add_space(6.0);
+}
+
+/// A line of the Settings page: a label and its explanation on the left, `control` on the right.
+/// Answers what `control` answers.
+fn setting_row(ui: &mut Ui, label: &str, color: Color32, hint: &str, control: impl FnOnce(&mut Ui) -> bool) -> bool {
+    // Laid out by hand: the control stays inside what can be seen, whatever the page's width.
+    let top = ui.cursor().min;
+    let visible = ui.clip_rect().right() - top.x - 32.0;
+    let w = ui.available_width().min(visible).clamp(320.0, 720.0);
+    let control_w = 220.0;
+    let text_w = (w - control_w - 24.0).max(160.0);
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(text_w, 400.0))).layout(Layout::top_down(Align::Min)));
+    text.label(RichText::new(label).size(15.0).color(color));
+    if !hint.is_empty() {
+        text.label(RichText::new(hint).size(13.0).color(SUBDUED));
+    }
+    let h = text.min_rect().height().max(40.0);
+    let control_rect = Rect::from_min_size(pos2(top.x + w - control_w, top.y), vec2(control_w, h));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(control_rect).layout(Layout::right_to_left(Align::Center)));
+    let out = control(&mut c);
+    ui.allocate_rect(Rect::from_min_size(top, vec2(w, h.max(c.min_rect().height()))), Sense::hover());
+    ui.add_space(12.0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Settings page's controls stay inside the visible page, narrow or wide.
+    #[test]
+    fn setting_controls_are_visible() {
+        for width in [700.0, 1100.0, 1900.0] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut rects = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+            for _ in 0..5 {
+                rects.clear();
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    egui::Panel::left("l").default_size(200.0).show(ui, |ui| ui.label("x"));
+                    egui::Panel::right("r").default_size(300.0).show(ui, |ui| ui.label("x"));
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
+                            round_frame(SURFACE).show(ui, |ui| {
+                                ui.set_min_size(ui.available_size());
+                                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                                    Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| {
+                                        Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
+                                            let clip = ui.clip_rect();
+                                            let mut on = false;
+                                            setting_row(ui, "Un réglage", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
+                                                let r = switch(ui, &mut on, true);
+                                                rects.push((r.rect, clip));
+                                                false
+                                            });
+                                        });
+                                    });
+                                });
+                            });
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            let (r, clip) = rects[0];
+            assert!(clip.contains_rect(r), "largeur {width} : {r:?} hors de {clip:?}");
+        }
+    }
 }
