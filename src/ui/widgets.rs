@@ -239,8 +239,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.add(Shape::convex_polygon(vec![p(-0.28, -0.36), p(0.38, 0.0), p(-0.28, 0.36)], color, Stroke::NONE));
         }
         Icon::Pause => {
-            for x in [-0.22, 0.12] {
-                painter.rect_filled(Rect::from_min_size(p(x, -0.34), vec2(0.12 * s, 0.68 * s)), 1.0, color);
+            // Two bars of the same width in whole pixels, either side of the centre: otherwise
+            // antialiasing makes one look thicker than the other.
+            let ppp = painter.pixels_per_point();
+            let snap = |v: f32| (v * ppp).round() / ppp;
+            let w = snap((0.13 * s).max(2.0 / ppp));
+            let gap = snap((0.14 * s).max(2.0 / ppp));
+            let h = snap(0.68 * s);
+            let left = snap(c.x - gap / 2.0 - w);
+            let top = snap(c.y - h / 2.0);
+            for x in [left, left + w + gap] {
+                painter.rect_filled(Rect::from_min_size(pos2(x, top), vec2(w, h)), 1.0, color);
             }
         }
         Icon::Prev | Icon::Next => {
