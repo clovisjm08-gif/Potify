@@ -2934,7 +2934,6 @@ impl PotifyApp {
     fn settings_view(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
-            ui.set_max_width(760.0);
             title(ui, "Réglages", 36.0);
             ui.add_space(8.0);
 
@@ -3067,19 +3066,68 @@ fn settings_section(ui: &mut Ui, text: &str) {
 /// A line of the Settings page: a label and its explanation on the left, `control` on the right.
 /// Answers what `control` answers.
 fn setting_row(ui: &mut Ui, label: &str, color: Color32, hint: &str, control: impl FnOnce(&mut Ui) -> bool) -> bool {
-    let w = ui.available_width();
-    let mut out = false;
-    ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::right_to_left(Align::Center), |ui| {
-        ui.set_min_height(48.0);
-        out = control(ui);
-        ui.add_space(24.0);
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.label(RichText::new(label).size(15.0).color(color));
-            if !hint.is_empty() {
-                ui.label(RichText::new(hint).size(13.0).color(SUBDUED));
-            }
-        });
-    });
-    ui.add_space(4.0);
+    // Laid out by hand: the control stays inside what can be seen, whatever the page's width.
+    let top = ui.cursor().min;
+    let visible = ui.clip_rect().right() - top.x - 32.0;
+    let w = ui.available_width().min(visible).clamp(320.0, 720.0);
+    let control_w = 220.0;
+    let text_w = (w - control_w - 24.0).max(160.0);
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(text_w, 400.0))).layout(Layout::top_down(Align::Min)));
+    text.label(RichText::new(label).size(15.0).color(color));
+    if !hint.is_empty() {
+        text.label(RichText::new(hint).size(13.0).color(SUBDUED));
+    }
+    let h = text.min_rect().height().max(40.0);
+    let control_rect = Rect::from_min_size(pos2(top.x + w - control_w, top.y), vec2(control_w, h));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(control_rect).layout(Layout::right_to_left(Align::Center)));
+    let out = control(&mut c);
+    ui.allocate_rect(Rect::from_min_size(top, vec2(w, h.max(c.min_rect().height()))), Sense::hover());
+    ui.add_space(12.0);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Settings page's controls stay inside the visible page, narrow or wide.
+    #[test]
+    fn setting_controls_are_visible() {
+        for width in [700.0, 1100.0, 1900.0] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut rects = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+            for _ in 0..5 {
+                rects.clear();
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    egui::Panel::left("l").default_size(200.0).show(ui, |ui| ui.label("x"));
+                    egui::Panel::right("r").default_size(300.0).show(ui, |ui| ui.label("x"));
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
+                            round_frame(SURFACE).show(ui, |ui| {
+                                ui.set_min_size(ui.available_size());
+                                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                                    Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| {
+                                        Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
+                                            let clip = ui.clip_rect();
+                                            let mut on = false;
+                                            setting_row(ui, "Un réglage", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
+                                                let r = switch(ui, &mut on, true);
+                                                rects.push((r.rect, clip));
+                                                false
+                                            });
+                                        });
+                                    });
+                                });
+                            });
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            let (r, clip) = rects[0];
+            assert!(clip.contains_rect(r), "largeur {width} : {r:?} hors de {clip:?}");
+        }
+    }
 }
