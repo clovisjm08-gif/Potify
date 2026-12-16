@@ -613,7 +613,7 @@ impl Spotify {
                     let lines: Vec<LyricsLine> = l
                         .list("lines")
                         .iter()
-                        .map(|x| LyricsLine { start_ms: x.i64_at("startTimeMs").unwrap_or(0), text: x.str_at("words").unwrap_or_default() })
+                        .map(|x| LyricsLine { start_ms: x.i64_at("startTimeMs").unwrap_or(0), text: x.str_at("words").unwrap_or_default(), words: Vec::new() })
                         .filter(|x| synced || !x.text.trim().is_empty())
                         .collect();
                     if !lines.is_empty() {

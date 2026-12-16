@@ -2601,9 +2601,10 @@ impl PotifyApp {
                     if rect.bottom() < lyrics_rect.top() - 10.0 || rect.top() > lyrics_rect.bottom() + 10.0 {
                         continue;
                     }
-                    let lit = current == Some(k) || !l.synced;
+                    let lit = !l.synced;
                     let resp = ui.interact(rect.intersect(lyrics_rect), egui::Id::unique(("lyrics-line", k)), Sense::click());
-                    let mut alpha = ctx.animate_value_with_time(egui::Id::unique(("lyrics-alpha", k)), if lit { 1.0 } else { 0.28 }, 0.3);
+                    let sung = current == Some(k);
+                    let mut alpha = ctx.animate_value_with_time(egui::Id::unique(("lyrics-alpha", k)), if lit { 1.0 } else if sung { 0.45 } else { 0.28 }, 0.3);
                     if l.synced && resp.hovered() && !lit {
                         alpha = alpha.max(0.55);
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2613,7 +2614,16 @@ impl PotifyApp {
                     let color = Color32::from_white_alpha((255.0 * alpha * (0.15 + 0.85 * edge)) as u8);
                     // The sung line comes a little forward.
                     let lift = ctx.animate_value_with_time(egui::Id::unique(("lyrics-lift", k)), if current == Some(k) { 1.0 } else { 0.0 }, 0.3);
-                    clip.galley(rect.min + vec2(lift * 6.0, 0.0), g.clone(), color);
+                    let at = rect.min + vec2(lift * 6.0, 0.0);
+                    let text = l.lines[k].text.trim();
+                    if sung && l.synced && !text.is_empty() {
+                        // The sung line lights up word by word, with the voice.
+                        let end = l.lines.get(k + 1).map(|n| n.start_ms).unwrap_or(l.lines[k].start_ms + 5_000);
+                        let job = karaoke_job(&l.lines[k], text, position, end, black(size), alpha * (0.15 + 0.85 * edge), 0.15 + 0.85 * edge, width);
+                        clip.galley(at, ui.painter().layout_job(job), TEXT);
+                    } else {
+                        clip.galley_with_override_text_color(at, g.clone(), color);
+                    }
                     if l.synced && resp.clicked() {
                         seek = Some(l.lines[k].start_ms);
                         self.lyrics_manual = None;
@@ -2944,4 +2954,56 @@ fn device_kind(kind: &str) -> &'static str {
         "smartwatch" => "montre",
         _ => "appareil",
     }
+}
+
+/// The sung line, each word lit as far as the voice has gone: from `dim` to full white. The words'
+/// times come from the lyrics when they have them, else from spreading the line's time over its
+/// letters (a line that ends in a long pause is sung in about 110 ms a letter).
+#[allow(clippy::too_many_arguments)]
+fn karaoke_job(line: &LyricsLine, text: &str, position: i64, next_start: i64, font: egui::FontId, dim: f32, full: f32, width: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat, TextWrapping};
+    // The words, as (byte start, byte end) in `text`, a word taking the spaces after it.
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        if ch == ' ' && text[i + 1..].chars().next().is_some_and(|c| c != ' ') {
+            spans.push((start, i + 1));
+            start = i + 1;
+        }
+    }
+    spans.push((start, text.len()));
+    // When each word starts and ends.
+    let letters = text.chars().filter(|c| !c.is_whitespace()).count().max(1) as i64;
+    let sung_for = (next_start - line.start_ms).clamp(300, letters * 110 + 600);
+    let times: Vec<(i64, i64)> = if line.words.len() >= 2 {
+        let at = |o: usize| line.words.iter().rev().find(|(_, w)| *w <= o).map(|(t, _)| *t).unwrap_or(line.start_ms);
+        spans
+            .iter()
+            .enumerate()
+            .map(|(k, &(s, _))| {
+                let t0 = at(s);
+                let t1 = spans.get(k + 1).map(|&(n, _)| at(n)).filter(|t| *t > t0).unwrap_or(t0 + 350).min(next_start.max(t0 + 1));
+                (t0, t1)
+            })
+            .collect()
+    } else {
+        let mut done = 0;
+        spans
+            .iter()
+            .map(|&(s, e)| {
+                let n = text[s..e].chars().filter(|c| !c.is_whitespace()).count().max(1) as i64;
+                let t0 = line.start_ms + sung_for * done / letters;
+                done += n;
+                (t0, line.start_ms + sung_for * done.min(letters) / letters)
+            })
+            .collect()
+    };
+    let mut job = LayoutJob::default();
+    for (&(s, e), &(t0, t1)) in spans.iter().zip(&times) {
+        let p = ((position - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
+        let a = dim + (full - dim) * p;
+        job.append(&text[s..e], 0.0, TextFormat::simple(font.clone(), Color32::from_white_alpha((255.0 * a) as u8)));
+    }
+    job.wrap = TextWrapping { max_width: width.max(1.0), max_rows: 8, break_anywhere: false, overflow_character: Some('…') };
+    job
 }
