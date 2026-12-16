@@ -30,7 +30,7 @@ jobs:
     outputs:
       tag: ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: v
         run: echo "tag=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
@@ -38,7 +38,7 @@ jobs:
     needs: version
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
@@ -50,7 +50,7 @@ jobs:
           Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
           Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows
           path: MoodWave-Windows.zip
@@ -60,7 +60,7 @@ jobs:
     # The oldest runner: its glibc is the lowest the binary asks for.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
@@ -72,7 +72,7 @@ jobs:
           chmod +x dist/MoodWave/moodwave
           cp LICENSE dist/MoodWave/LICENSE
           tar -C dist -czf MoodWave-Linux.tar.gz MoodWave
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux
           path: MoodWave-Linux.tar.gz
@@ -81,11 +81,11 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ env.ANDROID_REPO }}
           ref: ${{ env.ANDROID_REF }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -102,7 +102,7 @@ jobs:
           apk=$(ls base/app/build/outputs/apk/debug/*.apk | grep -i universal | head -1)
           [ -n "$apk" ] || apk=$(ls -S base/app/build/outputs/apk/debug/*.apk | head -1)
           cp "$apk" Potify-Android.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: android
           path: Potify-Android.apk
@@ -111,8 +111,8 @@ jobs:
     needs: [version, windows, linux, android]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           merge-multiple: true
       # The version's tag follows main: the release's "source code" is the build's.
