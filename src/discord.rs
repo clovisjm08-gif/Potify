@@ -3,13 +3,17 @@
 // to the Discord app on this computer through its local connection (named pipe on Windows, Unix
 // socket on Linux; the "IPC" of Discord's Rich Presence). Nothing goes on the internet from here.
 //
-// A thread holds the connection: it takes the newest status, and while Discord is closed it tries
-// again every 15 s. A paused song, or an ad, clears the status.
+// A thread holds the connection and reads the player's last state every 2 s, also while the window
+// is hidden by the clock (it then gets no frames). While MoodWave is open, Discord shows "Joue à
+// MoodWave"; while a song plays, "Écoute" with the song. While Discord is closed it tries again
+// every 15 s.
 
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use crate::models::PlayerState;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The Discord application whose name the status shows (discord.com/developers/applications).
 /// Empty: the status is not offered.
@@ -19,9 +23,14 @@ pub fn available() -> bool {
     !CLIENT_ID.is_empty()
 }
 
+/// The logo shown while no song plays (the repository's own file).
+const LOGO: &str = "https://raw.githubusercontent.com/clovisjm08-gif/potify/main/assets/logo.png";
+
 /// What the status shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Presence {
+    /// A song plays ("Écoute"); otherwise MoodWave is only open ("Joue à MoodWave").
+    pub listening: bool,
     pub title: String,
     pub artists: String,
     pub album: Option<String>,
@@ -33,69 +42,108 @@ pub struct Presence {
     pub end_ms: i64,
 }
 
-/// Sends statuses to the Discord thread (None clears it).
+/// The Discord status's thread; it stops with MoodWave.
 pub struct Discord {
-    tx: Sender<Option<Presence>>,
+    enabled: Arc<AtomicBool>,
 }
 
 impl Discord {
-    pub fn start() -> Discord {
-        let (tx, rx) = channel();
-        std::thread::spawn(move || run(rx));
-        Discord { tx }
+    pub fn start(bridge: Arc<crate::bridge::Bridge>, enabled: bool) -> Discord {
+        let enabled = Arc::new(AtomicBool::new(enabled));
+        let on = enabled.clone();
+        let launched = crate::spotify::now_ms();
+        std::thread::spawn(move || run(move || on.load(Ordering::Relaxed).then(|| presence_of(bridge.state().as_ref(), launched))));
+        Discord { enabled }
     }
 
-    pub fn set(&self, p: Option<Presence>) {
-        let _ = self.tx.send(p);
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+}
+
+/// The status for the player's state: the song while it plays, else MoodWave is open (since
+/// `launched`, ms), with the paused song if there is one.
+pub fn presence_of(st: Option<&PlayerState>, launched: i64) -> Presence {
+    let item = st.and_then(|s| s.item.as_ref()).filter(|i| !i.is_ad);
+    let artists = |i: &crate::models::NowPlaying| i.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+    if let (Some(st), Some(item)) = (st, item)
+        && !st.is_paused
+    {
+        let now = crate::spotify::now_ms();
+        let start = now - st.position_now(now);
+        let duration = if st.duration_ms > 0 { st.duration_ms } else { item.duration_ms };
+        return Presence {
+            listening: true,
+            title: item.name.clone(),
+            artists: artists(item),
+            album: item.album.as_ref().map(|a| a.name.clone()),
+            image: item.image.clone(),
+            link: item.uri.strip_prefix("spotify:track:").map(|id| format!("https://open.spotify.com/track/{id}")),
+            start_ms: start,
+            end_ms: start + duration.max(0),
+        };
+    }
+    match item {
+        Some(item) => Presence {
+            listening: false,
+            title: "En pause".into(),
+            artists: format!("{} · {}", item.name, artists(item)),
+            album: None,
+            image: item.image.clone(),
+            link: None,
+            start_ms: launched,
+            end_ms: 0,
+        },
+        None => Presence { listening: false, title: "Choisit sa musique".into(), artists: String::new(), album: None, image: None, link: None, start_ms: launched, end_ms: 0 },
+    }
+}
+
+/// Whether `b` says the same as `a` (a song's start moves a little from one state to the next).
+fn same(a: &Option<Presence>, b: &Option<Presence>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.listening == b.listening && a.title == b.title && a.artists == b.artists && a.image == b.image && (a.start_ms - b.start_ms).abs() < 3000
+        }
+        _ => false,
     }
 }
 
 trait Pipe: Read + Write + Send {}
 impl<T: Read + Write + Send> Pipe for T {}
 
-fn run(rx: Receiver<Option<Presence>>) {
-    let mut want: Option<Presence> = None;
-    let mut dirty = false;
+fn run(want: impl Fn() -> Option<Presence>) {
+    let mut sent: Option<Presence> = None;
     let mut conn: Option<Box<dyn Pipe>> = None;
+    let mut tried: Option<Instant> = None;
     // Discord's older versions refuse the field that puts the song in the member list.
     let mut display_type = true;
     loop {
-        match rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(p) => {
-                want = p;
-                // Only the newest one counts.
-                while let Ok(p) = rx.try_recv() {
-                    want = p;
-                }
-                dirty = true;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        if !dirty {
-            continue;
-        }
+        let p = want();
         if conn.is_none() {
-            if want.is_none() {
-                // Nothing to clear on a Discord we are not connected to.
-                dirty = false;
-                continue;
-            }
-            conn = connect();
-        }
-        let Some(c) = conn.as_mut() else { continue };
-        let mut result = send_activity(c.as_mut(), want.as_ref(), display_type);
-        if matches!(&result, Err(e) if e.starts_with("refusé")) && display_type {
-            display_type = false;
-            result = send_activity(c.as_mut(), want.as_ref(), display_type);
-        }
-        match result {
-            Ok(()) => dirty = false,
-            Err(e) => {
-                crate::log::log(&format!("Discord : {e}"));
-                conn = None;
+            sent = None;
+            if p.is_some() && tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                tried = Some(Instant::now());
+                conn = connect();
             }
         }
+        if let Some(c) = conn.as_mut()
+            && !same(&sent, &p)
+        {
+            let mut result = send_activity(c.as_mut(), p.as_ref(), display_type);
+            if matches!(&result, Err(e) if e.starts_with("refusé")) && display_type {
+                display_type = false;
+                result = send_activity(c.as_mut(), p.as_ref(), display_type);
+            }
+            match result {
+                Ok(()) => sent = p,
+                Err(e) => {
+                    crate::log::log(&format!("Discord : {e}"));
+                    conn = None;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -181,13 +229,29 @@ fn field(s: &str) -> String {
 }
 
 pub fn activity(p: &Presence, display_type: bool) -> Value {
+    if !p.listening {
+        // 0: "Joue à MoodWave", since MoodWave was opened.
+        let mut a = json!({
+            "type": 0,
+            "details": field(&p.title),
+            "timestamps": {"start": p.start_ms},
+            "assets": {"large_image": LOGO, "large_text": "MoodWave"},
+        });
+        if !p.artists.is_empty() {
+            a["state"] = json!(field(&p.artists));
+        }
+        if let Some(img) = p.image.as_deref().filter(|i| i.starts_with("https://")) {
+            a["assets"] = json!({"large_image": img, "small_image": LOGO, "small_text": "MoodWave"});
+        }
+        return a;
+    }
     let mut a = json!({
         // 2: "Écoute" (Listening to).
         "type": 2,
         "details": field(&p.title),
         "state": field(&p.artists),
         "timestamps": {"start": p.start_ms, "end": p.end_ms},
-        "assets": {},
+        "assets": {"small_image": LOGO, "small_text": "MoodWave"},
     });
     if display_type {
         // The member list says "Écoute <titre>" rather than "Écoute MoodWave".
@@ -229,6 +293,7 @@ mod tests {
     #[test]
     fn activity_fields() {
         let p = Presence {
+            listening: true,
             title: "A".into(),
             artists: "Artiste 1, Artiste 2".into(),
             album: Some("Album".into()),
@@ -245,6 +310,14 @@ mod tests {
         assert_eq!(a["status_display_type"], 2);
         assert!(activity(&p, false).get("status_display_type").is_none());
         assert_eq!(field(&"x".repeat(300)).chars().count(), 128);
+        // Nothing plays: "Joue à MoodWave" with the logo.
+        let idle = presence_of(None, 5);
+        let a = activity(&idle, true);
+        assert_eq!((a["type"].as_i64(), a["timestamps"]["start"].as_i64()), (Some(0), Some(5)));
+        assert_eq!(a["assets"]["large_image"], LOGO);
+        assert!(a.get("state").is_none());
+        assert!(same(&Some(idle.clone()), &Some(presence_of(None, 5))));
+        assert!(!same(&Some(idle), &None));
     }
 
     /// A Discord stand-in on a Unix socket: the handshake, then one status.
@@ -268,7 +341,7 @@ mod tests {
         // SAFETY: tests touching this variable run in this test only.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
         let mut c = connect().expect("connexion");
-        let p = Presence { title: "Titre".into(), artists: "Artiste".into(), album: None, image: None, link: None, start_ms: 1, end_ms: 2 };
+        let p = Presence { listening: true, title: "Titre".into(), artists: "Artiste".into(), album: None, image: None, link: None, start_ms: 1, end_ms: 2 };
         send_activity(c.as_mut(), Some(&p), true).unwrap();
         let cmd = server.join().unwrap();
         assert_eq!(cmd["args"]["activity"]["details"], "Titre");

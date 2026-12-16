@@ -244,10 +244,8 @@ pub struct PotifyApp {
     /// MoodWave starts with the computer (read from the system, not from settings.json).
     autostart: bool,
     update: UpdateState,
-    /// The Discord status's thread, started at the first status.
+    /// The Discord status's thread (none when this version has no Discord application).
     discord: Option<crate::discord::Discord>,
-    /// The status last sent to Discord.
-    presence: Option<crate::discord::Presence>,
     /// Started with the computer: the window goes away at the first frame.
     start_hidden: bool,
 }
@@ -331,10 +329,13 @@ impl PotifyApp {
             autostart: crate::settings::autostart(),
             update: UpdateState::Idle,
             discord: None,
-            presence: None,
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
+        let mut app = app;
+        if crate::discord::available() {
+            app.discord = Some(crate::discord::Discord::start(spotify.bridge.clone(), app.settings.discord));
+        }
         if app.settings.check_updates {
             app.run(|_| Msg::Update(crate::update::check(), false));
         }
@@ -695,7 +696,6 @@ impl PotifyApp {
                         self.shuffle_choice = None;
                     }
                     self.player = Some(st);
-                    self.update_presence();
                 }
                 PageEvent::Queue(q) => self.queue = Some(q),
                 PageEvent::NoDrm => self.toast(
@@ -829,7 +829,6 @@ impl PotifyApp {
                 Msg::Installed(Ok(exe)) => {
                     match crate::update::restart(&exe) {
                         Ok(()) => {
-                            self.set_discord(None);
                             self.spotify.bridge.shutdown();
                             std::process::exit(0);
                         }
@@ -2859,38 +2858,9 @@ fn device_kind(kind: &str) -> &'static str {
 // --- Settings, updates, Discord --------------------------------------------------------
 
 impl PotifyApp {
-    /// Sends the song playing to the Discord status (nothing while paused, during an ad, or with
-    /// the status turned off). A status is sent again only when it changed: another song, a pause,
-    /// or a jump in the song.
-    fn update_presence(&mut self) {
-        if !crate::discord::available() {
-            return;
-        }
-        let p = if self.settings.discord { self.player.as_ref().and_then(presence_of) } else { None };
-        let same = match (&self.presence, &p) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.title == b.title && a.artists == b.artists && a.image == b.image && (a.start_ms - b.start_ms).abs() < 3000,
-            _ => false,
-        };
-        if !same {
-            self.set_discord(p);
-        }
-    }
-
-    fn set_discord(&mut self, p: Option<crate::discord::Presence>) {
-        if p.is_some() && self.discord.is_none() {
-            self.discord = Some(crate::discord::Discord::start());
-        }
-        if let Some(d) = &self.discord {
-            d.set(p.clone());
-        }
-        self.presence = p;
-    }
-
     /// Back to Spotify's sign-in page: the Web Player's account is signed out.
     fn logout(&mut self) {
         crate::log::log("déconnexion demandée");
-        self.set_discord(None);
         self.spotify.forget_account();
         self.user = None;
         self.player = None;
@@ -3004,14 +2974,16 @@ impl PotifyApp {
             let available = crate::discord::available();
             let mut discord = self.settings.discord && available;
             let hint = if available {
-                "Le titre, l'artiste et la pochette, tant que la musique joue. L'appli Discord doit être ouverte sur ce PC."
+                "« Joue à MoodWave » dès que MoodWave est ouvert, puis le titre, l'artiste et la pochette pendant la musique. L'appli Discord doit être ouverte sur ce PC."
             } else {
                 "Pas encore disponible dans cette version."
             };
             if setting_row(ui, "Afficher ce que j'écoute dans mon statut Discord", TEXT, hint, |ui| switch(ui, &mut discord, available).changed()) {
                 self.settings.discord = discord;
                 self.settings.save();
-                self.update_presence();
+                if let Some(d) = &self.discord {
+                    d.set_enabled(discord);
+                }
             }
 
             settings_section(ui, "Stockage");
@@ -3035,26 +3007,6 @@ impl PotifyApp {
             ui.label(RichText::new(format!("MoodWave {current} · GPL-3.0 · Ni affilié à Spotify ni approuvé par Spotify.")).size(12.0).color(DIM));
         });
     }
-}
-
-/// The Discord status for what plays: None while paused or during an ad.
-fn presence_of(st: &PlayerState) -> Option<crate::discord::Presence> {
-    let item = st.item.as_ref().filter(|i| !i.is_ad)?;
-    if st.is_paused {
-        return None;
-    }
-    let now = now_ms();
-    let start = now - st.position_now(now);
-    let duration = if st.duration_ms > 0 { st.duration_ms } else { item.duration_ms };
-    Some(crate::discord::Presence {
-        title: item.name.clone(),
-        artists: item.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
-        album: item.album.as_ref().map(|a| a.name.clone()),
-        image: item.image.clone(),
-        link: item.uri.strip_prefix("spotify:track:").map(|id| format!("https://open.spotify.com/track/{id}")),
-        start_ms: start,
-        end_ms: start + duration.max(0),
-    })
 }
 
 fn settings_section(ui: &mut Ui, text: &str) {

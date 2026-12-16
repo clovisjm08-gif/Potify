@@ -3,7 +3,7 @@
 ### Nouveautés
 - **Mise à jour automatique** : au lancement, MoodWave regarde si une nouvelle version est sortie. Un bouton vert « Mettre à jour » apparaît en haut ; dans les Réglages, « Installer et redémarrer » télécharge la nouvelle version, la met à la place de l'ancienne et relance MoodWave. Plus besoin de retélécharger le zip.
 - **Page Réglages** (roue dentée en haut à droite, ou clic sur ton initiale) : lancer MoodWave à l'ouverture de Windows (il démarre caché près de l'horloge), chercher les mises à jour, statut Discord, vider le cache, se déconnecter de Spotify.
-- **Statut Discord** : « Écoute MoodWave » avec le titre, l'artiste, la pochette et la progression, tant que la musique joue (l'appli Discord doit être ouverte sur le PC).
+- **Statut Discord** : « Joue à MoodWave » dès que MoodWave est ouvert, puis « Écoute » avec le titre, l'artiste, la pochette et la progression pendant la musique, même fenêtre fermée (l'appli Discord doit être ouverte sur le PC).
 
 ### 💻 Windows — `MoodWave-Windows.zip`
 1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).
