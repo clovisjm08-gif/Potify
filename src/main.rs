@@ -13,13 +13,16 @@
 
 mod bridge;
 mod cdp;
+mod discord;
 mod icon;
 mod json;
 mod log;
 mod lyrics;
 mod models;
+mod settings;
 mod single;
 mod spotify;
+mod update;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -42,6 +45,8 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
     }
+    // After an update: the old MoodWave quits first (only one may run).
+    update::after_launch(&std::env::args().collect::<Vec<_>>());
     if !single::first() {
         return Ok(());
     }

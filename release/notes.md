@@ -1,14 +1,9 @@
-## MoodWave 0.3.0
+## MoodWave 0.4.0
 
-Potify Desktop s'appelle maintenant **MoodWave**, avec un nouveau logo. Ta connexion à Spotify et tes réglages sont gardés.
-
-### Nouveautés de l'interface
-- **Barre en haut des pages** : sur une playlist, un album ou un artiste, une barre de la couleur de la pochette apparaît quand on descend, avec le bouton lecture et le nom.
-- **Animations douces** : le bouton vert des cartes glisse et apparaît en fondu, les survols s'allument progressivement, le curseur des barres de progression et de volume grandit au survol.
-- **Panneau de droite** : il se masque tant que rien ne joue, et affiche « À propos de l'artiste » pendant la lecture.
-- **Accueil** : « Bonjour » ou « Bonsoir », filtres Tout / Musique / Podcasts, et le fond prend la couleur du raccourci survolé.
-- **Bibliothèque réduite** : la flèche à côté de « Bibliothèque » la réduit à une colonne de pochettes.
-- **Détails** : barre de défilement fine qui n'apparaît qu'au survol, égaliseur animé sur le titre en cours.
+### Nouveautés
+- **Mise à jour automatique** : au lancement, MoodWave regarde si une nouvelle version est sortie. Un bouton vert « Mettre à jour » apparaît en haut ; dans les Réglages, « Installer et redémarrer » télécharge la nouvelle version, la met à la place de l'ancienne et relance MoodWave. Plus besoin de retélécharger le zip.
+- **Page Réglages** (roue dentée en haut à droite, ou clic sur ton initiale) : lancer MoodWave à l'ouverture de Windows (il démarre caché près de l'horloge), chercher les mises à jour, statut Discord, vider le cache, se déconnecter de Spotify.
+- **Statut Discord** : « Écoute MoodWave » avec le titre, l'artiste, la pochette et la progression, tant que la musique joue (l'appli Discord doit être ouverte sur le PC).
 
 ### 💻 Windows — `MoodWave-Windows.zip`
 1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).

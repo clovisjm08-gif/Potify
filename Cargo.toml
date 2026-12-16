@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
@@ -35,7 +35,7 @@ opt-level = 3
 # The icon by the clock (Windows): Potify keeps playing with its window closed.
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
 # The Web Player inside Potify (WebView2, part of Windows): no outside browser.
 wry = "0.58"
@@ -45,3 +45,5 @@ webview2-com = "0.39"
 # The player's name and icon in the volume mixer (audioname.rs). Already built for webview2-com.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant"] }
 windows-core = "0.62"
+# The updates (update.rs): MoodWave.exe taken out of the release's zip.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
