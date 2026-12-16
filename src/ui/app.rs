@@ -224,6 +224,10 @@ pub struct PotifyApp {
     hovered_shortcut: Option<String>,
     /// The artist card of the right panel: the artist asked for, and what came.
     artist_card: Option<(String, Option<ArtistBrief>)>,
+    /// The Canvas (looping video) of the song playing, only while it is on screen.
+    canvas: Option<crate::canvas::Canvas>,
+    /// The Canvas turned off by the user (kept between launches).
+    canvas_off: bool,
 }
 
 impl PotifyApp {
@@ -301,6 +305,8 @@ impl PotifyApp {
             cover_colors: HashMap::new(),
             hovered_shortcut: None,
             artist_card: None,
+            canvas: None,
+            canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
         app
@@ -954,6 +960,7 @@ impl eframe::App for PotifyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             crate::tray::hide_window();
             super::widgets::forget_images(&ctx, true);
+            self.canvas = None;
             return;
         }
         self.pump();
@@ -1016,6 +1023,22 @@ impl eframe::App for PotifyApp {
         }
         // The right panel goes away while nothing plays, as the desktop app's.
         let has_item = self.player.as_ref().is_some_and(|p| p.item.is_some());
+        // The Canvas lives only while it can be seen: anything else lets it go, memory and all.
+        let canvas_for = self
+            .player
+            .as_ref()
+            .and_then(|p| p.item.as_ref())
+            .filter(|i| !i.is_ad && i.uri.starts_with("spotify:track:"))
+            .map(|i| i.uri.clone())
+            .filter(|_| shown && !minimized && !self.canvas_off && self.side == Side::NowPlaying);
+        match canvas_for {
+            None => self.canvas = None,
+            Some(uri) if self.canvas.as_ref().is_none_or(|c| c.uri != uri) => {
+                self.canvas = None;
+                self.canvas = Some(crate::canvas::Canvas::start(self.spotify.clone(), uri, ctx.clone()));
+            }
+            Some(_) => {}
+        }
         if self.side != Side::None && has_item {
             egui::Panel::right("side")
                 .default_size(320.0)
@@ -2303,8 +2326,38 @@ impl PotifyApp {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
                 let w = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(w, w), Sense::hover());
-                paint_cover(ui, r, item.image.as_deref(), 8.0);
+                // The Canvas when the song has one (tall, as in the desktop app), else the cover.
+                let playing = self.is_playing();
+                let video = self.canvas.as_mut().and_then(|c| c.texture(ui.ctx(), playing)).map(|t| (t.id(), t.resolution_vec2()));
+                let h = match video {
+                    Some(_) => (w * 16.0 / 9.0).min((ui.clip_rect().height() - 80.0).max(w)),
+                    None => w,
+                };
+                let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                match video {
+                    Some((id, size)) => {
+                        // Fills the space, cut to fit (no bands).
+                        let (ra, va) = (r.width() / r.height(), size.x / size.y.max(1.0));
+                        let uv = if va > ra {
+                            let k = ra / va;
+                            Rect::from_min_max(pos2((1.0 - k) / 2.0, 0.0), pos2((1.0 + k) / 2.0, 1.0))
+                        } else {
+                            let k = va / ra;
+                            Rect::from_min_max(pos2(0.0, (1.0 - k) / 2.0), pos2(1.0, (1.0 + k) / 2.0))
+                        };
+                        egui::Image::from_texture((id, size)).uv(uv).corner_radius(8).paint_at(ui, r);
+                    }
+                    None => paint_cover(ui, r, item.image.as_deref(), 8.0),
+                }
+                resp.context_menu(|ui| {
+                    let label = if self.canvas_off { "Afficher le Canvas (vidéo)" } else { "Masquer le Canvas (vidéo)" };
+                    if ui.button(label).clicked() {
+                        self.canvas_off = !self.canvas_off;
+                        let flag = crate::cdp::data_dir().join("canvas-off");
+                        let _ = if self.canvas_off { std::fs::write(flag, "") } else { std::fs::remove_file(flag) };
+                        ui.close();
+                    }
+                });
                 ui.add_space(12.0);
                 let (tr, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
                 let g = galley_font(ui, &item.name, black(24.0), TEXT, w - 40.0, 1);

@@ -625,6 +625,25 @@ impl Spotify {
         crate::lyrics::lrclib(&self.agent, item)
     }
 
+    /// The song's Canvas (Spotify's short looping video): its MP4's address, if it has one.
+    pub fn canvas_url(&self, track_uri: &str) -> Result<Option<String>, String> {
+        if !track_uri.starts_with("spotify:track:") {
+            return Ok(None);
+        }
+        let r = self.gql("canvas", json!({"trackUri": track_uri}))?;
+        let video = r.str_at("data.trackUnion.canvas.type").is_some_and(|t| t.starts_with("VIDEO"));
+        Ok(r.str_at("data.trackUnion.canvas.url").filter(|u| video && u.starts_with("https://")))
+    }
+
+    /// A public file (a Canvas), at most `max` bytes.
+    pub fn download(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+        let mut r = self.agent.get(url).call().map_err(|e| e.to_string())?;
+        if r.status().as_u16() != 200 {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        r.body_mut().with_config().limit(max).read_to_vec().map_err(|e| e.to_string())
+    }
+
     // --- Playback (through the page) ------------------------------------------------
 
     /// Plays `context_uri`, from `track_uri` (at `index` in it) when given.

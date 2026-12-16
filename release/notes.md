@@ -5,6 +5,7 @@ Potify Desktop s'appelle maintenant **MoodWave**, avec un nouveau logo. Ta conne
 ### Nouveautés de l'interface
 - **Barre en haut des pages** : sur une playlist, un album ou un artiste, une barre de la couleur de la pochette apparaît quand on descend, avec le bouton lecture et le nom.
 - **Animations douces** : le bouton vert des cartes glisse et apparaît en fondu, les survols s'allument progressivement, le curseur des barres de progression et de volume grandit au survol.
+- **Canvas vidéo** : comme sur Spotify, la courte vidéo en boucle du titre remplace la pochette dans le panneau de droite. Mémoire libérée dès qu'elle n'est plus visible ; clic droit sur la vidéo pour la masquer.
 - **Panneau de droite** : il se masque tant que rien ne joue, et affiche « À propos de l'artiste » pendant la lecture.
 - **Accueil** : « Bonjour » ou « Bonsoir », filtres Tout / Musique / Podcasts, et le fond prend la couleur du raccourci survolé.
 - **Bibliothèque réduite** : la flèche à côté de « Bibliothèque » la réduit à une colonne de pochettes.

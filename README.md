@@ -68,6 +68,10 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   propose Lecture/Pause, Suivant, Précédent, Afficher MoodWave et **Quitter MoodWave**.
 - Barre de lecture : pochette, ⊕ (ajouter aux Titres likés), aléatoire, précédent, lecture/pause, suivant, répétition
   (off / contexte / titre), barre de progression cliquable, volume.
+- **Canvas** : la courte vidéo en boucle de Spotify s'affiche à la place de la pochette dans le
+  panneau « En cours de lecture », comme dans l'appli Spotify. Elle ne prend de la mémoire que
+  pendant qu'elle est à l'écran (rien fenêtre réduite ou cachée), s'arrête avec la musique, et se
+  masque d'un clic droit sur la vidéo.
 - Panneau droit : vue « En cours de lecture », **paroles synchronisées** (cliquer une ligne
   pour s'y rendre), file d'attente (double-clic pour sauter à un titre).
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
