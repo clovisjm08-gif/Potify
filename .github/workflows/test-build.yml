@@ -1,0 +1,40 @@
+# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip as
+# the run's artifact (no release).
+name: Test build
+
+on:
+  push:
+    branches: ['test/**']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
+          Copy-Item LICENSE dist/LICENSE
+          Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows-test.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoodWave-Windows-test
+          path: MoodWave-Windows-test.zip
+      # Also as a pre-release (never "latest"), so the zip can be fetched without signing in.
+      - name: Pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="test-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" MoodWave-Windows-test.zip --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."
