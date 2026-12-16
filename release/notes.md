@@ -1,15 +1,13 @@
-## MoodWave 0.3.0
+## MoodWave 0.4.0
 
-Potify Desktop s'appelle maintenant **MoodWave**, avec un nouveau logo. Ta connexion à Spotify et tes réglages sont gardés.
-
-### Nouveautés de l'interface
-- **Barre en haut des pages** : sur une playlist, un album ou un artiste, une barre de la couleur de la pochette apparaît quand on descend, avec le bouton lecture et le nom.
-- **Animations douces** : le bouton vert des cartes glisse et apparaît en fondu, les survols s'allument progressivement, le curseur des barres de progression et de volume grandit au survol.
+### Nouveautés
+- **Mise à jour automatique** : au lancement, MoodWave regarde si une nouvelle version est sortie. Un bouton vert « Mettre à jour » apparaît en haut ; dans les Réglages, « Installer et redémarrer » télécharge la nouvelle version, la met à la place de l'ancienne et relance MoodWave. Plus besoin de retélécharger le zip.
+- **Page Réglages** (roue dentée en haut à droite, ou clic sur ton initiale) : lancer MoodWave à l'ouverture de Windows (il démarre caché près de l'horloge), chercher les mises à jour, vider le cache, se déconnecter de Spotify.
+- **Paroles façon Apple Music** : karaoké mot à mot, plein écran, fond aux couleurs de la pochette.
 - **Canvas vidéo** : comme sur Spotify, la courte vidéo en boucle du titre remplace la pochette dans le panneau de droite. Mémoire libérée dès qu'elle n'est plus visible ; clic droit sur la vidéo pour la masquer.
-- **Panneau de droite** : il se masque tant que rien ne joue, et affiche « À propos de l'artiste » pendant la lecture.
-- **Accueil** : « Bonjour » ou « Bonsoir », filtres Tout / Musique / Podcasts, et le fond prend la couleur du raccourci survolé.
-- **Bibliothèque réduite** : la flèche à côté de « Bibliothèque » la réduit à une colonne de pochettes.
-- **Détails** : barre de défilement fine qui n'apparaît qu'au survol, égaliseur animé sur le titre en cours.
+- **Boutons de lecture instantanés**, et boutons Précédent / Lecture / Suivant sous l'aperçu de MoodWave dans la barre des tâches.
+- **Mélangeur de volume** : le lecteur s'y affiche sous le nom MoodWave.
+- **Icône pause** : deux barres identiques et bien centrées.
 
 ### 💻 Windows — `MoodWave-Windows.zip`
 1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).

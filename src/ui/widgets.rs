@@ -230,6 +230,8 @@ pub enum Icon {
     FullScreen,
     /// … and pointing in.
     ExitFullScreen,
+    /// The Settings page: a cog.
+    Gear,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -418,6 +420,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.rect_stroke(Rect::from_min_max(p(-0.3, -0.42), p(0.3, 0.42)), 0.08 * s, stroke, egui::StrokeKind::Middle);
             painter.circle_stroke(p(0.0, 0.12), 0.15 * s, stroke);
             painter.circle_filled(p(0.0, -0.22), 0.06 * s, color);
+        }
+        Icon::Gear => {
+            painter.circle_stroke(c, 0.27 * s, stroke);
+            painter.circle_stroke(c, 0.1 * s, stroke);
+            let tooth = Stroke::new(stroke.width * 1.9, color);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let (sin, cos) = a.sin_cos();
+                painter.line_segment([p(cos * 0.3, sin * 0.3), p(cos * 0.44, sin * 0.44)], tooth);
+            }
         }
         Icon::More => {
             for x in [-0.32, 0.0, 0.32] {
@@ -636,4 +648,26 @@ pub fn pill_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     paint_icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(18.0)), icon, TEXT);
     ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
     resp
+}
+
+/// An on/off switch (Settings page), green when on. Clicking it flips `on`.
+pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let off = if resp.hovered() && enabled { Color32::from_gray(140) } else { Color32::from_gray(110) };
+    let fill = lerp_color(off, ACCENT, t);
+    let fill = if enabled { fill } else { fill.gamma_multiply(0.4) };
+    ui.painter().rect_filled(rect, 11.0, fill);
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, if enabled { Color32::BLACK } else { Color32::from_gray(60) });
+    resp
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
