@@ -613,7 +613,7 @@ impl Spotify {
                     let lines: Vec<LyricsLine> = l
                         .list("lines")
                         .iter()
-                        .map(|x| LyricsLine { start_ms: x.i64_at("startTimeMs").unwrap_or(0), text: x.str_at("words").unwrap_or_default() })
+                        .map(|x| LyricsLine { start_ms: x.i64_at("startTimeMs").unwrap_or(0), text: x.str_at("words").unwrap_or_default(), words: Vec::new() })
                         .filter(|x| synced || !x.text.trim().is_empty())
                         .collect();
                     if !lines.is_empty() {
@@ -777,6 +777,13 @@ impl Spotify {
         let bytes = self.agent.get(&url).call().ok()?.body_mut().read_to_vec().ok()?;
         let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
         Some(main_color(img.pixels().map(|p| p.0)))
+    }
+
+    /// Four colours of the cover, one for each corner (as `main_color`), for the lyrics' background.
+    pub fn cover_palette(&self, url: &str) -> Option<[[u8; 3]; 4]> {
+        let bytes = self.agent.get(url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.thumbnail_exact(32, 32).to_rgb8();
+        Some(corner_colors(&img))
     }
 
     // --- Playlists of the account ------------------------------------------------------------
@@ -971,6 +978,15 @@ mod tests {
 }
 
 /// Weighted by how vivid each pixel is, then brought to a dark, saturated shade.
+/// The main colour of each quarter of a picture: top left, top right, bottom right, bottom left.
+pub fn corner_colors(img: &image::RgbImage) -> [[u8; 3]; 4] {
+    let (w, h) = (img.width(), img.height());
+    let quarter = |x0: u32, y0: u32| {
+        main_color((y0..y0 + h / 2).flat_map(move |y| (x0..x0 + w / 2).map(move |x| (x, y))).map(|(x, y)| img.get_pixel(x, y).0))
+    };
+    [quarter(0, 0), quarter(w / 2, 0), quarter(w / 2, h / 2), quarter(0, h / 2)]
+}
+
 pub fn main_color(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
     let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
     for [r, g, b] in pixels {

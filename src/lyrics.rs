@@ -62,7 +62,7 @@ fn read(o: &Value) -> Option<Lyrics> {
     }
     let plain = o.str_at("plainLyrics")?;
     Some(Lyrics {
-        lines: plain.lines().map(|l| LyricsLine { start_ms: 0, text: l.to_owned() }).collect(),
+        lines: plain.lines().map(|l| LyricsLine { start_ms: 0, text: l.to_owned(), words: Vec::new() }).collect(),
         synced: false,
         provider: "LRCLIB".into(),
     })
@@ -83,12 +83,51 @@ pub fn parse_lrc(text: &str) -> Vec<LyricsLine> {
                     stamps.push(m * 60_000 + (sec * 1000.0).round() as i64);
                 }
         }
+        let (text, words) = word_stamps(rest.trim());
         for s in stamps {
-            out.push(LyricsLine { start_ms: s, text: rest.trim().to_owned() });
+            out.push(LyricsLine { start_ms: s, text: text.clone(), words: words.clone() });
         }
     }
     out.sort_by_key(|l| l.start_ms);
     out
+}
+
+/// Enhanced LRC: `<mm:ss.xx>` before a word gives its time. Returns the text without them, and
+/// each stamped word's (time, byte offset).
+fn word_stamps(line: &str) -> (String, Vec<(i64, usize)>) {
+    let mut text = String::new();
+    let mut words = Vec::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let stamp = after.find('>').and_then(|end| {
+            let (m, sec) = after[..end].split_once(':')?;
+            let ms = m.trim().parse::<i64>().ok()? * 60_000 + (sec.trim().parse::<f64>().ok()? * 1000.0).round() as i64;
+            Some((ms, end))
+        });
+        match stamp {
+            Some((ms, end)) => {
+                // Spaces before a word belong to the word before.
+                let lead = after[end + 1..].len() - after[end + 1..].trim_start().len();
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push_str(&after[end + 1..end + 1 + lead]);
+                }
+                words.push((ms, text.len()));
+                rest = &after[end + 1 + lead..];
+            }
+            None => {
+                text.push('<');
+                rest = after;
+            }
+        }
+    }
+    text.push_str(rest);
+    // The text is shown trimmed: offsets are moved with it.
+    let cut = text.len() - text.trim_start().len();
+    let trimmed = text.trim().to_owned();
+    let words = words.into_iter().map(|(t, o)| (t, o.saturating_sub(cut).min(trimmed.len()))).collect();
+    (trimmed, words)
 }
 
 #[cfg(test)]
@@ -103,5 +142,12 @@ mod tests {
         assert_eq!(l[1].text, "Hello");
         assert_eq!(l[1].start_ms, 12_500);
         assert_eq!(l[2].start_ms, 62_000);
+    }
+
+    #[test]
+    fn enhanced_lrc() {
+        let l = parse_lrc("[00:10.00] <00:10.00> Hello <00:10.50> big <00:11.20> world\n");
+        assert_eq!(l[0].text, "Hello big world");
+        assert_eq!(l[0].words, vec![(10_000, 0), (10_500, 6), (11_200, 10)]);
     }
 }

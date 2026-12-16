@@ -233,6 +233,9 @@ pub struct LibraryItem {
 pub struct LyricsLine {
     pub start_ms: i64,
     pub text: String,
+    /// When each word starts, when the source tells it (enhanced LRC): (time, byte offset in
+    /// `text`). Empty otherwise: the words are then spread over the line's time.
+    pub words: Vec<(i64, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
