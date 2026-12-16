@@ -73,10 +73,9 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.
 - **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, mises à jour,
-  statut Discord, vider le cache, se déconnecter.
+  vider le cache, se déconnecter.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et
   redémarre dessus (Windows et Linux).
-- **Statut Discord** : « Écoute MoodWave » avec le titre, l'artiste et la pochette.
 - Raccourcis : `Espace` lecture/pause, `Ctrl+L` recherche, `Alt+←` / `Alt+→` navigation.
 
 ## Prérequis

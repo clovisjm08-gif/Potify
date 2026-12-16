@@ -244,8 +244,6 @@ pub struct PotifyApp {
     /// MoodWave starts with the computer (read from the system, not from settings.json).
     autostart: bool,
     update: UpdateState,
-    /// The Discord status's thread (none when this version has no Discord application).
-    discord: Option<crate::discord::Discord>,
     /// Started with the computer: the window goes away at the first frame.
     start_hidden: bool,
 }
@@ -328,14 +326,9 @@ impl PotifyApp {
             settings: crate::settings::Settings::load(),
             autostart: crate::settings::autostart(),
             update: UpdateState::Idle,
-            discord: None,
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
         };
         app.run(move |s| Msg::Started(s.bridge.start()));
-        let mut app = app;
-        if crate::discord::available() {
-            app.discord = Some(crate::discord::Discord::start(spotify.bridge.clone(), app.settings.discord));
-        }
         if app.settings.check_updates {
             app.run(|_| Msg::Update(crate::update::check(), false));
         }
@@ -2855,7 +2848,7 @@ fn device_kind(kind: &str) -> &'static str {
     }
 }
 
-// --- Settings, updates, Discord --------------------------------------------------------
+// --- Settings, updates ---------------------------------------------------------------
 
 impl PotifyApp {
     /// Back to Spotify's sign-in page: the Web Player's account is signed out.
@@ -2968,22 +2961,6 @@ impl PotifyApp {
                     self.run(|_| Msg::Update(crate::update::check(), true));
                 }
                 None => {}
-            }
-
-            settings_section(ui, "Discord");
-            let available = crate::discord::available();
-            let mut discord = self.settings.discord && available;
-            let hint = if available {
-                "« Joue à MoodWave » dès que MoodWave est ouvert, puis le titre, l'artiste et la pochette pendant la musique. L'appli Discord doit être ouverte sur ce PC."
-            } else {
-                "Pas encore disponible dans cette version."
-            };
-            if setting_row(ui, "Afficher ce que j'écoute dans mon statut Discord", TEXT, hint, |ui| switch(ui, &mut discord, available).changed()) {
-                self.settings.discord = discord;
-                self.settings.save();
-                if let Some(d) = &self.discord {
-                    d.set_enabled(discord);
-                }
             }
 
             settings_section(ui, "Stockage");

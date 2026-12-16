@@ -13,7 +13,6 @@
 
 mod bridge;
 mod cdp;
-mod discord;
 mod icon;
 mod json;
 mod log;

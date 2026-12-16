@@ -10,13 +10,11 @@ use std::path::PathBuf;
 pub struct Settings {
     /// Looks for a new version at each launch.
     pub check_updates: bool,
-    /// Shows the song playing in the Discord status.
-    pub discord: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_updates: true, discord: true }
+        Settings { check_updates: true }
     }
 }
 
@@ -34,12 +32,11 @@ impl Settings {
         let d = Settings::default();
         Settings {
             check_updates: v["check_updates"].as_bool().unwrap_or(d.check_updates),
-            discord: v["discord"].as_bool().unwrap_or(d.discord),
         }
     }
 
     pub fn save(&self) {
-        let v = json!({"check_updates": self.check_updates, "discord": self.discord});
+        let v = json!({"check_updates": self.check_updates});
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));
         }
@@ -145,7 +142,7 @@ mod tests {
     #[test]
     fn defaults_and_saved_values() {
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
-        let s = Settings::from_json(&json!({"check_updates": false, "discord": false}));
-        assert_eq!(s, Settings { check_updates: false, discord: false });
+        let s = Settings::from_json(&json!({"check_updates": false}));
+        assert_eq!(s, Settings { check_updates: false });
     }
 }
