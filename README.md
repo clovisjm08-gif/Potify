@@ -72,8 +72,10 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   panneau « En cours de lecture », comme dans l'appli Spotify. Elle ne prend de la mémoire que
   pendant qu'elle est à l'écran (rien fenêtre réduite ou cachée), s'arrête avec la musique, et se
   masque d'un clic droit sur la vidéo.
-- Panneau droit : vue « En cours de lecture », **paroles synchronisées** (cliquer une ligne
-  pour s'y rendre), file d'attente (double-clic pour sauter à un titre).
+- Panneau droit : vue « En cours de lecture », file d'attente (double-clic pour sauter à un titre).
+- **Paroles façon Apple Music** (bouton micro de la barre de lecture) : grandes lignes qui défilent
+  avec la chanson, la ligne chantée en avant, fond dégradé aux couleurs de la pochette. Cliquer une
+  ligne pour s'y rendre, molette pour parcourir, bouton (ou F11) pour le plein écran, Échap pour sortir.
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.
 - Raccourcis : `Espace` lecture/pause, `Ctrl+L` recherche, `Alt+←` / `Alt+→` navigation.
