@@ -21,6 +21,8 @@ mod models;
 mod single;
 mod spotify;
 #[cfg(windows)]
+mod thumbbar;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod audioname;

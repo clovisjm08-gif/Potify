@@ -43,5 +43,5 @@ tao = "0.38"
 # The player's memory (webhost.rs): the WebView2 calls wry does not offer (freeze, wake).
 webview2-com = "0.39"
 # The player's name and icon in the volume mixer (audioname.rs). Already built for webview2-com.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"

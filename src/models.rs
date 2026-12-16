@@ -278,6 +278,9 @@ pub struct PlayerState {
     pub duration_ms: i64,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// The songs before and after this one, as the page sees them (shown at once on a skip).
+    pub previous: Option<NowPlaying>,
+    pub next: Option<NowPlaying>,
 }
 
 impl PlayerState {
@@ -631,6 +634,8 @@ pub fn player_state(s: &Value) -> Option<PlayerState> {
             Some(2) => Repeat::Track,
             _ => Repeat::Off,
         },
+        previous: now_playing(s.at("previous")),
+        next: now_playing(s.at("next")),
     })
 }
 
