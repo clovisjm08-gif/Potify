@@ -14,6 +14,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long a click on play, pause, next or previous is shown before the page confirms it: past
+/// that, what the page last said is shown again.
+const EXPECT_FOR: Duration = Duration::from_secs(3);
+
+/// What a click showed at once, before the page's answer (which takes a round trip to Spotify).
+enum Expect {
+    /// Paused (true) or playing (false).
+    Paused(bool),
+    /// Another song: the page still reporting one of these songs (left by the skips) is not shown.
+    Left(Vec<String>),
+}
+
 const LOGIN_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +79,8 @@ enum Msg {
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
     Toast(String),
+    /// A player command failed: what the page last said is shown again, with this message.
+    Undo(String),
     /// The playlists songs can be added to (uri, name).
     MyPlaylists(Result<Vec<(String, String)>, String>),
     /// A playlist changed: its page and the library are read again; `open` goes to it.
@@ -186,6 +200,8 @@ pub struct PotifyApp {
     searches: HashMap<String, Load<SearchResults>>,
 
     player: Option<PlayerState>,
+    /// A click shown before the page confirmed it, and when.
+    expect: Option<(Expect, Instant)>,
     queue: Option<Queue>,
     liked: HashMap<String, bool>,
     lyrics: HashMap<String, Load<Option<Lyrics>>>,
@@ -219,6 +235,9 @@ pub struct PotifyApp {
     /// The icon by the clock: with it, closing the window only hides it.
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
+    /// Clicks on the buttons under the taskbar's preview.
+    #[cfg(windows)]
+    thumbs: Option<Receiver<crate::thumbbar::Thumb>>,
     /// The window was minimized at the last frame.
     was_minimized: bool,
     /// The page's bar shown once its header scrolled away (set again at each frame).
@@ -250,7 +269,8 @@ impl PotifyApp {
         let bridge = Bridge::new(page_tx, move || wake.request_repaint());
         let spotify = Spotify::new(bridge.clone());
         let (tx, rx) = channel();
-        let app = PotifyApp {
+        #[allow(unused_mut)]
+        let mut app = PotifyApp {
             spotify: spotify.clone(),
             page_rx,
             tx,
@@ -276,6 +296,7 @@ impl PotifyApp {
             search_edited: None,
             searches: HashMap::new(),
             player: None,
+            expect: None,
             queue: None,
             liked: HashMap::new(),
             lyrics: HashMap::new(),
@@ -310,6 +331,8 @@ impl PotifyApp {
                 }
                 crate::tray::create(spotify.clone())
             },
+            #[cfg(windows)]
+            thumbs: None,
             was_minimized: false,
             sticky: None,
             lib_collapsed: false,
@@ -320,6 +343,21 @@ impl PotifyApp {
             canvas: None,
             canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
         };
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = cc.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                let (tx, rx) = channel();
+                let wake = app.ctx.clone();
+                crate::thumbbar::install(w.hwnd.get(), move |t| {
+                    let _ = tx.send(t);
+                    wake.request_repaint();
+                });
+                app.thumbs = Some(rx);
+            }
+        }
         app.run(move |s| Msg::Started(s.bridge.start()));
         app
     }
@@ -340,7 +378,7 @@ impl PotifyApp {
     fn command(&self, method: &'static str, args: serde_json::Value) {
         self.run(move |s| match s.command(method, args) {
             Ok(_) => Msg::Toast(String::new()),
-            Err(e) => Msg::Toast(format!("Commande refusée : {e}")),
+            Err(e) => Msg::Undo(format!("Commande refusée : {e}")),
         });
     }
 
@@ -374,7 +412,7 @@ impl PotifyApp {
     }
 
     /// Plays a list from its start, or from a random song when shuffle is on.
-    fn play_list(&self, context: &str, tracks: &[Track]) {
+    fn play_list(&mut self, context: &str, tracks: &[Track]) {
         if self.context_uri() == Some(context) {
             self.toggle_play();
         } else if self.shuffle_on() && !tracks.is_empty() {
@@ -627,6 +665,16 @@ impl PotifyApp {
     // --- Events -----------------------------------------------------------------------
 
     fn pump(&mut self) {
+        // A click the page never confirmed: what it last said is shown again.
+        if self.expect.as_ref().is_some_and(|(_, at)| at.elapsed() >= EXPECT_FOR) {
+            self.expect = None;
+            if let Some(st) = self.spotify.bridge.state() {
+                if st.item.as_ref().map(|i| &i.uri) != self.current_uri().map(|u| u.to_owned()).as_ref() {
+                    self.song_changed(st.item.as_ref());
+                }
+                self.player = Some(st);
+            }
+        }
         while let Ok(e) = self.page_rx.try_recv() {
             match e {
                 PageEvent::Ready => {
@@ -643,20 +691,13 @@ impl PotifyApp {
                     }
                 }
                 PageEvent::State(st) => {
+                    if self.stale(&st) {
+                        continue;
+                    }
                     let new_uri = st.item.as_ref().map(|i| i.uri.clone());
                     let old_uri = self.player.as_ref().and_then(|p| p.item.as_ref()).map(|i| i.uri.clone());
                     if new_uri != old_uri {
-                        self.last_lyric_line = None;
-                        self.lyrics_manual = None;
-                        if let Some(item) = st.item.clone().filter(|i| !i.is_ad) {
-                            if !self.liked.contains_key(&item.uri) && item.uri.starts_with("spotify:track:") {
-                                let uri = item.uri.clone();
-                                self.run(move |s| Msg::Liked(uri.clone(), s.is_liked(&uri).unwrap_or(false)));
-                            }
-                            if self.lyrics_full {
-                                self.fetch_lyrics(&item);
-                            }
-                        }
+                        self.song_changed(st.item.as_ref());
                     }
                     if self.shuffle_choice == Some(st.shuffle) {
                         self.shuffle_choice = None;
@@ -759,6 +800,13 @@ impl PotifyApp {
                     if !t.is_empty() {
                         self.toast(t);
                     }
+                }
+                Msg::Undo(t) => {
+                    self.expect = None;
+                    if let Some(st) = self.spotify.bridge.state() {
+                        self.player = Some(st);
+                    }
+                    self.toast(t);
                 }
                 Msg::MyPlaylists(Ok(list)) => self.my_playlists = list,
                 Msg::MyPlaylists(Err(e)) => eprintln!("playlists: {e}"),
@@ -911,20 +959,115 @@ impl PotifyApp {
         self.player.as_ref().is_some_and(|p| !p.is_paused)
     }
 
-    fn toggle_play(&self) {
+    /// Pauses or resumes. The button changes at once; the page confirms a moment later.
+    fn toggle_play(&mut self) {
         if self.is_playing() {
             self.command("player.pause", json!({}));
+            self.show_paused(true);
         } else {
             crate::log::log("clic lecture : reprise");
             self.run(|s| match s.resume() {
                 Ok(()) => Msg::Toast(String::new()),
-                Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
+                Err(e) => Msg::Undo(format!("Lecture impossible : {e}")),
             });
+            self.show_paused(false);
         }
     }
 
+    /// Shows the player paused or playing before the page says so.
+    fn show_paused(&mut self, paused: bool) {
+        let Some(p) = self.player.as_mut().filter(|p| p.item.is_some()) else { return };
+        let now = now_ms();
+        p.position_ms = p.position_now(now);
+        p.timestamp_ms = now;
+        p.is_paused = paused;
+        self.expect = Some((Expect::Paused(paused), Instant::now()));
+        self.ctx.request_repaint_after(EXPECT_FOR);
+    }
+
+    /// Next (`forward`) or previous song. The song shown changes at once, to the one the page
+    /// will play (from its queue); the page confirms a moment later.
+    fn skip(&mut self, forward: bool) {
+        self.command(if forward { "player.next" } else { "player.previous" }, json!({}));
+        let Some(p) = self.player.clone() else { return };
+        let Some(current) = p.item.clone().filter(|i| !i.is_ad) else { return };
+        let now = now_ms();
+        // Back past the first 3 seconds: the same song from its start (as Spotify does).
+        let target = if forward {
+            p.next.clone().or_else(|| self.after_in_queue(&current.uri))
+        } else if p.position_now(now) > 3000 {
+            None
+        } else {
+            p.previous.clone()
+        };
+        let mut shown = p;
+        shown.position_ms = 0;
+        shown.timestamp_ms = now;
+        let Some(target) = target.filter(|t| !t.is_ad && t.uri != current.uri) else {
+            if !forward {
+                self.player = Some(shown);
+            }
+            return;
+        };
+        shown.duration_ms = target.duration_ms;
+        shown.is_buffering = false;
+        shown.is_paused = false;
+        shown.previous = forward.then(|| current.clone());
+        shown.next = (!forward).then(|| current.clone());
+        shown.item = Some(target.clone());
+        let mut left = match self.expect.take() {
+            Some((Expect::Left(v), at)) if at.elapsed() < EXPECT_FOR => v,
+            _ => Vec::new(),
+        };
+        left.push(current.uri);
+        self.expect = Some((Expect::Left(left), Instant::now()));
+        self.ctx.request_repaint_after(EXPECT_FOR);
+        self.player = Some(shown);
+        self.song_changed(Some(&target));
+    }
+
+    /// The song after `uri` in the queue (for a second skip before the page answered the first).
+    fn after_in_queue(&self, uri: &str) -> Option<NowPlaying> {
+        let q = self.queue.as_ref()?;
+        let mut list = q.queued.iter().chain(&q.next_up).filter(|t| !t.is_ad);
+        if q.current.as_ref().is_some_and(|c| c.uri == uri) {
+            return list.next().cloned();
+        }
+        list.skip_while(|t| t.uri != uri).nth(1).cloned()
+    }
+
+    /// Another song is shown: its lyrics and heart are read.
+    fn song_changed(&mut self, item: Option<&NowPlaying>) {
+        self.last_lyric_line = None;
+        self.lyrics_manual = None;
+        if let Some(item) = item.filter(|i| !i.is_ad).cloned() {
+            if !self.liked.contains_key(&item.uri) && item.uri.starts_with("spotify:track:") {
+                let uri = item.uri.clone();
+                self.run(move |s| Msg::Liked(uri.clone(), s.is_liked(&uri).unwrap_or(false)));
+            }
+            if self.lyrics_full {
+                self.fetch_lyrics(&item);
+            }
+        }
+    }
+
+    /// Whether the page's state `st` is one from before the click being shown (not shown then).
+    /// A state that matches the click ends the wait.
+    fn stale(&mut self, st: &PlayerState) -> bool {
+        let Some((e, at)) = &self.expect else { return false };
+        let waiting = at.elapsed() < EXPECT_FOR
+            && match e {
+                Expect::Paused(p) => st.is_paused != *p,
+                Expect::Left(v) => st.item.as_ref().is_some_and(|i| v.contains(&i.uri)),
+            };
+        if !waiting {
+            self.expect = None;
+        }
+        waiting
+    }
+
     /// Plays `context`, or pauses/resumes it when it is the one playing.
-    fn play_or_toggle(&self, context: &str) {
+    fn play_or_toggle(&mut self, context: &str) {
         if self.context_uri() == Some(context) {
             self.toggle_play();
         } else {
@@ -984,6 +1127,26 @@ impl eframe::App for PotifyApp {
         self.spotify.bridge.shutdown();
     }
 
+    /// Also while the window is minimized or hidden: the player's news, and the taskbar's buttons.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump();
+        #[cfg(windows)]
+        {
+            let clicks: Vec<_> = self.thumbs.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
+            for t in clicks {
+                if self.status != Status::Ready {
+                    continue;
+                }
+                match t {
+                    crate::thumbbar::Thumb::Previous => self.skip(false),
+                    crate::thumbbar::Thumb::PlayPause => self.toggle_play(),
+                    crate::thumbbar::Thumb::Next => self.skip(true),
+                }
+            }
+            crate::thumbbar::set_playing(self.is_playing());
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // With the tray icon, the close button hides the window: the music goes on.
@@ -995,7 +1158,6 @@ impl eframe::App for PotifyApp {
             self.canvas = None;
             return;
         }
-        self.pump();
         self.watch_browser(&ctx);
         self.keyboard(&ctx);
         // Search as you type, after a short pause.
@@ -1527,7 +1689,10 @@ impl PotifyApp {
         painter.galley(pos2(btn.right() + 16.0, bar.center().y - g.size().y / 2.0), g, TEXT);
         if resp.on_hover_text("Lecture").clicked() && !st.uri.is_empty() {
             match self.pages.get(&self.route) {
-                Some(Load::Ready(PageData::List(l))) => self.play_list(&st.uri, &l.tracks),
+                Some(Load::Ready(PageData::List(l))) => {
+                    let tracks = l.tracks.clone();
+                    self.play_list(&st.uri, &tracks)
+                }
                 _ => self.play_or_toggle(&st.uri),
             }
         }
@@ -2798,14 +2963,14 @@ impl PotifyApp {
                     self.toggle_shuffle();
                 }
                 if icon_button(ui, Icon::Prev, 18.0, false, "Précédent").clicked() {
-                    self.command("player.previous", json!({}));
+                    self.skip(false);
                 }
                 let playing = !state.is_paused && item.is_some();
                 if disc_button(ui, if playing { Icon::Pause } else { Icon::Play }, 34.0, TEXT, Color32::BLACK, if playing { "Pause" } else { "Lecture" }).clicked() {
                     self.toggle_play();
                 }
                 if icon_button(ui, Icon::Next, 18.0, false, "Suivant").clicked() {
-                    self.command("player.next", json!({}));
+                    self.skip(true);
                 }
                 let (icon, next) = match state.repeat {
                     Repeat::Off => (Icon::Repeat, 1),
