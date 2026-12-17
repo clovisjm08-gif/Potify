@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
@@ -12,7 +12,8 @@ dirs = "7.0.0"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
 # What eframe asks of winit by default (glow alone does not).
 winit = "0.30"
-egui_extras = { version = "0.38", features = ["all_loaders"] }
+# Only what the covers need (JPEG/PNG/WebP over HTTP): no SVG (resvg), GIF or file loaders.
+egui_extras = { version = "0.38", features = ["http", "image", "webp"] }
 ehttp = { version = "0.7.3", features = ["platform-verifier"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 regex = "1.13.2"

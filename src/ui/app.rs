@@ -256,6 +256,8 @@ pub struct PotifyApp {
     thumbs: Option<Receiver<crate::thumbbar::Thumb>>,
     /// The window was minimized at the last frame.
     was_minimized: bool,
+    /// Images drawn in the last minute, and what asked for them (see `meter`).
+    meter: (Instant, u32, HashMap<String, u32>),
     /// The page's bar shown once its header scrolled away (set again at each frame).
     sticky: Option<Sticky>,
     /// The library shrunk to a column of covers.
@@ -356,6 +358,7 @@ impl PotifyApp {
             #[cfg(windows)]
             thumbs: None,
             was_minimized: false,
+            meter: (Instant::now(), 0, HashMap::new()),
             sticky: None,
             lib_collapsed: false,
             home_filter: HomeFilter::All,
@@ -947,6 +950,42 @@ impl PotifyApp {
         self.watch_stall(ctx);
     }
 
+    /// Once a minute, in the journal: how many images were drawn and what asked for them, when
+    /// it was more than one a second (what keeps the processor and the graphics card busy).
+    fn meter(&mut self, ctx: &egui::Context) {
+        let (since, frames, causes) = &mut self.meter;
+        *frames += 1;
+        for c in ctx.repaint_causes() {
+            *causes.entry(format!("{}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(c.file), c.line)).or_default() += 1;
+        }
+        let secs = since.elapsed().as_secs_f32();
+        if secs < 60.0 {
+            return;
+        }
+        let rate = *frames as f32 / secs;
+        let mut top: Vec<_> = causes.drain().collect();
+        *since = Instant::now();
+        *frames = 0;
+        if rate > 1.0 {
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            let top: Vec<String> = top.iter().take(5).map(|(k, n)| format!("{k}×{n}")).collect();
+            crate::log::log(&format!("images/s : {rate:.1} ({}) ; demandées par {}", self.meter_where(), top.join(", ")));
+        }
+    }
+
+    fn meter_where(&self) -> String {
+        let page = match self.route {
+            Route::Home => "accueil",
+            Route::Search(_) => "recherche",
+            Route::Album(_) => "album",
+            Route::Playlist(_) => "playlist",
+            Route::Artist(_) => "artiste",
+            Route::Liked => "titres likés",
+            Route::Settings => "réglages",
+        };
+        format!("{page}{}{}", if self.lyrics_full { ", paroles" } else { "" }, if self.is_playing() { ", en lecture" } else { "" })
+    }
+
     fn player_was_playing(&self) -> bool {
         self.last_play.borrow().as_ref().is_some_and(|p| p.3.elapsed() < Duration::from_secs(30))
     }
@@ -1276,6 +1315,7 @@ impl eframe::App for PotifyApp {
             }
         }
         super::widgets::forget_images(&ctx, false);
+        self.meter(&ctx);
 
         ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
         let has_item = self.player.as_ref().is_some_and(|p| p.item.is_some());
@@ -2789,13 +2829,17 @@ impl PotifyApp {
             }
         let colors = self.lyrics_palette.as_ref().and_then(|(_, c)| *c).unwrap_or([[44, 44, 58], [30, 30, 40], [44, 44, 58], [30, 30, 40]]);
         let t = ctx.input(|i| i.time) as f32 * 0.12;
+        // The palette eases to a new cover's colours (a fixed target: the easing ends, and with it
+        // the redraws it asks for); the slow drift is worked out from the clock, at the pace below.
+        let eased: [[f32; 3]; 4] =
+            std::array::from_fn(|k| std::array::from_fn(|c| ctx.animate_value_with_time(egui::Id::unique(("lyrics-bg", k, c)), colors[k][c] as f32, 0.8)));
         let corner = |k: usize| {
             // Each corner leans, in turn, towards its neighbour's colour.
-            let a = colors[k];
-            let b = colors[(k + 1) % 4];
+            let a = eased[k];
+            let b = eased[(k + 1) % 4];
             let m = 0.5 + 0.5 * (t + k as f32 * 1.7).sin();
-            let ease = |c: usize| ctx.animate_value_with_time(egui::Id::unique(("lyrics-bg", k, c)), a[c] as f32 * (1.0 - m) + b[c] as f32 * m, 0.8);
-            Color32::from_rgb(ease(0) as u8, ease(1) as u8, ease(2) as u8)
+            let mix = |c: usize| (a[c] * (1.0 - m) + b[c] * m) as u8;
+            Color32::from_rgb(mix(0), mix(1), mix(2))
         };
         {
             let mut mesh = egui::Mesh::default();

@@ -224,7 +224,11 @@ impl Bridge {
         // Lighter: what the hidden page loads for nothing (trackers, cookie banner, Chromecast,
         // the songs' looping videos, cover images Potify draws itself) is not loaded at all.
         // Nothing the music needs (player, licence, audio files, sign-in with its captcha).
-        if cdp.send("Network.enable", json!({})).is_ok() {
+        // Network is on only for the blocking: without limits, Chromium keeps a copy of every
+        // answer the page receives (up to 200 MB, songs' audio included) in case DevTools asks
+        // for it. Potify never does: 1 MB at most, nothing per answer above 64 KB.
+        let lean = json!({"maxTotalBufferSize": 1_000_000, "maxResourceBufferSize": 64_000, "maxPostDataSize": 0});
+        if cdp.send("Network.enable", lean).is_ok() || cdp.send("Network.enable", json!({})).is_ok() {
             let _ = cdp.send("Network.setBlockedURLs", json!({"urls": BLOCKED}));
         }
         // The sound outputs' names and choice (a page sees them only with the microphone

@@ -1,13 +1,9 @@
-## MoodWave 0.4.0
+## MoodWave 0.4.1
 
-### Nouveautés
-- **Mise à jour automatique** : au lancement, MoodWave regarde si une nouvelle version est sortie. Un bouton vert « Mettre à jour » apparaît en haut ; dans les Réglages, « Installer et redémarrer » télécharge la nouvelle version, la met à la place de l'ancienne et relance MoodWave. Plus besoin de retélécharger le zip.
-- **Page Réglages** (roue dentée en haut à droite, ou clic sur ton initiale) : lancer MoodWave à l'ouverture de Windows (il démarre caché près de l'horloge), chercher les mises à jour, vider le cache, se déconnecter de Spotify.
-- **Paroles façon Apple Music** : karaoké mot à mot, plein écran, fond aux couleurs de la pochette.
-- **Canvas vidéo** : comme sur Spotify, la courte vidéo en boucle du titre remplace la pochette dans le panneau de droite. Mémoire libérée dès qu'elle n'est plus visible ; clic droit sur la vidéo pour la masquer.
-- **Boutons de lecture instantanés**, et boutons Précédent / Lecture / Suivant sous l'aperçu de MoodWave dans la barre des tâches.
-- **Mélangeur de volume** : le lecteur s'y affiche sous le nom MoodWave.
-- **Icône pause** : deux barres identiques et bien centrées.
+### Plus léger
+- **Carte graphique** : avec les paroles plein écran, le fond animé redessinait toute la fenêtre 60 à 144 fois par seconde, même en pause. Il ne bouge plus qu'à 20 images par seconde pendant la lecture, et plus du tout en pause.
+- **Mémoire du lecteur** : le lecteur Spotify caché ne garde plus de copie de tout ce qu'il télécharge, soit environ 40 Mo de moins.
+- **Programme plus petit** : les décodeurs d'images inutiles ont été retirés.
 
 ### 💻 Windows — `MoodWave-Windows.zip`
 1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).

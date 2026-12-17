@@ -91,10 +91,11 @@ impl Canvas {
                 }
             }
         }
-        if playing {
-            ctx.request_repaint_after(self.next_at.saturating_duration_since(now).max(Duration::from_millis(10)));
-        } else if self.texture.is_none() {
+        if self.texture.is_none() {
+            // Still downloading: the first picture wakes the window itself.
             ctx.request_repaint_after(Duration::from_millis(100));
+        } else if playing {
+            ctx.request_repaint_after(self.next_at.saturating_duration_since(now).max(Duration::from_millis(10)));
         }
         self.texture.as_ref()
     }
@@ -133,6 +134,7 @@ fn play(file: Vec<u8>, tx: &SyncSender<Frame>, stop: &AtomicBool, wake: &dyn Fn(
     let secs = track.duration().as_secs_f64();
     let hold = Duration::from_secs_f64(if secs > 0.0 { (secs / count as f64).clamp(0.01, 0.2) } else { 1.0 / 30.0 });
     let mut packet = Vec::new();
+    let mut woken = false;
     loop {
         // No flush after each picture: videos with B pictures need the decoder to keep them in order.
         let config = openh264::decoder::DecoderConfig::new().flush_after_decode(openh264::decoder::Flush::NoFlush);
@@ -155,7 +157,13 @@ fn play(file: Vec<u8>, tx: &SyncSender<Frame>, stop: &AtomicBool, wake: &dyn Fn(
             if tx.send(Frame { image, hold }).is_err() {
                 return Ok(());
             }
-            wake();
+            // Only the first picture wakes the window: after it, the window comes for the next
+            // one at its time (Canvas::texture). A wake for each picture drew the window again
+            // between two pictures, for nothing (35 images a second for a 30 a second video).
+            if !woken {
+                woken = true;
+                wake();
+            }
         }
         if let Ok(rest) = decoder.flush_remaining() {
             for yuv in rest {
