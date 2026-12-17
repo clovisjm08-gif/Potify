@@ -30,6 +30,8 @@ mod tray;
 #[cfg(windows)]
 mod audioname;
 #[cfg(windows)]
+mod memtrim;
+#[cfg(windows)]
 mod webhost;
 #[cfg(windows)]
 mod winhide;

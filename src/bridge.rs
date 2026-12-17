@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 
 /// Paused this long with Potify's window away, the Web Player is frozen (WebView2 only).
 const SLEEP_AFTER: Duration = Duration::from_secs(180);
+/// While the Web Player holds little memory (low mode), it frees what it can this often: the page
+/// keeps growing while it plays. The first time, this long after the mode starts.
+const PURGE_EVERY: Duration = Duration::from_secs(300);
+const PURGE_FIRST: Duration = Duration::from_secs(20);
 
 pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
 const BINDING: &str = "__mspHostPost";
@@ -86,6 +90,8 @@ pub struct Bridge {
     activity: Mutex<Instant>,
     /// The Web Player's window is on screen (to sign in): never held back then.
     window_shown: AtomicBool,
+    /// When the page next frees what it can (low mode only).
+    next_purge: Mutex<Option<Instant>>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -97,6 +103,7 @@ impl Bridge {
             mode: Mutex::new(HostMode::Normal),
             activity: Mutex::new(Instant::now()),
             window_shown: AtomicBool::new(false),
+            next_purge: Mutex::new(None),
             cdp: Mutex::new(None),
             browser: Mutex::new(None),
             pending: Mutex::default(),
@@ -117,6 +124,7 @@ impl Bridge {
         let _ = thread::Builder::new().name("player-memory".into()).spawn(move || {
             while let Some(b) = weak.upgrade() {
                 b.update_mode();
+                b.purge_if_due();
                 drop(b);
                 thread::sleep(Duration::from_secs(3));
             }
@@ -141,6 +149,53 @@ impl Bridge {
             HostMode::Low
         };
         self.set_mode(mode);
+    }
+
+    /// In low mode, every `PURGE_EVERY`: the page frees what it can (see `purge`).
+    fn purge_if_due(&self) {
+        let low = *self.mode.lock().unwrap() == HostMode::Low && self.is_ready();
+        let mut next = self.next_purge.lock().unwrap();
+        if !low {
+            *next = None;
+            return;
+        }
+        let now = Instant::now();
+        match *next {
+            None => *next = Some(now + PURGE_FIRST),
+            Some(t) if now >= t => {
+                *next = Some(now + PURGE_EVERY);
+                drop(next);
+                self.purge();
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Less memory for the hidden Web Player, the music playing on: its JavaScript collects its
+    /// garbage, then Chromium is told memory runs short (as Windows itself would: it empties its
+    /// caches, the audio already played, the fonts and pictures it kept), then the pages freed
+    /// are handed back to Windows. MoodWave too, when its window is away. Not counted as
+    /// activity: it never keeps the player from sleeping.
+    fn purge(&self) {
+        let Some(cdp) = self.cdp.lock().unwrap().clone() else { return };
+        let wait = Duration::from_secs(10);
+        let heap = |cdp: &Cdp| {
+            cdp.send_timeout("Runtime.getHeapUsage", json!({}), wait).ok().and_then(|r| r["usedSize"].as_f64()).map(|b| b / 1_048_576.0)
+        };
+        let before = heap(&cdp);
+        let _ = cdp.send_timeout("HeapProfiler.collectGarbage", json!({}), wait);
+        let _ = cdp.send_timeout("Memory.simulatePressureNotification", json!({"level": "critical"}), wait);
+        let after = heap(&cdp);
+        // A moment for Chromium's processes to let go of what they freed.
+        thread::sleep(Duration::from_secs(2));
+        let trimmed = self.browser.lock().unwrap().as_mut().is_some_and(|b| b.trim());
+        #[cfg(windows)]
+        if crate::tray::window_away() {
+            crate::memtrim::trim_self();
+        }
+        if let (Some(b), Some(a)) = (before, after) {
+            crate::log::log(&format!("mémoire du lecteur allégée : JavaScript {b:.0} → {a:.0} Mo{}", if trimmed { ", processus réduits" } else { "" }));
+        }
     }
 
     /// Sends `mode` to the player host when it changed. True when the player was asleep.
