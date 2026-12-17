@@ -62,6 +62,28 @@ fn ops_cache() -> PathBuf {
     crate::cdp::data_dir().join("gql-ops.json")
 }
 
+/// What the last launch showed (Home, the library, the account's name), kept on disk so that the
+/// next launch shows it at once, while the Web Player starts. Spotify's answers as they came.
+fn snapshot(name: &str) -> PathBuf {
+    crate::cdp::data_dir().join("cache").join(format!("{name}.json"))
+}
+
+fn remember(name: &str, v: &Value) {
+    let path = snapshot(name);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Written aside then renamed: a launch never reads half a file.
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn recall(name: &str) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(snapshot(name)).ok()?).ok()
+}
+
 /// The id this install announces when it mints its client token, kept across launches.
 fn device_id() -> String {
     let path = crate::cdp::data_dir().join("device-id");
@@ -320,7 +342,9 @@ impl Spotify {
 
     pub fn display_name(&self) -> Option<String> {
         let p = self.gql("profileAttributes", json!({})).ok()?;
-        p.str_at("data.me.profile.name").or_else(|| p.str_at("data.me.profile.username"))
+        let name = p.str_at("data.me.profile.name").or_else(|| p.str_at("data.me.profile.username"))?;
+        remember("account", &json!({"name": name}));
+        Some(name)
     }
 
     pub fn liked_songs_uri(&self) -> Result<String, String> {
@@ -336,9 +360,30 @@ impl Spotify {
                 "includeEpisodeContentRatingsV2": true, "includeHomeChapterVideoCards": false,
             }),
         )?;
-        let home = entity(&home, "data.home")?;
-        let shelves = home.list("sectionContainer.sections.items").iter().filter_map(shelf).collect();
-        Ok(HomeFeed { shelves })
+        let feed = home_feed(&home)?;
+        remember("home", &home);
+        Ok(feed)
+    }
+
+    /// Home as the last launch showed it.
+    pub fn cached_home(&self) -> Option<HomeFeed> {
+        home_feed(&recall("home")?).ok()
+    }
+
+    /// The library as the last launch showed it.
+    pub fn cached_library(&self) -> Option<Vec<LibraryItem>> {
+        let pages = recall("library")?;
+        library_items(pages.as_array()?).ok()
+    }
+
+    /// The account's name as the last launch showed it.
+    pub fn cached_name(&self) -> Option<String> {
+        recall("account")?.str_at("name")
+    }
+
+    /// Forgets what the last launch showed (signed out, or another account).
+    pub fn forget_snapshot(&self) {
+        let _ = std::fs::remove_dir_all(crate::cdp::data_dir().join("cache"));
     }
 
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
@@ -556,7 +601,7 @@ impl Spotify {
     }
 
     pub fn library(&self) -> Result<Vec<LibraryItem>, String> {
-        let mut out = Vec::new();
+        let mut pages = Vec::new();
         let mut offset = 0;
         loop {
             let r = self.gql(
@@ -569,34 +614,16 @@ impl Spotify {
                 }),
             )?;
             let lib = entity(&r, "data.me.libraryV3")?;
-            let rows = lib.list("items");
-            for row in rows {
-                let Some(c) = card(row.at("item")) else { continue };
-                let is_folder = row.at("item.data").typename().as_deref() == Some("Folder");
-                let kind = if is_folder { MediaKind::Folder } else { c.kind };
-                let subtitle = match kind {
-                    MediaKind::Artist => Some("Artiste".into()),
-                    MediaKind::Collection => Some("Playlist".into()),
-                    k => Some(match &c.subtitle {
-                        Some(s) => format!("{} • {}", k.label(), s.trim_start_matches("De ")),
-                        None => k.label().to_owned(),
-                    }),
-                };
-                out.push(LibraryItem {
-                    uri: c.uri,
-                    kind,
-                    name: c.title,
-                    subtitle,
-                    images: c.images,
-                    pinned: row.bool_at("pinned").unwrap_or(false),
-                });
-            }
+            let rows = lib.list("items").len();
             let total = lib.i64_at("totalCount").unwrap_or(0);
-            offset += rows.len() as i64;
-            if rows.is_empty() || offset >= total || offset >= 500 {
+            pages.push(r);
+            offset += rows as i64;
+            if rows == 0 || offset >= total || offset >= 500 {
                 break;
             }
         }
+        let out = library_items(&pages)?;
+        remember("library", &Value::Array(pages));
         Ok(out)
     }
 
@@ -919,6 +946,43 @@ fn entity<'a>(v: &'a Value, path: &str) -> Result<&'a Value, String> {
         return Err("introuvable".into());
     }
     Ok(e)
+}
+
+/// Home, from Spotify's answer to "home".
+fn home_feed(home: &Value) -> Result<HomeFeed, String> {
+    let home = entity(home, "data.home")?;
+    let shelves = home.list("sectionContainer.sections.items").iter().filter_map(shelf).collect();
+    Ok(HomeFeed { shelves })
+}
+
+/// The library, from Spotify's answers to "libraryV3", page after page.
+fn library_items(pages: &[Value]) -> Result<Vec<LibraryItem>, String> {
+    let mut out = Vec::new();
+    for r in pages {
+        let lib = entity(r, "data.me.libraryV3")?;
+        for row in lib.list("items") {
+            let Some(c) = card(row.at("item")) else { continue };
+            let is_folder = row.at("item.data").typename().as_deref() == Some("Folder");
+            let kind = if is_folder { MediaKind::Folder } else { c.kind };
+            let subtitle = match kind {
+                MediaKind::Artist => Some("Artiste".into()),
+                MediaKind::Collection => Some("Playlist".into()),
+                k => Some(match &c.subtitle {
+                    Some(s) => format!("{} • {}", k.label(), s.trim_start_matches("De ")),
+                    None => k.label().to_owned(),
+                }),
+            };
+            out.push(LibraryItem {
+                uri: c.uri,
+                kind,
+                name: c.title,
+                subtitle,
+                images: c.images,
+                pinned: row.bool_at("pinned").unwrap_or(false),
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn shelf(section: &Value) -> Option<Shelf> {

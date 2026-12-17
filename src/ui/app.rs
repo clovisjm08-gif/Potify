@@ -68,6 +68,8 @@ type Device = (String, String, String, bool, bool);
 enum Msg {
     Started(Result<(), String>),
     SignedIn(bool, Option<String>),
+    /// The account's name, read after the sign-in is known.
+    Name(Option<String>),
     Home(Result<HomeFeed, String>),
     Library(Result<Vec<LibraryItem>, String>),
     Page(Route, Result<PageData, String>),
@@ -184,6 +186,8 @@ enum Status {
 
 pub struct PotifyApp {
     spotify: Arc<Spotify>,
+    /// Home and the library come from the last launch (shown while the player starts).
+    warm: bool,
     page_rx: Receiver<PageEvent>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -296,6 +300,7 @@ impl PotifyApp {
         #[allow(unused_mut)]
         let mut app = PotifyApp {
             spotify: spotify.clone(),
+            warm: false,
             page_rx,
             tx,
             rx,
@@ -387,6 +392,14 @@ impl PotifyApp {
                 app.thumbs = Some(rx);
             }
         }
+        // What the last launch showed is shown at once: the player takes a few seconds to start.
+        if let Some(lib) = spotify.cached_library() {
+            app.library = Some(Load::Ready(lib));
+            app.home = spotify.cached_home().map(Load::Ready);
+            app.user = spotify.cached_name();
+            app.warm = true;
+            crate::log::log("accueil et bibliothèque du dernier lancement affichés");
+        }
         app.run(move |s| Msg::Started(s.bridge.start()));
         if app.settings.check_updates {
             app.run(|_| Msg::Update(crate::update::check(), false));
@@ -414,9 +427,15 @@ impl PotifyApp {
         });
     }
 
-    fn play(&self, context: String, track: Option<String>, index: Option<usize>) {
+    fn play(&mut self, context: String, track: Option<String>, index: Option<usize>) {
         crate::log::log(&format!("clic lecture : {context} titre={track:?} position={index:?}"));
         *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
+        // The player is still starting: it plays this as soon as it is ready.
+        if self.status != Status::Ready {
+            self.replay = true;
+            self.toast("Le lecteur démarre : la lecture commence dans un instant");
+            return;
+        }
         let shuffle = self.shuffle_choice;
         self.run(move |s| match s.play(&context, track.as_deref(), index) {
             // The page has a device once it plays: the shuffle chosen before can be set now.
@@ -734,7 +753,8 @@ impl PotifyApp {
                     self.run(|s| {
                         s.forget_account();
                         let signed = s.is_signed_in() || std::env::var_os("POTIFY_GUEST").is_some();
-                        Msg::SignedIn(signed, if signed { s.display_name() } else { None })
+                        // The name comes after: the rest does not wait for it.
+                        Msg::SignedIn(signed, None)
                     });
                 }
                 PageEvent::LoginRequired => {
@@ -777,15 +797,25 @@ impl PotifyApp {
                 Msg::SignedIn(true, name) => {
                     let first = self.status != Status::Ready;
                     self.status = Status::Ready;
-                    self.user = name;
+                    if name.is_some() {
+                        self.user = name;
+                    }
                     let replay = if std::mem::take(&mut self.replay) { self.last_play.borrow().clone() } else { None };
                     if let Some((c, t, i, _)) = replay {
                         self.play(c, t, i);
                     }
                     if first {
                         self.show_browser(false);
-                        self.library = Some(Load::Loading);
+                        self.run(|s| Msg::Name(s.display_name()));
+                        // Shown from the last launch: kept on screen while it is read again.
+                        if !matches!(self.library, Some(Load::Ready(_))) {
+                            self.library = Some(Load::Loading);
+                        }
                         self.run(|s| Msg::Library(s.library()));
+                        if self.warm {
+                            self.run(|s| Msg::Home(s.home()));
+                        }
+                        self.warm = false;
                         self.run(|s| Msg::MyPlaylists(s.my_playlists()));
                         // The sound output chosen last time.
                         if let Ok(id) = std::fs::read_to_string(crate::cdp::data_dir().join("audio-output"))
@@ -807,6 +837,14 @@ impl PotifyApp {
                     self.ensure_loaded();
                 }
                 Msg::SignedIn(false, _) => {
+                    // Signed out: what the last launch showed was someone's who is gone.
+                    if self.warm {
+                        self.warm = false;
+                        self.home = None;
+                        self.library = None;
+                        self.user = None;
+                    }
+                    self.spotify.forget_snapshot();
                     // The page plays as a guest: its window goes to Spotify's sign-in page.
                     if self.status != Status::Login {
                         self.status = Status::Login;
@@ -817,6 +855,14 @@ impl PotifyApp {
                         });
                     }
                 }
+                Msg::Name(name) => {
+                    if name.is_some() {
+                        self.user = name;
+                    }
+                }
+                // A failed reading keeps what is shown (from the last launch).
+                Msg::Home(Err(e)) if matches!(self.home, Some(Load::Ready(_))) => crate::log::log(&format!("accueil : {e}")),
+                Msg::Library(Err(e)) if matches!(self.library, Some(Load::Ready(_))) => crate::log::log(&format!("bibliothèque : {e}")),
                 Msg::Home(r) => self.home = Some(load(r)),
                 Msg::Library(r) => self.library = Some(load(r)),
                 Msg::Page(route, r) => {
@@ -1742,6 +1788,9 @@ impl PotifyApp {
 
     fn main_view(&mut self, ui: &mut Ui) {
         match &self.status {
+            // Home and the library (of the last launch, or from before a restart of the player)
+            // are there: shown while the player starts.
+            Status::Starting if matches!(self.library, Some(Load::Ready(_))) => {}
             Status::Starting => {
                 centered_message(ui, "Démarrage du lecteur…", "MoodWave démarre le lecteur Spotify intégré, qui lit le son.", true);
                 return;
@@ -3376,6 +3425,8 @@ impl PotifyApp {
     fn logout(&mut self) {
         crate::log::log("déconnexion demandée");
         self.spotify.forget_account();
+        self.spotify.forget_snapshot();
+        self.warm = false;
         self.user = None;
         self.player = None;
         self.queue = None;
