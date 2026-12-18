@@ -274,6 +274,10 @@ pub struct PotifyApp {
     /// The Canvas turned off by the user (kept between launches).
     canvas_off: bool,
     settings: crate::settings::Settings,
+    /// The mini player's window, while it is turned on.
+    mini: Option<super::mini::Mini>,
+    /// How many times the mini player was turned on (each time a new window).
+    mini_count: u64,
     /// MoodWave starts with the computer (read from the system, not from settings.json).
     autostart: bool,
     update: UpdateState,
@@ -368,6 +372,8 @@ impl PotifyApp {
             canvas: None,
             canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
             settings: crate::settings::Settings::load(),
+            mini: None,
+            mini_count: 0,
             autostart: crate::settings::autostart(),
             update: UpdateState::Idle,
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
@@ -1262,6 +1268,8 @@ impl eframe::App for PotifyApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // First: a pass that does not show the mini player closes it.
+        self.mini_player(&ctx);
         // With the tray icon, the close button hides the window: the music goes on.
         #[cfg(windows)]
         if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
@@ -3237,6 +3245,10 @@ impl PotifyApp {
             });
         }
         rui.add_space(6.0);
+        let mini_on = self.settings.mini_player;
+        if icon_button(&mut rui, Icon::MiniPlayer, 18.0, mini_on, if mini_on { "Fermer le mini-lecteur" } else { "Ouvrir le mini-lecteur" }).clicked() {
+            self.set_mini_player(!mini_on);
+        }
         if icon_button(&mut rui, Icon::Lyrics, 18.0, self.lyrics_full, "Paroles").clicked() {
             self.lyrics_full = !self.lyrics_full;
             self.lyrics_manual = None;
@@ -3484,6 +3496,12 @@ impl PotifyApp {
                 None => {}
             }
 
+            settings_section(ui, "Mini-lecteur");
+            let mut mini = self.settings.mini_player;
+            if setting_row(ui, "Afficher le mini-lecteur", TEXT, "Une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre et les boutons. Aussi par le bouton à côté des paroles, en bas.", |ui| switch(ui, &mut mini, true).changed()) {
+                self.set_mini_player(mini);
+            }
+
             settings_section(ui, "Stockage");
             if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
                 ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
@@ -3578,6 +3596,37 @@ mod tests {
             }
             let (r, clip) = rects[0];
             assert!(clip.contains_rect(r), "largeur {width} : {r:?} hors de {clip:?}");
+        }
+    }
+}
+
+// --- Mini player -----------------------------------------------------------------------
+
+impl PotifyApp {
+    /// Turns the mini player on or off, and remembers it for the next launch.
+    fn set_mini_player(&mut self, on: bool) {
+        self.settings.mini_player = on;
+        self.settings.save();
+        if !on {
+            self.mini = None;
+        }
+    }
+
+    /// Keeps the mini player's window open while it is turned on (once MoodWave is signed in).
+    fn mini_player(&mut self, ctx: &egui::Context) {
+        if self.mini.as_ref().is_some_and(|m| m.closed()) {
+            self.set_mini_player(false);
+        }
+        if !self.settings.mini_player || self.status != Status::Ready {
+            self.mini = None;
+            return;
+        }
+        if self.mini.is_none() {
+            self.mini_count += 1;
+            self.mini = Some(super::mini::Mini::new(self.spotify.clone(), self.mini_count));
+        }
+        if let Some(m) = &self.mini {
+            m.show(ctx);
         }
     }
 }

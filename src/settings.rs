@@ -10,11 +10,13 @@ use std::path::PathBuf;
 pub struct Settings {
     /// Looks for a new version at each launch.
     pub check_updates: bool,
+    /// The mini player is open (kept between launches).
+    pub mini_player: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_updates: true }
+        Settings { check_updates: true, mini_player: false }
     }
 }
 
@@ -32,11 +34,12 @@ impl Settings {
         let d = Settings::default();
         Settings {
             check_updates: v["check_updates"].as_bool().unwrap_or(d.check_updates),
+            mini_player: v["mini_player"].as_bool().unwrap_or(d.mini_player),
         }
     }
 
     pub fn save(&self) {
-        let v = json!({"check_updates": self.check_updates});
+        let v = json!({"check_updates": self.check_updates, "mini_player": self.mini_player});
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));
         }
@@ -142,7 +145,7 @@ mod tests {
     #[test]
     fn defaults_and_saved_values() {
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
-        let s = Settings::from_json(&json!({"check_updates": false}));
-        assert_eq!(s, Settings { check_updates: false });
+        let s = Settings::from_json(&json!({"check_updates": false, "mini_player": true}));
+        assert_eq!(s, Settings { check_updates: false, mini_player: true });
     }
 }
