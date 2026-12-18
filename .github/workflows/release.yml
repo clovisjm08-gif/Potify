@@ -57,8 +57,11 @@ jobs:
           if (-not $nsis) { $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $icon = (Get-ChildItem target/release/build/potify-desktop-*/out/potify.ico | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-          & $nsis /V2 "/DVERSION=$version" "/DDIST=$PWD\dist" "/DICON=$icon" "/DOUT=$PWD\MoodWave-Setup.exe" installer/moodwave.nsi
+          # The icon build.rs made for MoodWave.exe.
+          $icon = Get-ChildItem -Path target -Recurse -Filter potify.ico -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $opts = @("/V2", "/DVERSION=$version", "/DDIST=$PWD\dist", "/DOUT=$PWD\MoodWave-Setup.exe")
+          if ($icon) { $opts += "/DICON=$($icon.FullName)" } else { Write-Warning "potify.ico introuvable : icône NSIS par défaut" }
+          & $nsis @opts installer/moodwave.nsi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
