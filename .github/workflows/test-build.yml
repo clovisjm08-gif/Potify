@@ -1,5 +1,5 @@
-# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip as
-# the run's artifact (no release).
+# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip and
+# the installer as the run's artifact (no release).
 name: Test build
 
 on:
@@ -25,10 +25,25 @@ jobs:
           Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
           Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows-test.zip
+      - name: Installer
+        shell: pwsh
+        run: |
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) { $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          # The icon build.rs made for MoodWave.exe.
+          $icon = Get-ChildItem -Path target -Recurse -Filter potify.ico -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $opts = @("/V2", "/DVERSION=$version", "/DDIST=$PWD\dist", "/DOUT=$PWD\MoodWave-Setup.exe")
+          if ($icon) { $opts += "/DICON=$($icon.FullName)" } else { Write-Warning "potify.ico introuvable : icône NSIS par défaut" }
+          & $nsis @opts installer/moodwave.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
           name: MoodWave-Windows-test
-          path: MoodWave-Windows-test.zip
+          path: |
+            MoodWave-Windows-test.zip
+            MoodWave-Setup.exe
       # Also as a pre-release (never "latest"), so the zip can be fetched without signing in.
       - name: Pre-release
         shell: bash
@@ -37,4 +52,4 @@ jobs:
         run: |
           tag="test-${GITHUB_REF_NAME//\//-}"
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" MoodWave-Windows-test.zip --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."
+          gh release create "$tag" MoodWave-Windows-test.zip MoodWave-Setup.exe --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."

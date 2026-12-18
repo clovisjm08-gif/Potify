@@ -1,5 +1,5 @@
-# Builds MoodWave for Windows and Linux (this repository) and Android (amorish/Potify) on every
-# push to main, and publishes the three files in the GitHub Release named after the version in
+# Builds MoodWave for Windows (installer and zip) and Linux (this repository) and Android (amorish/Potify) on every
+# push to main, and publishes the four files in the GitHub Release named after the version in
 # Cargo.toml: created when the version is new, its files replaced otherwise. The README's buttons
 # (releases/latest/download/...) therefore always give the newest build. Also by hand (Actions →
 # Release → Run workflow).
@@ -50,10 +50,25 @@ jobs:
           Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
           Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows.zip
+      - name: Installer
+        shell: pwsh
+        run: |
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) { $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          # The icon build.rs made for MoodWave.exe.
+          $icon = Get-ChildItem -Path target -Recurse -Filter potify.ico -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $opts = @("/V2", "/DVERSION=$version", "/DDIST=$PWD\dist", "/DOUT=$PWD\MoodWave-Setup.exe")
+          if ($icon) { $opts += "/DICON=$($icon.FullName)" } else { Write-Warning "potify.ico introuvable : icône NSIS par défaut" }
+          & $nsis @opts installer/moodwave.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
           name: windows
-          path: MoodWave-Windows.zip
+          path: |
+            MoodWave-Windows.zip
+            MoodWave-Setup.exe
 
   linux:
     needs: version
@@ -125,7 +140,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          files="MoodWave-Windows.zip MoodWave-Linux.tar.gz Potify-Android.apk"
+          files="MoodWave-Setup.exe MoodWave-Windows.zip MoodWave-Linux.tar.gz Potify-Android.apk"
           title="MoodWave $TAG — Windows, Linux et Android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber

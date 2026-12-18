@@ -1,13 +1,13 @@
 # MoodWave (Rust)
 
 <p align="center">
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Windows.zip"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Setup.exe"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(installateur)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
   &nbsp;
   <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Linux.tar.gz"><img alt="Télécharger pour Linux" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
   &nbsp;
   <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Android%20(.apk)-3DDC84?style=for-the-badge&logo=android&logoColor=white"></a>
 </p>
-<p align="center">Toujours la dernière version. Windows : extraire le zip et lancer <code>MoodWave.exe</code>. Linux : <code>tar xzf MoodWave-Linux.tar.gz</code> puis <code>./MoodWave/moodwave</code>.</p>
+<p align="center">Toujours la dernière version. Windows : lancer <code>MoodWave-Setup.exe</code> et suivre l'assistant. Linux : <code>tar xzf MoodWave-Linux.tar.gz</code> puis <code>./MoodWave/moodwave</code>.</p>
 
 Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
 inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
@@ -24,7 +24,8 @@ Tout est sur la page [**Releases**](https://github.com/clovisjm08-gif/Potify/rel
 
 | Fichier | Pour | Installation |
 |---|---|---|
-| `MoodWave-Windows.zip` | **PC Windows** 10 / 11 (64 bits) | Extraire, lancer `MoodWave.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
+| `MoodWave-Setup.exe` | **PC Windows** 10 / 11 (64 bits) | Lancer l'installateur et suivre l'assistant (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Aucun droit d'administrateur demandé ; MoodWave arrive dans le menu Démarrer et se désinstalle depuis Paramètres → Applications. |
+| `MoodWave-Windows.zip` | **PC Windows**, sans installation | Extraire, lancer `MoodWave.exe` (« Informations complémentaires » → « Exécuter quand même » si Windows avertit). Chrome ou Edge doit être installé. |
 | `MoodWave-Linux.tar.gz` | **PC Linux** (64 bits) | `tar xzf MoodWave-Linux.tar.gz`, puis `./MoodWave/moodwave`. Google Chrome ou Edge doit être installé. |
 | `Potify-Android.apk` | **Téléphone Android** | L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source. Ouvrir le fichier sur le téléphone et autoriser l'installation. |
 

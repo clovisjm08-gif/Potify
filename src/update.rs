@@ -170,6 +170,49 @@ pub fn after_launch(args: &[String]) {
     }
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(old_path(&exe));
+        #[cfg(windows)]
+        installed::sync_version(&exe);
+    }
+}
+
+/// MoodWave set up by its installer (installer/moodwave.nsi): Paramètres → Applications shows the
+/// version written at install time, kept right here after an automatic update.
+#[cfg(windows)]
+mod installed {
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+
+    const KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MoodWave";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    fn read(name: &str) -> Option<String> {
+        let (key, name) = (wide(KEY), wide(name));
+        let mut buf = vec![0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        if r != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    /// Only for the installed program (not a zip copy elsewhere), and only when it changed.
+    pub fn sync_version(exe: &Path) {
+        let (Some(location), Some(dir)) = (read("InstallLocation"), exe.parent()) else { return };
+        if !location.trim_end_matches('\\').eq_ignore_ascii_case(dir.display().to_string().trim_end_matches('\\')) {
+            return;
+        }
+        let version = super::current();
+        if read("DisplayVersion").as_deref() == Some(version) {
+            return;
+        }
+        let (key, name, value) = (wide(KEY), wide("DisplayVersion"), wide(version));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
     }
 }
 
