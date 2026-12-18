@@ -232,6 +232,8 @@ pub enum Icon {
     ExitFullScreen,
     /// The Settings page: a cog.
     Gear,
+    /// The mini player: a screen with a small window in its corner.
+    MiniPlayer,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -420,6 +422,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.rect_stroke(Rect::from_min_max(p(-0.3, -0.42), p(0.3, 0.42)), 0.08 * s, stroke, egui::StrokeKind::Middle);
             painter.circle_stroke(p(0.0, 0.12), 0.15 * s, stroke);
             painter.circle_filled(p(0.0, -0.22), 0.06 * s, color);
+        }
+        Icon::MiniPlayer => {
+            painter.rect_stroke(Rect::from_min_max(p(-0.42, -0.32), p(0.42, 0.32)), 0.06 * s, stroke, egui::StrokeKind::Middle);
+            painter.rect_filled(Rect::from_min_max(p(0.0, 0.02), p(0.3, 0.22)), 0.03 * s, color);
         }
         Icon::Gear => {
             painter.circle_stroke(c, 0.27 * s, stroke);

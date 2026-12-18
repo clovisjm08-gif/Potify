@@ -16,6 +16,8 @@ use wry::{MemoryUsageLevel, NewWindowResponse, Rect, WebContext, WebView, WebVie
 use crate::cdp::HostMode as Mode;
 
 pub const ARG: &str = "--player-host";
+/// The order, on the host's input, to trim the WebView2 processes' memory.
+pub const TRIM: &str = "trim";
 
 /// Puts the WebView in `mode`. Waking always comes first: a frozen page answers nothing.
 fn apply(webview: &WebView, mode: Mode) {
@@ -58,6 +60,12 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
     std::thread::spawn(move || {
         for line in std::io::stdin().lines() {
             let Ok(line) = line else { break };
+            // Right after MoodWave asked the page to free what it can: the pages it let go of
+            // are handed back to Windows (the WebView2 processes are this host's children).
+            if line.trim() == TRIM {
+                crate::memtrim::trim_children();
+                continue;
+            }
             if let Some(m) = Mode::parse(&line)
                 && proxy.send_event(m).is_err()
             {
@@ -83,7 +91,8 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
     // smart screen, PDF), no spare processes kept warm. No graphics card either: the page is never
     // looked at but to sign in, drawn by the processor then, and what is left of the GPU process
     // runs inside the browser process instead of a process of its own. The music's decryption
-    // (Widevine) does not use the GPU.
+    // (Widevine) does not use the GPU. The page's JavaScript favours memory over speed (V8's
+    // --optimize-for-size): the page only plays music, nothing in it needs to be fast.
     let args = format!(
         "--remote-debugging-port={port} --autoplay-policy=no-user-gesture-required \
          --disable-background-timer-throttling --disable-renderer-backgrounding \
@@ -92,7 +101,8 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
          --disable-gpu --disable-gpu-compositing --in-process-gpu --disable-site-isolation-trials \
          --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,\
 Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppingAssistant,msEdgeCollections,SpareRendererForSitePerProcess,\
-IsolateOrigins,site-per-process,BackForwardCache"
+IsolateOrigins,site-per-process,BackForwardCache \
+         --js-flags=--optimize-for-size"
     );
     let webview = match WebViewBuilder::new_with_web_context(&mut context)
         .with_url(crate::cdp::WEB_PLAYER)

@@ -162,6 +162,13 @@ pub struct Browser {
 }
 
 impl Browser {
+    /// Asks the player host to trim its WebView2 processes' memory. False when it has no such input.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn trim(&mut self) -> bool {
+        use std::io::Write;
+        self.control.as_mut().is_some_and(|c| writeln!(c, "trim").and_then(|_| c.flush()).is_ok())
+    }
+
     /// Tells the player host how much memory to hold. False when it has no such input.
     pub fn set_mode(&mut self, mode: HostMode) -> bool {
         use std::io::Write;

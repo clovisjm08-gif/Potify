@@ -62,7 +62,7 @@ fn name_sessions(me: u32, icon: &str) -> windows::core::Result<()> {
 }
 
 /// Each running process and its parent.
-fn parents() -> Vec<(u32, u32)> {
+pub(crate) fn parents() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
@@ -78,7 +78,7 @@ fn parents() -> Vec<(u32, u32)> {
 }
 
 /// Whether `pid` is a child, grandchild… of `root` (WebView2's audio runs two levels down).
-fn descends_from(mut pid: u32, root: u32, parents: &[(u32, u32)]) -> bool {
+pub(crate) fn descends_from(mut pid: u32, root: u32, parents: &[(u32, u32)]) -> bool {
     for _ in 0..6 {
         match parents.iter().find(|(p, _)| *p == pid) {
             Some((_, parent)) if *parent == root => return true,

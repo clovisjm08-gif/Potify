@@ -1,9 +1,12 @@
-## MoodWave 0.4.1
+## MoodWave 0.4.2
 
-### Plus léger
-- **Carte graphique** : avec les paroles plein écran, le fond animé redessinait toute la fenêtre 60 à 144 fois par seconde, même en pause. Il ne bouge plus qu'à 20 images par seconde pendant la lecture, et plus du tout en pause.
-- **Mémoire du lecteur** : le lecteur Spotify caché ne garde plus de copie de tout ce qu'il télécharge, soit environ 40 Mo de moins.
-- **Programme plus petit** : les décodeurs d'images inutiles ont été retirés.
+### Nouveauté
+- **Mini-lecteur** : une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre, les boutons Précédent / Lecture / Suivant et la progression. Il s'active et se désactive avec le nouveau bouton en bas à droite (à côté des paroles) ou dans les Réglages, et il reste ouvert même quand la fenêtre principale est cachée près de l'horloge.
+
+### Moins de mémoire
+- **Lecteur Spotify caché** : toutes les 5 minutes, il libère ce qu'il n'utilise plus (mémoire JavaScript, caches, audio déjà joué), et rend cette mémoire à Windows. La musique continue sans coupure.
+- **JavaScript plus économe** : le lecteur caché privilégie la mémoire à la vitesse, il ne fait que jouer la musique.
+- **MoodWave caché** : quand la fenêtre est près de l'horloge ou réduite, MoodWave rend aussi à Windows la mémoire qu'il n'utilise pas.
 
 ### 💻 Windows — `MoodWave-Windows.zip`
 1. Extraire le zip, lancer `MoodWave.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même »).
