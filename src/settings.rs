@@ -12,11 +12,25 @@ pub struct Settings {
     pub check_updates: bool,
     /// The mini player is open (kept between launches).
     pub mini_player: bool,
+    /// The theme's accent and background (Settings → Apparence).
+    pub accent: [u8; 3],
+    pub background: [u8; 3],
+    /// The colours follow the cover of the song playing.
+    pub cover_theme: bool,
+    /// …the background too, not only the accent.
+    pub cover_background: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_updates: true, mini_player: false }
+        Settings {
+            check_updates: true,
+            mini_player: false,
+            accent: crate::ui::theme::DEFAULT_ACCENT,
+            background: crate::ui::theme::DEFAULT_BACKGROUND,
+            cover_theme: false,
+            cover_background: true,
+        }
     }
 }
 
@@ -35,15 +49,36 @@ impl Settings {
         Settings {
             check_updates: v["check_updates"].as_bool().unwrap_or(d.check_updates),
             mini_player: v["mini_player"].as_bool().unwrap_or(d.mini_player),
+            accent: color(&v["accent"]).unwrap_or(d.accent),
+            background: color(&v["background"]).unwrap_or(d.background),
+            cover_theme: v["cover_theme"].as_bool().unwrap_or(d.cover_theme),
+            cover_background: v["cover_background"].as_bool().unwrap_or(d.cover_background),
         }
     }
 
     pub fn save(&self) {
-        let v = json!({"check_updates": self.check_updates, "mini_player": self.mini_player});
+        let v = json!({
+            "check_updates": self.check_updates,
+            "mini_player": self.mini_player,
+            "accent": self.accent,
+            "background": self.background,
+            "cover_theme": self.cover_theme,
+            "cover_background": self.cover_background,
+        });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));
         }
     }
+}
+
+/// A colour kept as [r, g, b].
+fn color(v: &Value) -> Option<[u8; 3]> {
+    let a = v.as_array()?;
+    if a.len() != 3 {
+        return None;
+    }
+    let c = |i: usize| a[i].as_u64().filter(|&x| x <= 255).map(|x| x as u8);
+    Some([c(0)?, c(1)?, c(2)?])
 }
 
 /// The argument of a launch with the computer: MoodWave starts minimized.
@@ -146,6 +181,10 @@ mod tests {
     fn defaults_and_saved_values() {
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
         let s = Settings::from_json(&json!({"check_updates": false, "mini_player": true}));
-        assert_eq!(s, Settings { check_updates: false, mini_player: true });
+        assert_eq!(s, Settings { check_updates: false, mini_player: true, ..Settings::default() });
+        let s = Settings::from_json(&json!({"accent": [1, 2, 3], "background": [4, 5, 6], "cover_theme": true, "cover_background": false}));
+        assert_eq!((s.accent, s.background, s.cover_theme, s.cover_background), ([1, 2, 3], [4, 5, 6], true, false));
+        // A broken colour: the default.
+        assert_eq!(Settings::from_json(&json!({"accent": [1, 2, 300]})).accent, Settings::default().accent);
     }
 }

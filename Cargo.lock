@@ -3699,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "potify-desktop"
-version = "0.4.3"
+version = "0.4.5"
 dependencies = [
  "dirs",
  "eframe",

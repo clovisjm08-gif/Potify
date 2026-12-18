@@ -1,22 +1,18 @@
-## MoodWave 0.4.3
+## MoodWave 0.4.5
 
-### Démarrage plus rapide
+### Thèmes
+- **Couleurs selon la pochette** : dans Réglages → Apparence, une option fait suivre aux couleurs de MoodWave la pochette du titre en cours (boutons Lecture, titre en cours, interrupteurs, cœurs), avec un fond très sombre de la même teinte si tu le veux. Les couleurs glissent en douceur d'une chanson à l'autre.
+- **Ton propre thème** : neuf thèmes tout prêts (MoodWave, Océan, Améthyste, Sakura, Coucher de soleil, Rubis, Menthe, Or, Graphite), ou n'importe quelle couleur d'accent et de fond au choix. Le thème est gardé d'un lancement à l'autre et se réinitialise en un clic.
+
+### Déjà dans la 0.4.3
+
+#### Démarrage plus rapide
 - **Accueil et bibliothèque tout de suite** : MoodWave affiche dès l'ouverture l'accueil, la bibliothèque et le nom du compte du dernier lancement, pendant que le lecteur Spotify démarre. Ils sont mis à jour tout seuls dès qu'il est prêt (rien ne change au tout premier lancement).
 - **Lecture pendant le démarrage** : un clic sur Lecture est gardé et la musique part dès que le lecteur est prêt.
 - **Prêt plus tôt** : le lecteur n'attend plus le nom du compte pour être utilisable.
 
-### Installateur Windows
+#### Installateur Windows
 - **`MoodWave-Setup.exe`** : un assistant en français installe MoodWave pour ton compte (sans droits d'administrateur), l'ajoute au menu Démarrer, propose un raccourci sur le Bureau et le lance à la fin. MoodWave apparaît dans Paramètres → Applications, d'où il se désinstalle proprement (tes données Spotify sont gardées, sauf si tu demandes de les supprimer). Les mises à jour automatiques continuent de fonctionner dans le dossier installé.
-
-### Déjà dans la 0.4.2
-
-#### Nouveauté
-- **Mini-lecteur** : une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre, les boutons Précédent / Lecture / Suivant et la progression. Il s'active et se désactive avec le nouveau bouton en bas à droite (à côté des paroles) ou dans les Réglages, et il reste ouvert même quand la fenêtre principale est cachée près de l'horloge.
-
-#### Moins de mémoire
-- **Lecteur Spotify caché** : toutes les 5 minutes, il libère ce qu'il n'utilise plus (mémoire JavaScript, caches, audio déjà joué), et rend cette mémoire à Windows. La musique continue sans coupure.
-- **JavaScript plus économe** : le lecteur caché privilégie la mémoire à la vitesse, il ne fait que jouer la musique.
-- **MoodWave caché** : quand la fenêtre est près de l'horloge ou réduite, MoodWave rend aussi à Windows la mémoire qu'il n'utilise pas.
 
 ### 💻 Windows — `MoodWave-Setup.exe` (recommandé)
 1. Lancer `MoodWave-Setup.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même ») et suivre l'assistant.

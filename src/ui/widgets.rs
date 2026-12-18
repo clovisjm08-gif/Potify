@@ -7,15 +7,11 @@ use eframe::egui::{
 };
 use eframe::epaint::text::{LayoutJob, TextFormat, TextWrapping};
 
-pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
-pub const SURFACE: Color32 = Color32::from_rgb(18, 18, 18);
-pub const ELEVATED: Color32 = Color32::from_rgb(31, 31, 31);
-pub const HOVER: Color32 = Color32::from_rgb(42, 42, 42);
+pub use super::theme::{accent, accent_hover, bg, elevated, hover_bg, on_accent, surface};
+
 pub const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
 pub const SUBDUED: Color32 = Color32::from_rgb(179, 179, 179);
 pub const DIM: Color32 = Color32::from_rgb(110, 110, 110);
-pub const ACCENT: Color32 = Color32::from_rgb(30, 215, 96);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(60, 228, 120);
 
 /// Figtree (SIL Open Font License, assets/fonts/OFL.txt) in three weights, egui's own fonts
 /// after it for the letters it lacks (Cyrillic, Greek, emoji…).
@@ -50,28 +46,18 @@ pub fn black(size: f32) -> FontId {
 pub fn apply_theme(ctx: &egui::Context) {
     install_fonts(ctx);
     ctx.set_visuals(egui::Visuals::dark());
+    apply_colors(ctx);
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
-        v.panel_fill = SURFACE;
-        v.window_fill = ELEVATED;
-        v.extreme_bg_color = ELEVATED;
-        v.faint_bg_color = ELEVATED;
         v.override_text_color = None;
         v.hyperlink_color = TEXT;
-        v.selection.bg_fill = ACCENT.linear_multiply(0.5);
         v.selection.stroke = Stroke::new(1.0, TEXT);
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, SUBDUED);
         v.widgets.noninteractive.bg_stroke = Stroke::NONE;
-        v.widgets.inactive.bg_fill = ELEVATED;
-        v.widgets.inactive.weak_bg_fill = ELEVATED;
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, SUBDUED);
         v.widgets.inactive.corner_radius = CornerRadius::same(16);
-        v.widgets.hovered.bg_fill = HOVER;
-        v.widgets.hovered.weak_bg_fill = HOVER;
         v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
         v.widgets.hovered.corner_radius = CornerRadius::same(16);
-        v.widgets.active.bg_fill = HOVER;
-        v.widgets.active.weak_bg_fill = HOVER;
         v.widgets.active.corner_radius = CornerRadius::same(16);
         v.window_corner_radius = CornerRadius::same(8);
         v.menu_corner_radius = CornerRadius::same(6);
@@ -94,6 +80,25 @@ pub fn apply_theme(ctx: &egui::Context) {
         style.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
         style.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(24.0));
         style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    });
+}
+
+/// The theme's colours on egui's own widgets (menus, text boxes, the colour picker): again at
+/// each change of theme.
+pub fn apply_colors(ctx: &egui::Context) {
+    ctx.global_style_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = surface();
+        v.window_fill = elevated();
+        v.extreme_bg_color = elevated();
+        v.faint_bg_color = elevated();
+        v.selection.bg_fill = accent().linear_multiply(0.5);
+        v.widgets.inactive.bg_fill = elevated();
+        v.widgets.inactive.weak_bg_fill = elevated();
+        v.widgets.hovered.bg_fill = hover_bg();
+        v.widgets.hovered.weak_bg_fill = hover_bg();
+        v.widgets.active.bg_fill = hover_bg();
+        v.widgets.active.weak_bg_fill = hover_bg();
     });
 }
 
@@ -123,7 +128,7 @@ pub fn paint_equalizer(ui: &Ui, rect: Rect, moving: bool) {
         let h = if moving { 0.3 + 0.7 * (0.5 + 0.5 * (t * speed + phase).sin()) } else { [0.6, 1.0, 0.4][k] };
         let x = rect.left() + 2.0 + k as f32 * 5.0;
         let bar = Rect::from_min_max(pos2(x, rect.bottom() - 14.0 * h), pos2(x + 3.0, rect.bottom()));
-        ui.painter().rect_filled(bar, 0.0, ACCENT);
+        ui.painter().rect_filled(bar, 0.0, accent());
     }
 }
 
@@ -290,7 +295,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 Stroke::NONE,
             ));
             if icon == Icon::RepeatOne {
-                painter.circle_filled(p(0.0, 0.0), 0.16 * s, SURFACE);
+                painter.circle_filled(p(0.0, 0.0), 0.16 * s, surface());
                 painter.text(p(0.0, 0.01), Align2::CENTER_CENTER, "1", FontId::proportional(0.36 * s), color);
             }
         }
@@ -393,8 +398,8 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([c, p(0.16, 0.0)], stroke);
         }
         Icon::Check => {
-            painter.circle_filled(c, 0.42 * s, ACCENT);
-            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width, Color32::BLACK)));
+            painter.circle_filled(c, 0.42 * s, accent());
+            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width, on_accent())));
         }
         Icon::Plus => {
             painter.line_segment([p(-0.34, 0.0), p(0.34, 0.0)], stroke);
@@ -406,8 +411,8 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(0.0, -0.2), p(0.0, 0.2)], stroke);
         }
         Icon::Saved => {
-            painter.circle_filled(c, 0.46 * s, ACCENT);
-            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width * 1.2, Color32::BLACK)));
+            painter.circle_filled(c, 0.46 * s, accent());
+            painter.add(Shape::line(vec![p(-0.2, 0.0), p(-0.05, 0.15), p(0.22, -0.14)], Stroke::new(stroke.width * 1.2, on_accent())));
         }
         Icon::Pin => {
             // A push pin, tilted.
@@ -449,7 +454,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + 8.0), Sense::click());
     let color = if active {
-        if resp.hovered() { ACCENT_HOVER } else { ACCENT }
+        if resp.hovered() { accent_hover() } else { accent() }
     } else if resp.hovered() {
         TEXT
     } else {
@@ -457,7 +462,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) 
     };
     paint_icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size)), icon, color);
     if active && matches!(icon, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
-        ui.painter().circle_filled(pos2(rect.center().x, rect.bottom() - 1.0), 2.0, ACCENT);
+        ui.painter().circle_filled(pos2(rect.center().x, rect.bottom() - 1.0), 2.0, accent());
     }
     resp.on_hover_text(tip)
 }
@@ -471,7 +476,7 @@ pub fn disc_button(ui: &mut Ui, icon: Icon, diameter: f32, fill: Color32, fg: Co
 
 pub fn paint_disc(ui: &Ui, rect: Rect, icon: Icon, fill: Color32, fg: Color32, hovered: bool) {
     let r = if hovered { rect.width() * 0.52 } else { rect.width() * 0.5 };
-    let fill = if hovered && fill == ACCENT { ACCENT_HOVER } else { fill };
+    let fill = if hovered && fill == accent() { accent_hover() } else { fill };
     ui.painter().circle_filled(rect.center(), r, fill);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(rect.width() * 0.42));
     paint_icon(ui.painter(), icon_rect, icon, fg);
@@ -519,7 +524,7 @@ pub fn paint_cover(ui: &Ui, rect: Rect, url: Option<&str>, radius: f32) {
         return;
     }
     let cr = CornerRadius::same(radius.min(255.0) as u8);
-    ui.painter().rect_filled(rect, cr, HOVER);
+    ui.painter().rect_filled(rect, cr, hover_bg());
     if let Some(url) = url {
         seen(url);
         egui::Image::new(url.to_owned()).corner_radius(cr).show_loading_spinner(false).paint_at(ui, rect);
@@ -564,7 +569,7 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         return CardResponse { open: false, play: false };
     }
     let hovered = resp.hovered();
-    hover_fill(ui, rect, 6.0, ELEVATED, ease(ui, resp.id, hovered));
+    hover_fill(ui, rect, 6.0, elevated(), ease(ui, resp.id, hovered));
     let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
     let round = c.kind.round();
     if c.kind == crate::models::MediaKind::Collection {
@@ -584,14 +589,14 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         painter.multiply_opacity(shown);
         painter.circle_filled(btn.center() + vec2(0.0, 2.0), d / 2.0 + 1.0, Color32::from_black_alpha(120));
         let r = if pointer_in { d * 0.52 } else { d * 0.5 };
-        painter.circle_filled(btn.center(), r, if pointer_in { ACCENT_HOVER } else { ACCENT });
-        paint_icon(&painter, Rect::from_center_size(btn.center(), Vec2::splat(d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, Color32::BLACK);
+        painter.circle_filled(btn.center(), r, if pointer_in { accent_hover() } else { accent() });
+        paint_icon(&painter, Rect::from_center_size(btn.center(), Vec2::splat(d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, on_accent());
         if resp.clicked() && pointer_in {
             play = true;
         }
     }
     let ty = img_rect.bottom() + 8.0;
-    text_trunc(ui, pos2(rect.left() + pad, ty), &c.title, 16.0, if playing { ACCENT } else { TEXT }, img);
+    text_trunc(ui, pos2(rect.left() + pad, ty), &c.title, 16.0, if playing { accent() } else { TEXT }, img);
     if let Some(sub) = &c.subtitle {
         let g = trunc_galley(ui, sub, 14.0, SUBDUED, img, 2);
         ui.painter().galley(pos2(rect.left() + pad, ty + 22.0), g, SUBDUED);
@@ -614,7 +619,7 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
     let shown = if resp.dragged() { pick.unwrap_or(fraction) } else { fraction.clamp(0.0, 1.0) };
     ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(77, 77, 77));
     let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
-    ui.painter().rect_filled(fill, 2.0, if active { ACCENT } else { TEXT });
+    ui.painter().rect_filled(fill, 2.0, if active { accent() } else { TEXT });
     if knob > 0.0 {
         ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0 * knob, TEXT);
     }
@@ -636,9 +641,9 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let fill = if selected {
         TEXT
     } else if resp.hovered() {
-        HOVER
+        hover_bg()
     } else {
-        ELEVATED
+        elevated()
     };
     ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
@@ -665,11 +670,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
     let off = if resp.hovered() && enabled { Color32::from_gray(140) } else { Color32::from_gray(110) };
-    let fill = lerp_color(off, ACCENT, t);
+    let fill = lerp_color(off, accent(), t);
     let fill = if enabled { fill } else { fill.gamma_multiply(0.4) };
     ui.painter().rect_filled(rect, 11.0, fill);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, if enabled { Color32::BLACK } else { Color32::from_gray(60) });
+    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, if enabled { lerp_color(Color32::BLACK, on_accent(), t) } else { Color32::from_gray(60) });
     resp
 }
 
