@@ -1,6 +1,11 @@
-## MoodWave 0.4.6
+## MoodWave 0.4.7
 
-### Aléatoire intelligent
+### Interface
+- **Barres latérales plus fines** : la Bibliothèque (à gauche) et le panneau Lecture en cours / File d'attente (à droite) sont moins larges par défaut (260 px au lieu de 300 et 320), ce qui laisse plus de place à la page. On peut toujours les élargir en tirant leur bord. Les filtres de la Bibliothèque passent à la ligne quand elle est étroite.
+
+### Déjà dans la 0.4.6
+
+#### Aléatoire intelligent
 - **Comme sur Spotify** : le bouton aléatoire a maintenant trois états. Un clic : lecture aléatoire ; un deuxième clic : **aléatoire intelligent** (l'icône prend une petite étoile) ; un troisième : désactivé.
 - **Aléatoire intelligent, comme sur Spotify** : sur une playlist ou les Titres likés, Spotify ajoute ses propres titres proposés, un tous les trois titres. Ils sont marqués d'une petite étoile dans la barre de lecture et la file d'attente. Chaque activation demande à Spotify de nouvelles propositions.
 - **Un meilleur mélange** : les titres de la liste sont ordonnés par MoodWave. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit. Sur un album, seul ce mélange s'applique (Spotify n'y propose pas de titres).
