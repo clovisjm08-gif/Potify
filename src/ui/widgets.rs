@@ -206,6 +206,8 @@ pub enum Icon {
     Prev,
     Next,
     Shuffle,
+    /// The smart shuffle: the shuffle arrows with a sparkle.
+    SmartShuffle,
     Repeat,
     RepeatOne,
     HeartFilled,
@@ -284,6 +286,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 painter.line_segment([tip, tip + vec2(-0.14 * s, -0.12 * s * dy)], stroke);
                 painter.line_segment([tip, tip + vec2(-0.14 * s, 0.12 * s * dy)], stroke);
             }
+        }
+        Icon::SmartShuffle => {
+            let arrows = Rect::from_center_size(p(-0.08, 0.1), vec2(0.82 * s, 0.82 * s));
+            paint_icon(painter, arrows, Icon::Shuffle, color);
+            // A four-pointed sparkle at the top right.
+            let k = p(0.34, -0.34);
+            let (l, w) = (0.2 * s, 0.06 * s);
+            painter.add(Shape::convex_polygon(
+                vec![k + vec2(0.0, -l), k + vec2(w, -w), k + vec2(l, 0.0), k + vec2(w, w), k + vec2(0.0, l), k + vec2(-w, w), k + vec2(-l, 0.0), k + vec2(-w, -w)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Repeat | Icon::RepeatOne => {
             let r = Rect::from_center_size(c, vec2(0.8 * s, 0.5 * s));
@@ -461,7 +475,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) 
         SUBDUED
     };
     paint_icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size)), icon, color);
-    if active && matches!(icon, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
+    if active && matches!(icon, Icon::Shuffle | Icon::SmartShuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
         ui.painter().circle_filled(pos2(rect.center().x, rect.bottom() - 1.0), 2.0, accent());
     }
     resp.on_hover_text(tip)
