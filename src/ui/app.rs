@@ -297,6 +297,9 @@ pub struct PotifyApp {
     history: crate::shuffle::History,
     /// The songs Spotify's Smart Shuffle mixed into the list playing.
     smart_picks: HashSet<String>,
+    /// The shuffle changed while paused (or at launch, the song of last time shown): the next
+    /// click on Lecture plays the list on in the new order instead of only resuming.
+    reorder_pending: bool,
 }
 
 impl PotifyApp {
@@ -395,6 +398,7 @@ impl PotifyApp {
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
             history: crate::shuffle::History::load(),
             smart_picks: HashSet::new(),
+            reorder_pending: false,
         };
         #[cfg(windows)]
         {
@@ -420,6 +424,9 @@ impl PotifyApp {
             crate::log::log("accueil et bibliothèque du dernier lancement affichés");
         }
         app.run(move |s| Msg::Started(s.bridge.start()));
+        // The song of last time comes back paused: with the smart shuffle on, Lecture plays it on in
+        // the smart order.
+        app.reorder_pending = app.settings.smart_shuffle;
         if app.settings.check_updates {
             app.run(|_| Msg::Update(crate::update::check(), false));
         }
@@ -449,6 +456,7 @@ impl PotifyApp {
     fn play(&mut self, context: String, track: Option<String>, index: Option<usize>) {
         crate::log::log(&format!("clic lecture : {context} titre={track:?} position={index:?}"));
         *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
+        self.reorder_pending = false;
         // The player is still starting: it plays this as soon as it is ready.
         if self.status != Status::Ready {
             self.replay = true;
@@ -513,11 +521,21 @@ impl PotifyApp {
     /// The smart shuffle turned on or off while a list plays: the list goes on from the song
     /// playing, at the same place, in the new order (smart, or the list's own).
     fn reorder_playing(&mut self) {
-        // Paused: nothing restarts; Spotify's shuffle is off in both cases (the next play orders).
+        // Paused: nothing starts now; Spotify's shuffle is off in both cases, and the next click on
+        // Lecture plays on in the new order.
         if self.player.as_ref().is_some_and(|p| p.is_paused && p.item.is_some()) {
+            self.reorder_pending = true;
             self.run(|s| Msg::Shuffle(false, s.set_shuffle(false).is_ok()));
+            return;
         }
-        let Some(p) = self.player.as_ref().filter(|p| !p.is_paused) else { return };
+        self.reorder_now();
+    }
+
+    /// The list playing (or paused) goes on from its song, at the same place, in the order the
+    /// shuffle button now asks.
+    fn reorder_now(&mut self) {
+        self.reorder_pending = false;
+        let Some(p) = self.player.as_ref() else { return };
         let Some(item) = p.item.as_ref().filter(|i| i.uri.starts_with("spotify:track:")) else { return };
         let Some(context) = p.context_uri.clone().filter(|c| crate::shuffle::can_order(c)) else {
             // Not a list MoodWave can order: Spotify's shuffle follows the button.
@@ -1246,6 +1264,10 @@ impl PotifyApp {
         if self.is_playing() {
             self.command("player.pause", json!({}));
             self.show_paused(true);
+        } else if self.reorder_pending && self.player.as_ref().is_some_and(|p| p.item.is_some()) {
+            crate::log::log("clic lecture : reprise dans l'ordre de l'aléatoire choisi");
+            self.reorder_now();
+            self.show_paused(false);
         } else {
             crate::log::log("clic lecture : reprise");
             self.run(|s| match s.resume() {
