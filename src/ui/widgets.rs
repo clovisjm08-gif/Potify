@@ -206,6 +206,10 @@ pub enum Icon {
     Prev,
     Next,
     Shuffle,
+    /// The smart shuffle: the shuffle arrows with a sparkle.
+    SmartShuffle,
+    /// A four-pointed star: the songs Spotify's Smart Shuffle added.
+    Sparkle,
     Repeat,
     RepeatOne,
     HeartFilled,
@@ -283,6 +287,21 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             for (tip, dy) in [(p(0.42, 0.25), 1.0), (p(0.42, -0.25), -1.0)] {
                 painter.line_segment([tip, tip + vec2(-0.14 * s, -0.12 * s * dy)], stroke);
                 painter.line_segment([tip, tip + vec2(-0.14 * s, 0.12 * s * dy)], stroke);
+            }
+        }
+        Icon::SmartShuffle => {
+            let arrows = Rect::from_center_size(p(-0.08, 0.1), vec2(0.82 * s, 0.82 * s));
+            paint_icon(painter, arrows, Icon::Shuffle, color);
+            // A four-pointed sparkle at the top right.
+            paint_icon(painter, Rect::from_center_size(p(0.34, -0.34), vec2(0.4 * s, 0.4 * s)), Icon::Sparkle, color);
+        }
+        Icon::Sparkle => {
+            // Four points; drawn as four triangles (the star is not convex).
+            let (l, w) = (0.5 * s, 0.14 * s);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                let tip = c + vec2(dx * l, dy * l);
+                let side = vec2(-dy * w, dx * w);
+                painter.add(Shape::convex_polygon(vec![c + side, tip, c - side], color, Stroke::NONE));
             }
         }
         Icon::Repeat | Icon::RepeatOne => {
@@ -461,7 +480,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) 
         SUBDUED
     };
     paint_icon(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(size)), icon, color);
-    if active && matches!(icon, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
+    if active && matches!(icon, Icon::Shuffle | Icon::SmartShuffle | Icon::Repeat | Icon::RepeatOne | Icon::Lyrics | Icon::Queue | Icon::NowPlaying | Icon::Browser) {
         ui.painter().circle_filled(pos2(rect.center().x, rect.bottom() - 1.0), 2.0, accent());
     }
     resp.on_hover_text(tip)

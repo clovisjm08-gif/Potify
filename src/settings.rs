@@ -19,6 +19,9 @@ pub struct Settings {
     pub cover_theme: bool,
     /// …the background too, not only the accent.
     pub cover_background: bool,
+    /// The smart shuffle (its button next to the shuffle's): MoodWave orders the lists itself,
+    /// Spotify's own shuffle stays off.
+    pub smart_shuffle: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +33,7 @@ impl Default for Settings {
             background: crate::ui::theme::DEFAULT_BACKGROUND,
             cover_theme: false,
             cover_background: true,
+            smart_shuffle: false,
         }
     }
 }
@@ -53,6 +57,7 @@ impl Settings {
             background: color(&v["background"]).unwrap_or(d.background),
             cover_theme: v["cover_theme"].as_bool().unwrap_or(d.cover_theme),
             cover_background: v["cover_background"].as_bool().unwrap_or(d.cover_background),
+            smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
         }
     }
 
@@ -64,6 +69,7 @@ impl Settings {
             "background": self.background,
             "cover_theme": self.cover_theme,
             "cover_background": self.cover_background,
+            "smart_shuffle": self.smart_shuffle,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

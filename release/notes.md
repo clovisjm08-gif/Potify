@@ -1,6 +1,13 @@
-## MoodWave 0.4.5
+## MoodWave 0.4.6
 
-### Thèmes
+### Aléatoire intelligent
+- **Comme sur Spotify** : le bouton aléatoire a maintenant trois états. Un clic : lecture aléatoire ; un deuxième clic : **aléatoire intelligent** (l'icône prend une petite étoile) ; un troisième : désactivé.
+- **Aléatoire intelligent, comme sur Spotify** : sur une playlist ou les Titres likés, Spotify ajoute ses propres titres proposés, un tous les trois titres. Ils sont marqués d'une petite étoile dans la barre de lecture et la file d'attente. Chaque activation demande à Spotify de nouvelles propositions.
+- **Un meilleur mélange** : les titres de la liste sont ordonnés par MoodWave. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit. Sur un album, seul ce mélange s'applique (Spotify n'y propose pas de titres).
+
+### Déjà dans la 0.4.5
+
+#### Thèmes
 - **Couleurs selon la pochette** : dans Réglages → Apparence, une option fait suivre aux couleurs de MoodWave la pochette du titre en cours (boutons Lecture, titre en cours, interrupteurs, cœurs), avec un fond très sombre de la même teinte si tu le veux. Les couleurs glissent en douceur d'une chanson à l'autre.
 - **Ton propre thème** : neuf thèmes tout prêts (MoodWave, Océan, Améthyste, Sakura, Coucher de soleil, Rubis, Menthe, Or, Graphite), ou n'importe quelle couleur d'accent et de fond au choix. Le thème est gardé d'un lancement à l'autre et se réinitialise en un clic.
 
