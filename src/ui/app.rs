@@ -481,28 +481,19 @@ impl PotifyApp {
         self.shuffle_choice.unwrap_or_else(|| self.player.as_ref().is_some_and(|p| p.shuffle))
     }
 
-    /// The smart shuffle button: on, the list playing goes on from its song in the smart order;
-    /// off, in the list's own order.
-    fn toggle_smart_shuffle(&mut self) {
-        self.settings.smart_shuffle = !self.settings.smart_shuffle;
-        self.settings.save();
-        self.shuffle_choice = None;
-        if self.settings.smart_shuffle {
-            self.toast("Aléatoire intelligent activé");
-        }
-        self.reorder_playing();
-    }
-
-    /// The smart shuffle button, next to the shuffle's.
-    fn smart_shuffle_button(&mut self, ui: &mut Ui, size: f32) {
-        let on = self.settings.smart_shuffle;
-        let tip = if on {
-            "Désactiver l'aléatoire intelligent"
+    /// The shuffle button, as Spotify's: off, then shuffle, then smart shuffle (with a sparkle).
+    fn shuffle_button(&mut self, ui: &mut Ui, size: f32) {
+        let smart = self.settings.smart_shuffle;
+        let on = smart || self.shuffle_on();
+        let (icon, tip) = if smart {
+            (Icon::SmartShuffle, "Aléatoire intelligent (clic : désactiver la lecture aléatoire)")
+        } else if on {
+            (Icon::Shuffle, "Lecture aléatoire (clic : aléatoire intelligent, jamais deux fois de suite le même artiste)")
         } else {
-            "Aléatoire intelligent : jamais deux fois de suite le même artiste, les titres écoutés récemment à la fin"
+            (Icon::Shuffle, "Activer la lecture aléatoire")
         };
-        if icon_button(ui, Icon::SmartShuffle, size, on, tip).clicked() {
-            self.toggle_smart_shuffle();
+        if icon_button(ui, icon, size, on, tip).clicked() {
+            self.toggle_shuffle();
         }
     }
 
@@ -517,6 +508,10 @@ impl PotifyApp {
     /// The smart shuffle turned on or off while a list plays: the list goes on from the song
     /// playing, at the same place, in the new order (smart, or the list's own).
     fn reorder_playing(&mut self) {
+        // Paused: nothing restarts; Spotify's shuffle is off in both cases (the next play orders).
+        if self.player.as_ref().is_some_and(|p| p.is_paused && p.item.is_some()) {
+            self.run(|s| Msg::Shuffle(false, s.set_shuffle(false).is_ok()));
+        }
         let Some(p) = self.player.as_ref().filter(|p| !p.is_paused) else { return };
         let Some(item) = p.item.as_ref().filter(|i| i.uri.starts_with("spotify:track:")) else { return };
         let Some(context) = p.context_uri.clone().filter(|c| crate::shuffle::can_order(c)) else {
@@ -545,13 +540,25 @@ impl PotifyApp {
 
     /// Turns shuffle on or off. Before anything played the page has no device and refuses it:
     /// the choice is kept and set right after the next play.
+    /// Off -> shuffle -> smart shuffle -> off, as Spotify's button. The smart shuffle reorders the
+    /// list playing from its song; leaving it plays the list on in its own order.
     fn toggle_shuffle(&mut self) {
-        // Spotify's shuffle turned on ends the smart one.
         if self.settings.smart_shuffle {
             self.settings.smart_shuffle = false;
             self.settings.save();
+            self.shuffle_choice = Some(false);
+            self.reorder_playing();
+            return;
         }
-        let on = !self.shuffle_on();
+        if self.shuffle_on() {
+            self.settings.smart_shuffle = true;
+            self.settings.save();
+            self.shuffle_choice = None;
+            self.toast("Aléatoire intelligent");
+            self.reorder_playing();
+            return;
+        }
+        let on = true;
         self.shuffle_choice = Some(on);
         if self.player.as_ref().is_some_and(|p| p.item.is_some()) {
             self.run(move |s| Msg::Shuffle(on, s.set_shuffle(on).is_ok()));
@@ -2390,12 +2397,7 @@ impl PotifyApp {
                     self.play_list(&context, &list.tracks);
                 }
                 ui.add_space(8.0);
-                let shuffle_on = self.shuffle_on();
-                let tip = if shuffle_on { "Désactiver la lecture aléatoire" } else { "Activer la lecture aléatoire" };
-                if icon_button(ui, Icon::Shuffle, 30.0, shuffle_on, tip).clicked() {
-                    self.toggle_shuffle();
-                }
-                self.smart_shuffle_button(ui, 30.0);
+                self.shuffle_button(ui, 30.0);
                 ui.add_space(4.0);
                 let more = icon_button(ui, Icon::More, 30.0, false, &format!("Plus d'options pour {}", list.title));
                 let mut pick = 0;
@@ -3260,14 +3262,8 @@ impl PotifyApp {
         cui.add_enabled_ui(ready, |ui| {
             ui.horizontal(|ui| {
                 let row_w = 5.0 * 40.0 + 24.0;
-                // The smart shuffle's button left of the row: the play button stays centred.
-                let smart_w = 26.0 + ui.spacing().item_spacing.x;
-                ui.add_space((center_w - row_w) / 2.0 - smart_w);
-                self.smart_shuffle_button(ui, 18.0);
-                let shuffle_on = self.shuffle_on();
-                if icon_button(ui, Icon::Shuffle, 18.0, shuffle_on, if shuffle_on { "Désactiver la lecture aléatoire" } else { "Activer la lecture aléatoire" }).clicked() {
-                    self.toggle_shuffle();
-                }
+                ui.add_space((center_w - row_w) / 2.0);
+                self.shuffle_button(ui, 18.0);
                 if icon_button(ui, Icon::Prev, 18.0, false, "Précédent").clicked() {
                     self.skip(false);
                 }
