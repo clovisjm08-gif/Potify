@@ -2,7 +2,7 @@
 
 ### Aléatoire intelligent
 - **Un nouveau bouton**, juste à côté de celui de l'aléatoire (dans la barre de lecture et en haut des playlists et albums) : avec lui, MoodWave choisit lui-même l'ordre des titres d'une playlist, d'un album ou des Titres likés. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Chaque lancement donne un nouvel ordre.
-- Activé pendant l'écoute, il remélange la suite à partir du titre en cours, sans le couper. Le bouton aléatoire habituel reste l'aléatoire de Spotify ; les deux ne s'allument jamais en même temps.
+- Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit. Le bouton aléatoire habituel reste l'aléatoire de Spotify ; les deux ne s'allument jamais en même temps.
 
 ### Déjà dans la 0.4.5
 
