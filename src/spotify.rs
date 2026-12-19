@@ -697,6 +697,77 @@ impl Spotify {
         if refused { Err("Spotify refuse de lire ce titre (il n'est peut-être pas disponible)".into()) } else { Ok(()) }
     }
 
+    /// Plays `context_uri` from `track_uri` at `position_ms` (the smart shuffle turned off: the
+    /// list goes on in its own order from the song playing).
+    pub fn play_from(&self, context_uri: &str, track_uri: Option<&str>, position_ms: i64) -> Result<(), String> {
+        let _ = self.set_shuffle(false);
+        self.play_at(context_uri, track_uri, None, position_ms)
+    }
+
+    /// The smart shuffle: the list's songs (`tracks`, read here when not given) played in the
+    /// order of shuffle::smart_order, from `first` (and `position_ms` in it) when given. Spotify's
+    /// own shuffle is turned off so it does not mix that order again. When the page does not
+    /// take the order (the song asked first does not start), the list is played with Spotify's
+    /// shuffle instead.
+    pub fn play_smart(&self, context_uri: &str, tracks: Option<Vec<Track>>, first: Option<&str>, position_ms: i64, recent: &[String]) -> Result<(), String> {
+        let tracks = match tracks {
+            Some(t) if !t.is_empty() => t,
+            _ => self.context_tracks(context_uri)?,
+        };
+        let order = crate::shuffle::smart_order(&tracks, first, recent, &mut crate::shuffle::Rng::fresh());
+        let Some(head) = order.first().cloned() else { return self.play(context_uri, first, None) };
+        crate::log::log(&format!("aléatoire intelligent : {} titres, premier {head}", order.len()));
+        // Before the first play the page has no device and refuses it: set again after.
+        let _ = self.bridge.call("player.setShuffle", json!({"on": false}));
+        let mut args = json!({"contextUri": context_uri, "order": order, "trackUri": head});
+        if position_ms > 0 {
+            args["positionMs"] = json!(position_ms);
+        }
+        let sent = std::time::Instant::now();
+        let took = match self.bridge.call_timeout("player.play", args, Duration::from_secs(30)) {
+            Ok(_) => {
+                if self.bridge.command_status_after(sent, Duration::from_millis(2500)) == Some(403) {
+                    false
+                } else {
+                    // The song asked first starts within a few seconds when the order was taken.
+                    (0..30).any(|_| {
+                        let ok = self.bridge.state().is_some_and(|s| s.item.as_ref().is_some_and(|i| i.uri == head));
+                        if !ok {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        ok
+                    })
+                }
+            }
+            Err(e) => {
+                crate::log::log(&format!("aléatoire intelligent refusé : {e}"));
+                false
+            }
+        };
+        if took {
+            if self.bridge.state().is_some_and(|s| s.shuffle) {
+                let _ = self.set_shuffle(false);
+            }
+            return Ok(());
+        }
+        crate::log::log("aléatoire intelligent non pris par la page : aléatoire de Spotify à la place");
+        self.play(context_uri, first, None)?;
+        self.set_shuffle(true)
+    }
+
+    /// The songs of a playlist, an album or the liked songs.
+    fn context_tracks(&self, uri: &str) -> Result<Vec<Track>, String> {
+        if uri.starts_with("spotify:playlist:") {
+            self.playlist(uri).map(|l| l.tracks)
+        } else if uri.starts_with("spotify:album:") {
+            self.album(uri).map(|l| l.tracks)
+        } else if uri.ends_with(":collection") {
+            self.liked_songs().map(|l| l.tracks)
+        } else {
+            Err("liste sans ordre possible".into())
+        }
+    }
+
     fn play_at(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>, position_ms: i64) -> Result<(), String> {
         let mut args = json!({"contextUri": context_uri});
         if let Some(t) = track_uri {

@@ -291,6 +291,8 @@ pub struct PotifyApp {
     update: UpdateState,
     /// Started with the computer: the window goes away at the first frame.
     start_hidden: bool,
+    /// The songs heard lately, for the smart shuffle.
+    history: crate::shuffle::History,
 }
 
 impl PotifyApp {
@@ -387,6 +389,7 @@ impl PotifyApp {
             autostart: crate::settings::autostart(),
             update: UpdateState::Idle,
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
+            history: crate::shuffle::History::load(),
         };
         #[cfg(windows)]
         {
@@ -447,7 +450,18 @@ impl PotifyApp {
             self.toast("Le lecteur démarre : la lecture commence dans un instant");
             return;
         }
-        let shuffle = self.shuffle_choice;
+        if self.smart_shuffle() && crate::shuffle::can_order(&context) {
+            let tracks = self.cached_tracks(&context);
+            let recent = self.history.snapshot();
+            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent) {
+                Ok(()) => Msg::Toast(String::new()),
+                Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
+            });
+            return;
+        }
+        // The smart shuffle is chosen but this can not be ordered here (an artist, a song):
+        // Spotify's shuffle follows the button.
+        let shuffle = if self.settings.smart_shuffle { Some(self.settings.shuffle) } else { self.shuffle_choice };
         self.run(move |s| match s.play(&context, track.as_deref(), index) {
             // The page has a device once it plays: the shuffle chosen before can be set now.
             Ok(()) => match shuffle {
@@ -458,14 +472,66 @@ impl PotifyApp {
         });
     }
 
-    /// The shuffle shown: the user's pending choice, else the page's.
+    /// The shuffle shown: with the smart shuffle, MoodWave's own choice; else the user's pending
+    /// choice, else the page's.
     fn shuffle_on(&self) -> bool {
+        if self.settings.smart_shuffle {
+            return self.settings.shuffle;
+        }
         self.shuffle_choice.unwrap_or_else(|| self.player.as_ref().is_some_and(|p| p.shuffle))
+    }
+
+    /// Shuffle is on and plays in MoodWave's smart order.
+    fn smart_shuffle(&self) -> bool {
+        self.settings.smart_shuffle && self.settings.shuffle
+    }
+
+    /// The songs of a list already read (its page was opened).
+    fn cached_tracks(&self, uri: &str) -> Option<Vec<Track>> {
+        self.pages.values().find_map(|p| match p {
+            Load::Ready(PageData::List(l)) if l.uri == uri && !l.tracks.is_empty() => Some(l.tracks.clone()),
+            _ => None,
+        })
+    }
+
+    /// The smart shuffle turned on or off while a list plays: the list goes on from the song
+    /// playing, at the same place, in the new order (smart, or the list's own).
+    fn reorder_playing(&mut self) {
+        let Some(p) = self.player.as_ref().filter(|p| !p.is_paused) else { return };
+        let Some(item) = p.item.as_ref().filter(|i| i.uri.starts_with("spotify:track:")) else { return };
+        let Some(context) = p.context_uri.clone().filter(|c| crate::shuffle::can_order(c)) else {
+            // Not a list MoodWave can order: Spotify's shuffle follows the button.
+            let on = self.settings.shuffle;
+            if p.item.is_some() {
+                self.run(move |s| Msg::Shuffle(on, s.set_shuffle(on).is_ok()));
+            }
+            return;
+        };
+        let (track, position) = (item.uri.clone(), p.position_now(now_ms()));
+        if self.settings.shuffle {
+            let tracks = self.cached_tracks(&context);
+            let recent = self.history.snapshot();
+            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent) {
+                Ok(()) => Msg::Toast(String::new()),
+                Err(e) => Msg::Toast(format!("Aléatoire impossible : {e}")),
+            });
+        } else {
+            self.run(move |s| match s.play_from(&context, Some(&track), position) {
+                Ok(()) => Msg::Toast(String::new()),
+                Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
+            });
+        }
     }
 
     /// Turns shuffle on or off. Before anything played the page has no device and refuses it:
     /// the choice is kept and set right after the next play.
     fn toggle_shuffle(&mut self) {
+        if self.settings.smart_shuffle {
+            self.settings.shuffle = !self.settings.shuffle;
+            self.settings.save();
+            self.reorder_playing();
+            return;
+        }
         let on = !self.shuffle_on();
         self.shuffle_choice = Some(on);
         if self.player.as_ref().is_some_and(|p| p.item.is_some()) {
@@ -477,6 +543,9 @@ impl PotifyApp {
     fn play_list(&mut self, context: &str, tracks: &[Track]) {
         if self.context_uri() == Some(context) {
             self.toggle_play();
+        } else if self.smart_shuffle() {
+            // The smart order picks the first song too.
+            self.play(context.to_owned(), None, None);
         } else if self.shuffle_on() && !tracks.is_empty() {
             let i = (now_ms().unsigned_abs() as usize) % tracks.len();
             self.play(context.to_owned(), Some(tracks[i].uri.clone()), Some(i));
@@ -1216,6 +1285,9 @@ impl PotifyApp {
         self.last_lyric_line = None;
         self.lyrics_manual = None;
         if let Some(item) = item.filter(|i| !i.is_ad).cloned() {
+            if item.uri.starts_with("spotify:track:") {
+                self.history.push(&item.uri);
+            }
             if !self.liked.contains_key(&item.uri) && item.uri.starts_with("spotify:track:") {
                 let uri = item.uri.clone();
                 self.run(move |s| Msg::Liked(uri.clone(), s.is_liked(&uri).unwrap_or(false)));
@@ -3496,6 +3568,32 @@ impl PotifyApp {
             ui.add_space(8.0);
 
             self.appearance_settings(ui);
+
+            settings_section(ui, "Lecture");
+            let mut smart = self.settings.smart_shuffle;
+            if setting_row(
+                ui,
+                "Aléatoire intelligent",
+                TEXT,
+                "Avec le bouton Aléatoire : un même artiste ou album ne revient pas deux fois de suite, ses titres sont répartis sur toute la liste, et ceux écoutés récemment passent à la fin. Sans, c'est l'aléatoire de Spotify.",
+                |ui| switch(ui, &mut smart, true).changed(),
+            ) {
+                // The button keeps what it showed.
+                let shown = self.shuffle_on();
+                self.settings.smart_shuffle = smart;
+                self.settings.shuffle = shown;
+                self.settings.save();
+                if smart {
+                    if shown {
+                        self.reorder_playing();
+                    }
+                } else {
+                    self.shuffle_choice = Some(shown);
+                    if self.player.as_ref().is_some_and(|p| p.item.is_some()) {
+                        self.run(move |s| Msg::Shuffle(shown, s.set_shuffle(shown).is_ok()));
+                    }
+                }
+            }
 
             settings_section(ui, "Démarrage");
             let mut on = self.autostart;

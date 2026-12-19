@@ -20,6 +20,7 @@ mod log;
 mod lyrics;
 mod models;
 mod settings;
+mod shuffle;
 mod single;
 mod spotify;
 mod update;
