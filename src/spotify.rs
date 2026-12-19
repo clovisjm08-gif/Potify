@@ -709,14 +709,27 @@ impl Spotify {
     /// own shuffle is turned off so it does not mix that order again. When the page does not
     /// take the order (the song asked first does not start), the list is played with Spotify's
     /// shuffle instead.
-    pub fn play_smart(&self, context_uri: &str, tracks: Option<Vec<Track>>, first: Option<&str>, position_ms: i64, recent: &[String]) -> Result<(), String> {
+    ///
+    /// As Spotify's Smart Shuffle, Spotify's own picks for a playlist (or the liked songs) are
+    /// mixed in, one every three songs; `reset` asks Spotify for a new set of picks first (as the
+    /// Web Player does when Smart Shuffle is chosen). Returns the picks played.
+    pub fn play_smart(&self, context_uri: &str, tracks: Option<Vec<Track>>, first: Option<&str>, position_ms: i64, recent: &[String], reset: bool) -> Result<Vec<String>, String> {
         let tracks = match tracks {
             Some(t) if !t.is_empty() => t,
             _ => self.context_tracks(context_uri)?,
         };
-        let order = crate::shuffle::smart_order(&tracks, first, recent, &mut crate::shuffle::Rng::fresh());
-        let Some(head) = order.first().cloned() else { return self.play(context_uri, first, None) };
-        crate::log::log(&format!("aléatoire intelligent : {} titres, premier {head}", order.len()));
+        let own = crate::shuffle::smart_order(&tracks, first, recent, &mut crate::shuffle::Rng::fresh());
+        if own.is_empty() {
+            return self.play(context_uri, first, None).map(|_| Vec::new());
+        }
+        if reset {
+            self.smart_reset(context_uri);
+        }
+        let picks = self.smart_picks(context_uri);
+        let order = crate::shuffle::interleave(own, &picks);
+        let picks: Vec<String> = picks.into_iter().filter(|p| order.contains(p)).collect();
+        let head = order[0].clone();
+        crate::log::log(&format!("aléatoire intelligent : {} titres dont {} proposés par Spotify, premier {head}", order.len(), picks.len()));
         // Before the first play the page has no device and refuses it: set again after.
         let _ = self.bridge.call("player.setShuffle", json!({"on": false}));
         let mut args = json!({"contextUri": context_uri, "order": order, "trackUri": head});
@@ -748,11 +761,39 @@ impl Spotify {
             if self.bridge.state().is_some_and(|s| s.shuffle) {
                 let _ = self.set_shuffle(false);
             }
-            return Ok(());
+            return Ok(picks);
         }
         crate::log::log("aléatoire intelligent non pris par la page : aléatoire de Spotify à la place");
         self.play(context_uri, first, None)?;
-        self.set_shuffle(true)
+        self.set_shuffle(true).map(|_| Vec::new())
+    }
+
+    /// Spotify's Smart Shuffle picks for a playlist or the liked songs (none for anything else,
+    /// or when Spotify does not give them: the list then plays alone).
+    fn smart_picks(&self, context_uri: &str) -> Vec<String> {
+        let Some(id) = crate::shuffle::enhance_id(context_uri) else { return Vec::new() };
+        let url = format!("https://spclient.wg.spotify.com/context-resolve/v1/spotify:playlist:{id}?spotify-apply-lenses=enhance");
+        match self.get_json(&url) {
+            Ok(Some(v)) => crate::shuffle::enhanced_picks(&v),
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                crate::log::log(&format!("aléatoire intelligent : propositions de Spotify indisponibles ({e})"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// A new set of Smart Shuffle picks, as the Web Player asks when Smart Shuffle is turned on
+    /// (signal "reset" of the "enhance" lens; its data is the protobuf {lens_identifier: "enhance"}).
+    fn smart_reset(&self, context_uri: &str) {
+        let Some(id) = crate::shuffle::enhance_id(context_uri) else { return };
+        let url = format!("https://spclient.wg.spotify.com/playlist/v2/playlist/{id}/signals?spotify-apply-lenses=enhance");
+        let body = json!({"emittedSignals": [{"identifier": "reset", "data": "CgdlbmhhbmNl"}]});
+        match self.send("POST", &url, Some(body.to_string())) {
+            Ok((code, _)) if code < 300 => {}
+            Ok((code, _)) => crate::log::log(&format!("aléatoire intelligent : nouvelles propositions refusées (HTTP {code})")),
+            Err(e) => crate::log::log(&format!("aléatoire intelligent : nouvelles propositions refusées ({e})")),
+        }
     }
 
     /// The songs of a playlist, an album or the liked songs.

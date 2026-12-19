@@ -208,6 +208,8 @@ pub enum Icon {
     Shuffle,
     /// The smart shuffle: the shuffle arrows with a sparkle.
     SmartShuffle,
+    /// A four-pointed star: the songs Spotify's Smart Shuffle added.
+    Sparkle,
     Repeat,
     RepeatOne,
     HeartFilled,
@@ -291,13 +293,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             let arrows = Rect::from_center_size(p(-0.08, 0.1), vec2(0.82 * s, 0.82 * s));
             paint_icon(painter, arrows, Icon::Shuffle, color);
             // A four-pointed sparkle at the top right.
-            let k = p(0.34, -0.34);
-            let (l, w) = (0.2 * s, 0.06 * s);
-            painter.add(Shape::convex_polygon(
-                vec![k + vec2(0.0, -l), k + vec2(w, -w), k + vec2(l, 0.0), k + vec2(w, w), k + vec2(0.0, l), k + vec2(-w, w), k + vec2(-l, 0.0), k + vec2(-w, -w)],
-                color,
-                Stroke::NONE,
-            ));
+            paint_icon(painter, Rect::from_center_size(p(0.34, -0.34), vec2(0.4 * s, 0.4 * s)), Icon::Sparkle, color);
+        }
+        Icon::Sparkle => {
+            // Four points; drawn as four triangles (the star is not convex).
+            let (l, w) = (0.5 * s, 0.14 * s);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                let tip = c + vec2(dx * l, dy * l);
+                let side = vec2(-dy * w, dx * w);
+                painter.add(Shape::convex_polygon(vec![c + side, tip, c - side], color, Stroke::NONE));
+            }
         }
         Icon::Repeat | Icon::RepeatOne => {
             let r = Rect::from_center_size(c, vec2(0.8 * s, 0.5 * s));

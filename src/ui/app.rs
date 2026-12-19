@@ -81,6 +81,8 @@ enum Msg {
     Outputs(Vec<Device>, Vec<(String, String)>, String),
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
+    /// The songs Spotify's Smart Shuffle added to the list playing (marked with a sparkle).
+    SmartPicks(Vec<String>),
     Toast(String),
     /// A player command failed: what the page last said is shown again, with this message.
     Undo(String),
@@ -293,6 +295,8 @@ pub struct PotifyApp {
     start_hidden: bool,
     /// The songs heard lately, for the smart shuffle.
     history: crate::shuffle::History,
+    /// The songs Spotify's Smart Shuffle mixed into the list playing.
+    smart_picks: HashSet<String>,
 }
 
 impl PotifyApp {
@@ -390,6 +394,7 @@ impl PotifyApp {
             update: UpdateState::Idle,
             start_hidden: std::env::args().any(|a| a == crate::settings::AUTOSTART_ARG),
             history: crate::shuffle::History::load(),
+            smart_picks: HashSet::new(),
         };
         #[cfg(windows)]
         {
@@ -453,8 +458,8 @@ impl PotifyApp {
         if self.settings.smart_shuffle && crate::shuffle::can_order(&context) {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent) {
-                Ok(()) => Msg::Toast(String::new()),
+            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent, false) {
+                Ok(picks) => Msg::SmartPicks(picks),
                 Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
             });
             return;
@@ -526,8 +531,8 @@ impl PotifyApp {
         if self.settings.smart_shuffle {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent) {
-                Ok(()) => Msg::Toast(String::new()),
+            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent, true) {
+                Ok(picks) => Msg::SmartPicks(picks),
                 Err(e) => Msg::Toast(format!("Aléatoire impossible : {e}")),
             });
         } else {
@@ -546,6 +551,7 @@ impl PotifyApp {
         if self.settings.smart_shuffle {
             self.settings.smart_shuffle = false;
             self.settings.save();
+            self.smart_picks.clear();
             self.shuffle_choice = Some(false);
             self.reorder_playing();
             return;
@@ -990,6 +996,12 @@ impl PotifyApp {
                     self.devices = devices;
                     self.outputs = list;
                     self.output = current;
+                }
+                Msg::SmartPicks(picks) => {
+                    if !picks.is_empty() {
+                        self.toast(format!("Aléatoire intelligent : {} titres proposés par Spotify ajoutés", picks.len()));
+                    }
+                    self.smart_picks = picks.into_iter().collect();
                 }
                 Msg::Shuffle(on, applied) => {
                     if applied {
@@ -2955,7 +2967,7 @@ impl PotifyApp {
                             ui.set_width(ui.available_width());
                             ui.label(RichText::new("À suivre").color(TEXT).size(14.0).strong());
                             ui.add_space(6.0);
-                            queue_row(ui, next, false);
+                            queue_row(ui, next, false, self.smart_picks.contains(&next.uri));
                         });
                     }
             });
@@ -3188,13 +3200,13 @@ impl PotifyApp {
             Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
                 if let Some(c) = &q.current {
                     ui.label(RichText::new("En cours de lecture").color(TEXT).size(15.0).strong());
-                    queue_row(ui, c, true);
+                    queue_row(ui, c, true, self.smart_picks.contains(&c.uri));
                     ui.add_space(14.0);
                 }
                 if !q.queued.is_empty() {
                     ui.label(RichText::new("Suivants dans la file d'attente").color(TEXT).size(15.0).strong());
                     for t in &q.queued {
-                        if queue_row(ui, t, false).double_clicked() {
+                        if queue_row(ui, t, false, self.smart_picks.contains(&t.uri)).double_clicked() {
                             skip_to = Some(t.clone());
                         }
                     }
@@ -3203,7 +3215,7 @@ impl PotifyApp {
                 if !q.next_up.is_empty() {
                     ui.label(RichText::new("À suivre").color(TEXT).size(15.0).strong());
                     for t in q.next_up.iter().take(50) {
-                        if queue_row(ui, t, false).double_clicked() {
+                        if queue_row(ui, t, false, self.smart_picks.contains(&t.uri)).double_clicked() {
                             skip_to = Some(t.clone());
                         }
                     }
@@ -3234,7 +3246,9 @@ impl PotifyApp {
             let tw = left.right() - tx - 40.0;
             let nr = text_trunc(ui, pos2(tx, left.center().y - 20.0), &it.name, 14.0, TEXT, tw);
             let names = it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-            let ar = text_trunc(ui, pos2(tx, left.center().y + 2.0), &names, 12.0, SUBDUED, tw);
+            // A song Spotify's Smart Shuffle added: a sparkle before its artists.
+            let ax = if self.smart_picks.contains(&it.uri) { sparkle(ui, pos2(tx, left.center().y + 2.0)) } else { tx };
+            let ar = text_trunc(ui, pos2(ax, left.center().y + 2.0), &names, 12.0, SUBDUED, tw - (ax - tx));
             let nr_resp = ui.interact(nr, egui::Id::unique("np-name"), Sense::click());
             if nr_resp.clicked()
                 && let Some(a) = &it.album {
@@ -3436,7 +3450,8 @@ enum RowAction {
     Remove(String),
 }
 
-fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool) -> egui::Response {
+/// A row of the queue; `pick`: a song Spotify's Smart Shuffle added (a sparkle before its artists).
+fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool, pick: bool) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -3449,8 +3464,15 @@ fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool) -> egui::Response {
     let tw = rect.right() - tx - 6.0;
     text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 14.0, if current { accent() } else { TEXT }, tw);
     let names = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-    text_trunc(ui, pos2(tx, rect.top() + 30.0), &names, 12.0, SUBDUED, tw);
+    let ax = if pick { sparkle(ui, pos2(tx, rect.top() + 30.0)) } else { tx };
+    text_trunc(ui, pos2(ax, rect.top() + 30.0), &names, 12.0, SUBDUED, tw - (ax - tx));
     resp
+}
+
+/// The Smart Shuffle's mark before a line of 12 pt text at `at`: where the text then starts.
+fn sparkle(ui: &Ui, at: egui::Pos2) -> f32 {
+    paint_icon(ui.painter(), Rect::from_min_size(at + vec2(0.0, 1.0), vec2(12.0, 12.0)), Icon::Sparkle, accent());
+    at.x + 16.0
 }
 
 fn format_date(iso: &str) -> String {

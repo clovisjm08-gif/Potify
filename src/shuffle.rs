@@ -198,6 +198,60 @@ pub fn smart_order(tracks: &[Track], first: Option<&str>, recent: &[String], rng
     out
 }
 
+/// The playlist Spotify's smart shuffle answers for the liked songs (the server resolves it to
+/// the signed-in account's own): their collection uri is refused with the lens.
+pub const LIKED_MIRROR: &str = "37i9dQZF1F5p3rmiWPIYgZ";
+
+/// The playlist id Spotify's smart shuffle works on, for a context (playlists and liked songs).
+pub fn enhance_id(context_uri: &str) -> Option<String> {
+    if context_uri.ends_with(":collection") {
+        return Some(LIKED_MIRROR.to_owned());
+    }
+    let id = context_uri.strip_prefix("spotify:playlist:")?;
+    (id.len() == 22 && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_owned())
+}
+
+/// Spotify's picks in a context resolved through the "enhance" lens: the songs marked
+/// "enhanced_recommendation", each once, in the slots Spotify gave them ("shuffle.distribution":
+/// "d(27.0)"), those without a slot after.
+pub fn enhanced_picks(v: &serde_json::Value) -> Vec<String> {
+    let slot = |s: &str| -> u32 {
+        s.strip_prefix("d(").and_then(|r| r.strip_suffix(')')).and_then(|n| n.split('.').next()?.parse().ok()).unwrap_or(0)
+    };
+    let mut seen = HashSet::new();
+    let mut picks: Vec<(u32, usize, String)> = Vec::new();
+    for page in v["pages"].as_array().into_iter().flatten() {
+        for t in page["tracks"].as_array().into_iter().flatten() {
+            let Some(uri) = t["uri"].as_str().filter(|u| u.starts_with("spotify:track:")) else { continue };
+            let md = &t["metadata"];
+            if md["provider"].as_str() != Some("enhanced_recommendation") || !seen.insert(uri.to_owned()) {
+                continue;
+            }
+            let s = md["shuffle.distribution"].as_str().map(slot).unwrap_or(0);
+            picks.push((if s == 0 { u32::MAX } else { s }, picks.len(), uri.to_owned()));
+        }
+    }
+    picks.sort();
+    picks.into_iter().map(|(_, _, u)| u).collect()
+}
+
+/// Spotify's picks put into the order as its smart shuffle does: one after every three songs of
+/// the list (never first, never two in a row). Picks already in the list are left out.
+pub fn interleave(own: Vec<String>, picks: &[String]) -> Vec<String> {
+    let mine: HashSet<&str> = own.iter().map(String::as_str).collect();
+    let mut picks = picks.iter().filter(|p| !mine.contains(p.as_str())).cloned().collect::<Vec<_>>().into_iter();
+    let mut out = Vec::with_capacity(own.len() * 4 / 3 + 1);
+    for (i, u) in own.iter().enumerate() {
+        out.push(u.clone());
+        if (i + 1) % 3 == 0
+            && let Some(p) = picks.next()
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// The lists the smart shuffle can play in its own order (an artist's page, a single song or a
 /// podcast are left to Spotify's shuffle).
 pub fn can_order(context_uri: &str) -> bool {
@@ -284,6 +338,25 @@ mod tests {
         let b = smart_order(&tracks, None, &[], &mut Rng::new(2));
         assert_eq!(a.len(), 40);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn spotify_picks_and_interleave() {
+        let v = serde_json::json!({"pages": [{"tracks": [
+            {"uri": "spotify:track:own1", "metadata": {}},
+            {"uri": "spotify:track:p2", "metadata": {"provider": "enhanced_recommendation", "shuffle.distribution": "d(9.0)"}},
+            {"uri": "spotify:track:p1", "metadata": {"provider": "enhanced_recommendation", "shuffle.distribution": "d(3.0)"}},
+            {"uri": "spotify:track:p3", "metadata": {"provider": "enhanced_recommendation"}},
+            {"uri": "spotify:track:p1", "metadata": {"provider": "enhanced_recommendation", "shuffle.distribution": "d(3.0)"}}
+        ]}]});
+        let picks = enhanced_picks(&v);
+        assert_eq!(picks, ["spotify:track:p1", "spotify:track:p2", "spotify:track:p3"]);
+        let own: Vec<String> = (0..7).map(|n| format!("o{n}")).collect();
+        let out = interleave(own, &picks);
+        assert_eq!(out, ["o0", "o1", "o2", "spotify:track:p1", "o3", "o4", "o5", "spotify:track:p2", "o6"]);
+        assert_eq!(enhance_id("spotify:user:x:collection").as_deref(), Some(LIKED_MIRROR));
+        assert_eq!(enhance_id("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M").as_deref(), Some("37i9dQZF1DXcBWIGoYBM5M"));
+        assert_eq!(enhance_id("spotify:album:37i9dQZF1DXcBWIGoYBM5M"), None);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 
 ### Aléatoire intelligent
 - **Comme sur Spotify** : le bouton aléatoire a maintenant trois états. Un clic : lecture aléatoire ; un deuxième clic : **aléatoire intelligent** (l'icône prend une petite étoile) ; un troisième : désactivé.
-- **Aléatoire intelligent** : MoodWave choisit lui-même l'ordre des titres d'une playlist, d'un album ou des Titres likés. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Chaque lancement donne un nouvel ordre. Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit.
+- **Aléatoire intelligent, comme sur Spotify** : sur une playlist ou les Titres likés, Spotify ajoute ses propres titres proposés, un tous les trois titres. Ils sont marqués d'une petite étoile dans la barre de lecture et la file d'attente. Chaque activation demande à Spotify de nouvelles propositions.
+- **Un meilleur mélange** : les titres de la liste sont ordonnés par MoodWave. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit. Sur un album, seul ce mélange s'applique (Spotify n'y propose pas de titres).
 
 ### Déjà dans la 0.4.5
 
