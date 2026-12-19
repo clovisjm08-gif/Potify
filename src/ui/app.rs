@@ -92,6 +92,8 @@ enum Msg {
     /// The main colour of a Home shortcut's cover (for the band behind the shortcuts).
     CoverColor(String, Option<[u8; 3]>),
     CoverPalette(String, Option<[[u8; 3]; 4]>),
+    /// The main colour of the playing song's cover (its url), for the theme that follows it.
+    ThemeCover(String, Option<[u8; 3]>),
     /// The artist of the song playing, for the right panel (artist uri).
     ArtistCard(String, Option<ArtistBrief>),
     /// A newer version, or none; `asked`: from the Settings page's button.
@@ -234,6 +236,8 @@ pub struct PotifyApp {
     lyrics_manual: Option<(f32, Instant)>,
     /// The colours behind the big lyrics, of the song playing only (cover URL, then colours).
     lyrics_palette: Option<(String, Option<[[u8; 3]; 4]>)>,
+    /// The cover the theme follows (url) and its colour, once read.
+    theme_cover: Option<(String, Option<[u8; 3]>)>,
     seek_preview: Option<f32>,
     /// The shuffle the user chose that the page has not confirmed yet: applied at the next play.
     shuffle_choice: Option<bool>,
@@ -338,6 +342,7 @@ impl PotifyApp {
             lyrics_fullscreen: false,
             lyrics_manual: None,
             lyrics_palette: None,
+            theme_cover: None,
             seek_preview: None,
             shuffle_choice: None,
             volume: 1.0,
@@ -568,7 +573,7 @@ impl PotifyApp {
         let mut job: Option<Job> = None;
         let mut logout = false;
         let shown = egui::Modal::new(egui::Id::unique("dialog")).backdrop_color(Color32::from_black_alpha(160)).frame(
-            Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(24)),
+            Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(24)),
         ).show(ctx, |ui| {
             ui.set_width(440.0);
             match dialog {
@@ -620,7 +625,7 @@ impl PotifyApp {
                     ui.label(RichText::new("La musique s'arrête et la page de connexion de Spotify s'ouvre, pour te reconnecter ou changer de compte.").color(SUBDUED).size(14.0));
                     ui.add_space(20.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let out = ui.add(egui::Button::new(RichText::new("Se déconnecter").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(130.0, 34.0)));
+                        let out = ui.add(egui::Button::new(RichText::new("Se déconnecter").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(130.0, 34.0)));
                         if ui.add(egui::Button::new("Annuler").frame(false)).clicked() {
                             done = true;
                         }
@@ -636,7 +641,7 @@ impl PotifyApp {
                     ui.label(RichText::new(format!("« {name} » sera supprimée de ta bibliothèque.")).color(SUBDUED).size(14.0));
                     ui.add_space(20.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let del = ui.add(egui::Button::new(RichText::new("Supprimer").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(110.0, 34.0)));
+                        let del = ui.add(egui::Button::new(RichText::new("Supprimer").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(110.0, 34.0)));
                         if ui.add(egui::Button::new("Annuler").frame(false)).clicked() {
                             done = true;
                         }
@@ -926,6 +931,11 @@ impl PotifyApp {
                 Msg::CoverPalette(uri, c) => {
                     if self.lyrics_palette.as_ref().is_some_and(|(u, _)| *u == uri) {
                         self.lyrics_palette = Some((uri, c));
+                    }
+                }
+                Msg::ThemeCover(url, c) => {
+                    if self.theme_cover.as_ref().is_some_and(|(u, _)| *u == url) {
+                        self.theme_cover = Some((url, c));
                     }
                 }
                 Msg::CoverColor(uri, c) => {
@@ -1370,8 +1380,9 @@ impl eframe::App for PotifyApp {
         }
         super::widgets::forget_images(&ctx, false);
         self.meter(&ctx);
+        self.update_theme(&ctx);
 
-        ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, bg());
         let has_item = self.player.as_ref().is_some_and(|p| p.item.is_some());
         if self.lyrics_fullscreen && !(self.lyrics_full && has_item && self.status == Status::Ready) {
             self.set_lyrics_fullscreen(&ctx, false);
@@ -1393,7 +1404,7 @@ impl eframe::App for PotifyApp {
             Some(_) => {}
         }
         if self.lyrics_fullscreen {
-            egui::Panel::bottom("player").exact_size(84.0).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 6))).show(ui, |ui| {
+            egui::Panel::bottom("player").exact_size(84.0).frame(Frame::new().fill(bg()).inner_margin(Margin::symmetric(8, 6))).show(ui, |ui| {
                 self.player_bar(ui);
             });
             egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -1405,23 +1416,23 @@ impl eframe::App for PotifyApp {
             self.toast_overlay(&ctx);
             return;
         }
-        egui::Panel::top("topbar").exact_size(64.0).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
+        egui::Panel::top("topbar").exact_size(64.0).frame(Frame::new().fill(bg()).inner_margin(Margin::symmetric(8, 8))).show(ui, |ui| {
             self.top_bar(ui);
         });
-        egui::Panel::bottom("player").exact_size(84.0).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 6))).show(ui, |ui| {
+        egui::Panel::bottom("player").exact_size(84.0).frame(Frame::new().fill(bg()).inner_margin(Margin::symmetric(8, 6))).show(ui, |ui| {
             self.player_bar(ui);
         });
-        let lib_frame = Frame::new().fill(BG).inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 });
+        let lib_frame = Frame::new().fill(bg()).inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 });
         if self.lib_collapsed {
             egui::Panel::left("library-mini").exact_size(84.0).resizable(false).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
-                round_frame(SURFACE).show(ui, |ui| {
+                round_frame(surface()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     self.library_mini(ui);
                 });
             });
         } else {
             egui::Panel::left("library").default_size(300.0).size_range(220.0..=480.0).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
-                round_frame(SURFACE).show(ui, |ui| {
+                round_frame(surface()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     self.library_panel(ui);
                 });
@@ -1433,9 +1444,9 @@ impl eframe::App for PotifyApp {
                 .default_size(320.0)
                 .size_range(260.0..=480.0)
                 .show_separator_line(false)
-                .frame(Frame::new().fill(BG).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 }))
+                .frame(Frame::new().fill(bg()).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 }))
                 .show(ui, |ui| {
-                    round_frame(SURFACE).show(ui, |ui| {
+                    round_frame(surface()).show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.side_panel(ui);
                     });
@@ -1443,7 +1454,7 @@ impl eframe::App for PotifyApp {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
-                round_frame(SURFACE).show(ui, |ui| {
+                round_frame(surface()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     if self.lyrics_full && has_item && self.status == Status::Ready {
                         self.lyrics_full_view(ui);
@@ -1481,7 +1492,7 @@ impl PotifyApp {
         let group = Rect::from_center_size(full.center(), vec2(48.0 + 8.0 + search_w, 48.0));
         let home_r = Rect::from_min_size(group.min, vec2(48.0, 48.0));
         let home = ui.interact(home_r, egui::Id::unique("home-button"), Sense::click());
-        ui.painter().circle_filled(home_r.center(), 24.0, if home.hovered() { HOVER } else { ELEVATED });
+        ui.painter().circle_filled(home_r.center(), 24.0, if home.hovered() { hover_bg() } else { elevated() });
         paint_icon(ui.painter(), Rect::from_center_size(home_r.center(), vec2(24.0, 24.0)), Icon::Home, if self.route == Route::Home { TEXT } else { SUBDUED });
         if home.on_hover_text("Accueil").clicked() {
             self.navigate(Route::Home);
@@ -1489,7 +1500,7 @@ impl PotifyApp {
         let pill = Rect::from_min_size(pos2(home_r.right() + 8.0, group.top()), vec2(search_w, 48.0));
         let hovered = ui.rect_contains_pointer(pill);
         let focused = ui.memory(|m| m.has_focus(egui::Id::unique("search")));
-        ui.painter().rect_filled(pill, 24.0, if hovered && !focused { HOVER } else { ELEVATED });
+        ui.painter().rect_filled(pill, 24.0, if hovered && !focused { hover_bg() } else { elevated() });
         if focused {
             ui.painter().rect_stroke(pill, 24.0, egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
         }
@@ -1519,7 +1530,7 @@ impl PotifyApp {
         if let Some(name) = &self.user {
             let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
             let (r, resp) = right.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
-            right.painter().circle_filled(r.center(), 24.0, if resp.hovered() { HOVER } else { ELEVATED });
+            right.painter().circle_filled(r.center(), 24.0, if resp.hovered() { hover_bg() } else { elevated() });
             right.painter().circle_filled(r.center(), 16.0, Color32::from_rgb(242, 140, 168));
             right.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, bold(16.0), Color32::BLACK);
             if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
@@ -1533,7 +1544,7 @@ impl PotifyApp {
         if let UpdateState::Available(rel) = &self.update {
             let tip = format!("MoodWave {} est disponible", rel.version);
             right.add_space(6.0);
-            let b = egui::Button::new(RichText::new("Mettre à jour").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(0.0, 32.0));
+            let b = egui::Button::new(RichText::new("Mettre à jour").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(0.0, 32.0));
             if right.add(b).on_hover_text(tip).clicked() {
                 self.navigate(Route::Settings);
             }
@@ -1556,7 +1567,7 @@ impl PotifyApp {
                 collapse |= title.on_hover_text("Réduire la bibliothèque").clicked();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                    ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { HOVER } else { ELEVATED });
+                    ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { hover_bg() } else { elevated() });
                     paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), Icon::Plus, if resp.hovered() { TEXT } else { SUBDUED });
                     create = resp.on_hover_text("Créer une playlist").clicked();
                 });
@@ -1571,7 +1582,7 @@ impl PotifyApp {
             ui.horizontal(|ui| {
                 if self.lib_filter != LibFilter::All {
                     let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                    ui.painter().circle_filled(r.center(), 16.0, if resp.hovered() { HOVER } else { ELEVATED });
+                    ui.painter().circle_filled(r.center(), 16.0, if resp.hovered() { hover_bg() } else { elevated() });
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "✕", egui::FontId::proportional(14.0), TEXT);
                     if resp.on_hover_text("Effacer le filtre").clicked() {
                         self.lib_filter = LibFilter::All;
@@ -1600,7 +1611,7 @@ impl PotifyApp {
                         }
                     }
                     Some(q) => {
-                        Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                        Frame::new().fill(elevated()).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             paint_icon(ui.painter(), r, Icon::Search, SUBDUED);
                             let resp = ui.add(egui::TextEdit::singleline(q).id(id).hint_text("Rechercher dans Bibliothèque").frame(egui::Frame::NONE).desired_width(150.0));
@@ -1726,7 +1737,7 @@ impl PotifyApp {
             }
             ui.add_space(4.0);
             let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { HOVER } else { ELEVATED });
+            ui.painter().circle_filled(r.center(), 18.0, if resp.hovered() { hover_bg() } else { elevated() });
             paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), Icon::Plus, if resp.hovered() { TEXT } else { SUBDUED });
             if resp.on_hover_text("Créer une playlist").clicked() {
                 self.create_playlist(vec![]);
@@ -1760,9 +1771,9 @@ impl PotifyApp {
                 };
                 let tile = Rect::from_center_size(rect.center(), vec2(64.0, 64.0));
                 if selected {
-                    ui.painter().rect_filled(tile, 6.0, HOVER);
+                    ui.painter().rect_filled(tile, 6.0, hover_bg());
                 } else {
-                    hover_fill(ui, tile, 6.0, ELEVATED, ease(ui, resp.id, resp.hovered()));
+                    hover_fill(ui, tile, 6.0, elevated(), ease(ui, resp.id, resp.hovered()));
                 }
                 let img = Rect::from_center_size(rect.center(), vec2(48.0, 48.0));
                 if it.kind == MediaKind::Collection {
@@ -1772,7 +1783,7 @@ impl PotifyApp {
                 }
                 let active = current_ctx.as_deref().is_some_and(|c| c == it.uri || (it.kind == MediaKind::Collection && c.ends_with(":collection")));
                 if active {
-                    ui.painter().circle_filled(pos2(img.right() + 4.0, img.center().y), 3.0, ACCENT);
+                    ui.painter().circle_filled(pos2(img.right() + 4.0, img.center().y), 3.0, accent());
                 }
                 let resp = resp.on_hover_text(match &it.subtitle {
                     Some(sub) => format!("{}\n{sub}", it.name),
@@ -1879,8 +1890,8 @@ impl PotifyApp {
         let resp = ui.interact(btn, egui::Id::unique("sticky-play"), Sense::click());
         let playing = self.is_playing() && self.context_uri() == Some(st.uri.as_str());
         let r = if resp.hovered() { d * 0.52 } else { d * 0.5 };
-        painter.circle_filled(btn.center(), r, if resp.hovered() { ACCENT_HOVER } else { ACCENT });
-        paint_icon(&painter, Rect::from_center_size(btn.center(), vec2(d * 0.42, d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, Color32::BLACK);
+        painter.circle_filled(btn.center(), r, if resp.hovered() { accent_hover() } else { accent() });
+        paint_icon(&painter, Rect::from_center_size(btn.center(), vec2(d * 0.42, d * 0.42)), if playing { Icon::Pause } else { Icon::Play }, on_accent());
         let g = galley_font(ui, &st.title, bold(24.0), TEXT, bar.right() - btn.right() - 40.0, 1);
         painter.galley(pos2(btn.right() + 16.0, bar.center().y - g.size().y / 2.0), g, TEXT);
         if resp.on_hover_text("Lecture").clicked() && !st.uri.is_empty() {
@@ -1979,9 +1990,9 @@ fn library_row(ui: &mut Ui, it: &LibraryItem, active: bool, selected: bool) -> e
     }
     let inner = rect.shrink2(vec2(8.0, 0.0));
     if selected {
-        ui.painter().rect_filled(inner, 6.0, HOVER);
+        ui.painter().rect_filled(inner, 6.0, hover_bg());
     } else {
-        hover_fill(ui, inner, 6.0, ELEVATED, ease(ui, resp.id, resp.hovered()));
+        hover_fill(ui, inner, 6.0, elevated(), ease(ui, resp.id, resp.hovered()));
     }
     let img = Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(48.0, 48.0));
     if it.kind == MediaKind::Collection {
@@ -1991,10 +2002,10 @@ fn library_row(ui: &mut Ui, it: &LibraryItem, active: bool, selected: bool) -> e
     }
     let tx = img.right() + 12.0;
     let tw = inner.right() - tx - 8.0;
-    text_trunc(ui, pos2(tx, inner.top() + 12.0), &it.name, 16.0, if active { ACCENT } else { TEXT }, tw);
+    text_trunc(ui, pos2(tx, inner.top() + 12.0), &it.name, 16.0, if active { accent() } else { TEXT }, tw);
     let mut sx = tx;
     if it.pinned {
-        paint_icon(ui.painter(), Rect::from_min_size(pos2(tx, inner.top() + 37.0), vec2(14.0, 14.0)), Icon::Pin, ACCENT);
+        paint_icon(ui.painter(), Rect::from_min_size(pos2(tx, inner.top() + 37.0), vec2(14.0, 14.0)), Icon::Pin, accent());
         sx += 20.0;
     }
     text_trunc(ui, pos2(sx, inner.top() + 35.0), it.subtitle.as_deref().unwrap_or(""), 14.0, SUBDUED, tw - (sx - tx));
@@ -2092,7 +2103,7 @@ impl PotifyApp {
         let target = self.hovered_shortcut.as_ref().and_then(|u| self.cover_colors.get(u).copied().flatten()).unwrap_or([44, 44, 58]);
         let ch = |k: &str, v: u8| ui.ctx().animate_value_with_time(egui::Id::unique(k), v as f32, 0.4) as u8;
         let tint = Color32::from_rgb(ch("home-tint-r", target[0]), ch("home-tint-g", target[1]), ch("home-tint-b", target[2]));
-        ui.painter().add(gradient(Rect::from_min_size(top.min, vec2(top.width(), 320.0)), tint, SURFACE));
+        ui.painter().add(gradient(Rect::from_min_size(top.min, vec2(top.width(), 320.0)), tint, surface()));
         let filter = self.home_filter;
         // The shortcuts: Spotify's own when Home has them, else the library's most recent.
         let shortcuts: Vec<MediaCard> = match feed.shelves.iter().find(|s| s.shortcuts) {
@@ -2193,7 +2204,7 @@ impl PotifyApp {
                     ui.painter().galley(pos2(img.right() + 12.0, rect.center().y - g.size().y / 2.0), g, TEXT);
                     if hovered || playing {
                         let on_btn = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| btn.contains(p));
-                        paint_disc(ui, btn, if playing { Icon::Pause } else { Icon::Play }, ACCENT, Color32::BLACK, on_btn);
+                        paint_disc(ui, btn, if playing { Icon::Pause } else { Icon::Play }, accent(), on_accent(), on_btn);
                         if resp.clicked() && on_btn {
                             play = Some(c.uri.clone());
                             continue;
@@ -2284,7 +2295,7 @@ impl PotifyApp {
         Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                if disc_button(ui, if playing_this { Icon::Pause } else { Icon::Play }, 56.0, ACCENT, Color32::BLACK, "Lecture").clicked() && !context.is_empty() {
+                if disc_button(ui, if playing_this { Icon::Pause } else { Icon::Play }, 56.0, accent(), on_accent(), "Lecture").clicked() && !context.is_empty() {
                     self.play_list(&context, &list.tracks);
                 }
                 ui.add_space(8.0);
@@ -2398,7 +2409,7 @@ impl PotifyApp {
         // The big play button sits about 80 px under the header.
         self.sticky = Some(Sticky { title: name.to_owned(), color: base, threshold: bottom - top.y + 80.0, uri: String::new() });
         ui.painter().set(band, gradient(Rect::from_min_max(top, pos2(right, bottom)), base, shade(base, 0.55)));
-        ui.painter().set(fade, gradient(Rect::from_min_max(pos2(top.x, bottom), pos2(right, bottom + 232.0)), shade(base, 0.42), SURFACE));
+        ui.painter().set(fade, gradient(Rect::from_min_max(pos2(top.x, bottom), pos2(right, bottom + 232.0)), shade(base, 0.42), surface()));
     }
 
     /// The song table of a list page: `# | Titre | Album | Ajouté le | durée`.
@@ -2428,7 +2439,7 @@ impl PotifyApp {
                 text_trunc(ui, pos2(r.left() + col_added, r.top() + 8.0), "Ajouté le", f, c, 200.0);
             }
             paint_icon(ui.painter(), Rect::from_min_size(pos2(r.left() + col_dur + 4.0, r.top() + 7.0), vec2(16.0, 16.0)), Icon::Clock, c);
-            ui.painter().line_segment([pos2(r.left() + 8.0, r.bottom() - 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0)], egui::Stroke::new(1.0, HOVER));
+            ui.painter().line_segment([pos2(r.left() + 8.0, r.bottom() - 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0)], egui::Stroke::new(1.0, hover_bg()));
             ui.add_space(8.0);
         }
         let mut actions: Vec<RowAction> = Vec::new();
@@ -2443,7 +2454,7 @@ impl PotifyApp {
             if selected {
                 ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(58, 58, 58));
             } else {
-                hover_fill(ui, rect, 4.0, ELEVATED, ease(ui, resp.id, hovered));
+                hover_fill(ui, rect, 4.0, elevated(), ease(ui, resp.id, hovered));
             }
             let alpha = if t.playable { 1.0 } else { 0.4 };
             let num_rect = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(16.0, 16.0));
@@ -2457,7 +2468,7 @@ impl PotifyApp {
                     egui::Align2::CENTER_CENTER,
                     (i + 1).to_string(),
                     egui::FontId::proportional(15.0),
-                    if is_current { ACCENT } else { SUBDUED.gamma_multiply(alpha) },
+                    if is_current { accent() } else { SUBDUED.gamma_multiply(alpha) },
                 );
             }
             let mut tx = rect.left() + col_title;
@@ -2468,7 +2479,7 @@ impl PotifyApp {
                 tx += 52.0;
             }
             let title_w = if show_album { rect.left() + col_album - tx - 16.0 } else { rect.left() + col_dur - tx - 50.0 };
-            text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 15.0, if is_current { ACCENT } else { TEXT.gamma_multiply(alpha) }, title_w);
+            text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 15.0, if is_current { accent() } else { TEXT.gamma_multiply(alpha) }, title_w);
             let mut ax = tx;
             if t.explicit {
                 let b = Rect::from_min_size(pos2(tx, rect.top() + 32.0), vec2(16.0, 16.0));
@@ -2499,7 +2510,7 @@ impl PotifyApp {
             let liked = self.liked.get(&t.uri).copied();
             if liked == Some(true) || hovered {
                 let hr = Rect::from_center_size(pos2(rect.left() + col_dur - 22.0, rect.center().y), vec2(16.0, 16.0));
-                paint_icon(ui.painter(), hr, if liked == Some(true) { Icon::Saved } else { Icon::Save }, if liked == Some(true) { ACCENT } else { SUBDUED });
+                paint_icon(ui.painter(), hr, if liked == Some(true) { Icon::Saved } else { Icon::Save }, if liked == Some(true) { accent() } else { SUBDUED });
                 if resp.clicked() && pointer.is_some_and(|p| hr.expand(6.0).contains(p)) {
                     actions.push(RowAction::Like(t.uri.clone(), liked != Some(true)));
                     continue;
@@ -2674,7 +2685,7 @@ impl PotifyApp {
         Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                if disc_button(ui, if playing_this { Icon::Pause } else { Icon::Play }, 56.0, ACCENT, Color32::BLACK, "Lecture").clicked() {
+                if disc_button(ui, if playing_this { Icon::Pause } else { Icon::Play }, 56.0, accent(), on_accent(), "Lecture").clicked() {
                     self.play_or_toggle(&uri);
                 }
             });
@@ -2713,7 +2724,7 @@ impl PotifyApp {
                     section_title(ui, "À propos");
                 });
                 ui.add_space(8.0);
-                Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(20)).show(ui, |ui| {
+                Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(20)).show(ui, |ui| {
                     ui.set_max_width(720.0);
                     if let Some(f) = a.followers {
                         ui.label(RichText::new(format!("{} abonnés", format_count(f))).color(TEXT).size(15.0));
@@ -2776,7 +2787,7 @@ impl PotifyApp {
                 let liked = self.liked.get(&item.uri).copied().unwrap_or(false);
                 let heart = Rect::from_min_size(pos2(tr.right() - 26.0, tr.top() + 5.0), vec2(24.0, 24.0));
                 let hr = ui.interact(heart, egui::Id::unique("np-heart"), Sense::click());
-                paint_icon(ui.painter(), heart, if liked { Icon::Saved } else { Icon::Save }, if liked { ACCENT } else { SUBDUED });
+                paint_icon(ui.painter(), heart, if liked { Icon::Saved } else { Icon::Save }, if liked { accent() } else { SUBDUED });
                 if hr.clicked() && !item.is_ad {
                     self.set_liked(item.uri.clone(), !liked);
                 }
@@ -2792,7 +2803,7 @@ impl PotifyApp {
                 });
                 ui.add_space(16.0);
                 if let Some(album) = &item.album {
-                    Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                    Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new("Extrait de l'album").color(SUBDUED).size(12.0));
                         if ui.add(egui::Label::new(RichText::new(&album.name).color(TEXT).size(15.0)).sense(Sense::click())).clicked() {
@@ -2817,7 +2828,7 @@ impl PotifyApp {
                     }
                     if let Some((_, Some(a))) = &self.artist_card {
                         ui.add_space(12.0);
-                        Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                        Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(RichText::new("À propos de l'artiste").color(TEXT).size(14.0).strong());
                             ui.add_space(8.0);
@@ -2846,7 +2857,7 @@ impl PotifyApp {
                 if let Some(q) = &self.queue
                     && let Some(next) = q.queued.first().or(q.next_up.first()) {
                         ui.add_space(12.0);
-                        Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                        Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(RichText::new("À suivre").color(TEXT).size(14.0).strong());
                             ui.add_space(6.0);
@@ -3143,7 +3154,7 @@ impl PotifyApp {
                 let hx = (nr.right().max(ar.right()) + 16.0).min(left.right() - 20.0);
                 let heart = Rect::from_center_size(pos2(hx, left.center().y - 2.0), vec2(18.0, 18.0));
                 let hr = ui.interact(heart.expand(4.0), egui::Id::unique("bar-heart"), Sense::click());
-                paint_icon(ui.painter(), heart, if liked { Icon::Saved } else { Icon::Save }, if liked { ACCENT } else if hr.hovered() { TEXT } else { SUBDUED });
+                paint_icon(ui.painter(), heart, if liked { Icon::Saved } else { Icon::Save }, if liked { accent() } else if hr.hovered() { TEXT } else { SUBDUED });
                 if hr.on_hover_text(if liked { "Retirer des Titres likés" } else { "Ajouter aux Titres likés" }).clicked() {
                     self.set_liked(it.uri.clone(), !liked);
                 }
@@ -3340,12 +3351,12 @@ fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool) -> egui::Response {
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    hover_fill(ui, rect, 4.0, HOVER, ease(ui, resp.id, resp.hovered()));
+    hover_fill(ui, rect, 4.0, hover_bg(), ease(ui, resp.id, resp.hovered()));
     let img = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 8.0), vec2(40.0, 40.0));
     paint_cover(ui, img, t.image.as_deref(), 4.0);
     let tx = img.right() + 10.0;
     let tw = rect.right() - tx - 6.0;
-    text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 14.0, if current { ACCENT } else { TEXT }, tw);
+    text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 14.0, if current { accent() } else { TEXT }, tw);
     let names = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
     text_trunc(ui, pos2(tx, rect.top() + 30.0), &names, 12.0, SUBDUED, tw);
     resp
@@ -3484,6 +3495,8 @@ impl PotifyApp {
             title(ui, "Réglages", 36.0);
             ui.add_space(8.0);
 
+            self.appearance_settings(ui);
+
             settings_section(ui, "Démarrage");
             let mut on = self.autostart;
             let label = if cfg!(windows) { "Lancer MoodWave à l'ouverture de Windows" } else { "Lancer MoodWave à l'ouverture de la session" };
@@ -3506,7 +3519,7 @@ impl PotifyApp {
                 UpdateState::Idle => (format!("Version installée : {current}"), SUBDUED),
                 UpdateState::Checking => ("Recherche d'une nouvelle version…".to_owned(), SUBDUED),
                 UpdateState::UpToDate => (format!("MoodWave {current} est à jour."), SUBDUED),
-                UpdateState::Available(r) => (format!("MoodWave {} est disponible (tu as la {current}).", r.version), ACCENT),
+                UpdateState::Available(r) => (format!("MoodWave {} est disponible (tu as la {current}).", r.version), accent()),
                 UpdateState::Installing(v) => (format!("Téléchargement et installation de MoodWave {v}… MoodWave redémarrera tout seul."), SUBDUED),
                 UpdateState::Failed(e) => (format!("La mise à jour n'a pas marché : {e}"), Color32::from_rgb(241, 94, 108)),
             };
@@ -3516,10 +3529,10 @@ impl PotifyApp {
                 if busy {
                     ui.add(egui::Spinner::new().size(20.0).color(SUBDUED));
                 } else if let UpdateState::Available(r) = &self.update {
-                    if ui.add(egui::Button::new(RichText::new("Installer et redémarrer").color(Color32::BLACK).strong()).fill(ACCENT).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Installer et redémarrer").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
                         action = Some(Some(r.clone()));
                     }
-                } else if ui.add(egui::Button::new(RichText::new("Chercher maintenant").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
+                } else if ui.add(egui::Button::new(RichText::new("Chercher maintenant").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
                     action = Some(None);
                 }
                 false
@@ -3528,7 +3541,7 @@ impl PotifyApp {
                 && !r.notes.trim().is_empty()
             {
                 let notes: String = r.notes.lines().filter(|l| !l.trim().is_empty()).take(10).map(|l| format!("{}\n", l.trim_start_matches('#').trim())).collect();
-                Frame::new().fill(ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("Nouveautés").font(bold(14.0)).color(TEXT));
                     ui.add_space(4.0);
@@ -3555,7 +3568,7 @@ impl PotifyApp {
 
             settings_section(ui, "Stockage");
             if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
-                ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
+                ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
             }) {
                 self.clear_cache(&ctx);
             }
@@ -3566,7 +3579,7 @@ impl PotifyApp {
                 None => "Connecté à Spotify".to_owned(),
             };
             if setting_row(ui, &who, TEXT, "Pour changer de compte, déconnecte-toi puis reconnecte-toi.", |ui| {
-                ui.add(egui::Button::new(RichText::new("Se déconnecter").color(TEXT).strong()).fill(ELEVATED).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
+                ui.add(egui::Button::new(RichText::new("Se déconnecter").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
             }) {
                 self.dialog = Some(Dialog::Logout);
             }
@@ -3574,6 +3587,122 @@ impl PotifyApp {
             ui.label(RichText::new(format!("MoodWave {current} · GPL-3.0 · Ni affilié à Spotify ni approuvé par Spotify.")).size(12.0).color(DIM));
         });
     }
+}
+
+// --- Theme -------------------------------------------------------------------------------
+
+impl PotifyApp {
+    /// The colours of this frame: the chosen theme, or the playing song's cover's. A change glides
+    /// over half a second (egui redraws only while it moves).
+    fn update_theme(&mut self, ctx: &egui::Context) {
+        let s = &self.settings;
+        let mut target = (s.accent, super::theme::clamp_background(s.background));
+        if s.cover_theme {
+            let url = self.player.as_ref().and_then(|p| p.item.as_ref()).and_then(|i| i.image.clone());
+            match url {
+                Some(url) if self.theme_cover.as_ref().is_none_or(|(u, _)| *u != url) => {
+                    // The colour of the cover before is kept until the new one is read.
+                    let keep = self.theme_cover.take().and_then(|(_, c)| c);
+                    self.theme_cover = Some((url.clone(), keep));
+                    self.run(move |sp| Msg::ThemeCover(url.clone(), sp.cover_mean(&url)));
+                }
+                None => self.theme_cover = None,
+                _ => {}
+            }
+            if let Some(mean) = self.theme_cover.as_ref().and_then(|(_, c)| *c) {
+                let (accent, background) = super::theme::from_cover(mean);
+                target = (accent, if self.settings.cover_background { background } else { target.1 });
+            }
+        } else {
+            self.theme_cover = None;
+        }
+        let (a, b) = target;
+        let ease = |k: &str, i: usize, v: u8| ctx.animate_value_with_time(egui::Id::unique(("theme", k, i)), v as f32, 0.5).round() as u8;
+        let accent = std::array::from_fn(|i| ease("accent", i, a[i]));
+        let background = std::array::from_fn(|i| ease("background", i, b[i]));
+        super::theme::set(ctx, accent, background);
+    }
+
+    /// The Settings page's "Apparence": the cover's colours, presets, any accent and background.
+    fn appearance_settings(&mut self, ui: &mut Ui) {
+        settings_section(ui, "Apparence");
+        let mut changed = false;
+        let mut cover = self.settings.cover_theme;
+        if setting_row(ui, "Couleurs selon la pochette", TEXT, "Les couleurs suivent la pochette du titre en cours. Sans musique, ton thème ci-dessous est utilisé.", |ui| switch(ui, &mut cover, true).changed()) {
+            self.settings.cover_theme = cover;
+            changed = true;
+        }
+        let mut tint = self.settings.cover_background;
+        if setting_row(ui, "Teinter aussi le fond", if cover { TEXT } else { DIM }, "Le fond prend une teinte très sombre de la pochette, pas seulement les boutons.", |ui| switch(ui, &mut tint, cover).changed()) {
+            self.settings.cover_background = tint;
+            changed = true;
+        }
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Thèmes").size(15.0).color(TEXT));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for p in super::theme::PRESETS {
+                let selected = self.settings.accent == p.accent && self.settings.background == p.background;
+                if theme_swatch(ui, p.name, p.accent, p.background, selected).clicked() {
+                    self.settings.accent = p.accent;
+                    self.settings.background = p.background;
+                    changed = true;
+                }
+            }
+        });
+        ui.add_space(14.0);
+
+        let mut accent = self.settings.accent;
+        if setting_row(ui, "Couleur d'accent", TEXT, "Boutons Lecture, titre en cours, interrupteurs, cœurs.", |ui| {
+            egui::color_picker::color_edit_button_srgb(ui, &mut accent).on_hover_text("Choisir une couleur").changed()
+        }) {
+            self.settings.accent = accent;
+            changed = true;
+        }
+        let mut background = self.settings.background;
+        if setting_row(ui, "Couleur du fond", TEXT, "Les fonds trop clairs sont assombris pour que le texte reste lisible.", |ui| {
+            egui::color_picker::color_edit_button_srgb(ui, &mut background).on_hover_text("Choisir une couleur").changed()
+        }) {
+            self.settings.background = super::theme::clamp_background(background);
+            changed = true;
+        }
+        let is_default = self.settings.accent == super::theme::DEFAULT_ACCENT && self.settings.background == super::theme::DEFAULT_BACKGROUND;
+        if setting_row(ui, "Thème d'origine", TEXT, "Le vert et le noir de MoodWave.", |ui| {
+            ui.add_enabled(!is_default, egui::Button::new(RichText::new("Réinitialiser").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
+        }) {
+            self.settings.accent = super::theme::DEFAULT_ACCENT;
+            self.settings.background = super::theme::DEFAULT_BACKGROUND;
+            changed = true;
+        }
+        if changed {
+            self.settings.save();
+        }
+    }
+}
+
+/// A preset of the Settings page: its background, a disc of its accent and its name.
+fn theme_swatch(ui: &mut Ui, name: &str, accent: [u8; 3], background: [u8; 3], selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(132.0, 64.0), Sense::click());
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let bgc = rgb(background);
+    let panel = Color32::from_rgb(background[0].saturating_add(18), background[1].saturating_add(18), background[2].saturating_add(18));
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, bgc);
+    p.rect_filled(rect.shrink(5.0), 7.0, panel);
+    let disc = pos2(rect.left() + 26.0, rect.center().y);
+    p.circle_filled(disc, if resp.hovered() { 13.0 } else { 12.0 }, rgb(accent));
+    paint_icon(p, Rect::from_center_size(disc, vec2(10.0, 10.0)), Icon::Play, if luminance_dark(accent) { Color32::WHITE } else { Color32::BLACK });
+    text_trunc(ui, pos2(rect.left() + 46.0, rect.center().y - 9.0), name, 13.0, TEXT, rect.width() - 54.0);
+    let stroke = if selected { egui::Stroke::new(2.0, rgb(accent)) } else if resp.hovered() { egui::Stroke::new(1.0, SUBDUED) } else { egui::Stroke::new(1.0, Color32::from_gray(60)) };
+    p.rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
+    resp.on_hover_text(name)
+}
+
+/// A colour on which white reads better than black.
+fn luminance_dark(c: [u8; 3]) -> bool {
+    (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) < 140.0
 }
 
 fn settings_section(ui: &mut Ui, text: &str) {
@@ -3624,7 +3753,7 @@ mod tests {
                     egui::Panel::right("r").default_size(300.0).show(ui, |ui| ui.label("x"));
                     egui::CentralPanel::no_frame().show(ui, |ui| {
                         Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
-                            round_frame(SURFACE).show(ui, |ui| {
+                            round_frame(surface()).show(ui, |ui| {
                                 ui.set_min_size(ui.available_size());
                                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                                     Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| {

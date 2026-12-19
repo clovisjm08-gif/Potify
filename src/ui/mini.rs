@@ -78,7 +78,7 @@ fn command(spotify: &Arc<Spotify>, method: &'static str, args: serde_json::Value
 
 fn draw(ui: &mut egui::Ui, spotify: &Arc<Spotify>) {
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0.0, SURFACE);
+    ui.painter().rect_filled(full, 0.0, surface());
     let state = spotify.bridge.state().unwrap_or_default();
     let item = state.item.clone();
     let playing = !state.is_paused && item.is_some();
@@ -96,7 +96,7 @@ fn draw(ui: &mut egui::Ui, spotify: &Arc<Spotify>) {
             text_trunc(ui, pos2(tx, cover.top() + 22.0), &names, 12.0, SUBDUED, tw);
         }
         None => {
-            ui.painter().rect_filled(cover, 4.0, ELEVATED);
+            ui.painter().rect_filled(cover, 4.0, elevated());
             text_trunc(ui, pos2(tx, cover.top() + 12.0), "Rien en lecture", 14.0, SUBDUED, tw);
         }
     }

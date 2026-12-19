@@ -825,6 +825,14 @@ impl Spotify {
         Some(main_color(img.pixels().map(|p| p.0)))
     }
 
+    /// The cover's own colour, for the theme that follows the cover: the average of its pixels,
+    /// the vivid ones counting most (not darkened, unlike `cover_color`).
+    pub fn cover_mean(&self, url: &str) -> Option<[u8; 3]> {
+        let bytes = self.agent.get(url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
+        Some(vivid_mean(img.pixels().map(|p| p.0)))
+    }
+
     /// Four colours of the cover, one for each corner (as `main_color`), for the lyrics' background.
     pub fn cover_palette(&self, url: &str) -> Option<[[u8; 3]; 4]> {
         let bytes = self.agent.get(url).call().ok()?.body_mut().read_to_vec().ok()?;
@@ -1068,6 +1076,21 @@ pub fn corner_colors(img: &image::RgbImage) -> [[u8; 3]; 4] {
         main_color((y0..y0 + h / 2).flat_map(move |y| (x0..x0 + w / 2).map(move |x| (x, y))).map(|(x, y)| img.get_pixel(x, y).0))
     };
     [quarter(0, 0), quarter(w / 2, 0), quarter(w / 2, h / 2), quarter(0, h / 2)]
+}
+
+/// The average of the pixels, weighted by how vivid each is (as `main_color`), left as it is.
+pub fn vivid_mean(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    for [r, g, b] in pixels {
+        let (r, g, b) = (r as f32, g as f32, b as f32);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.05 + sat * max / 255.0;
+        sum = [sum[0] + r * w, sum[1] + g * w, sum[2] + b * w];
+        weight += w;
+    }
+    if weight == 0.0 { [83, 83, 83] } else { sum.map(|c| (c / weight).round() as u8) }
 }
 
 pub fn main_color(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
