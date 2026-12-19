@@ -1,7 +1,7 @@
 ## MoodWave 0.4.7
 
 ### Interface
-- **Barres latérales plus fines** : la Bibliothèque (à gauche) et le panneau Lecture en cours / File d'attente (à droite) sont moins larges par défaut (260 px au lieu de 300 et 320), ce qui laisse plus de place à la page. On peut toujours les élargir en tirant leur bord. Les filtres de la Bibliothèque passent à la ligne quand elle est étroite.
+- **Bouton Pause mieux proportionné** : les deux barres de l'icône Pause sont plus épaisses et un peu plus hautes, avec plus d'espace entre elles. Elle a maintenant la même taille que l'icône Lecture, partout (barre de lecture, pages, mini-lecteur, cartes de l'accueil).
 
 ### Déjà dans la 0.4.6
 

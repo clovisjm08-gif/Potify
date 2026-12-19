@@ -260,9 +260,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             // antialiasing makes one look thicker than the other.
             let ppp = painter.pixels_per_point();
             let snap = |v: f32| (v * ppp).round() / ppp;
-            let w = snap((0.13 * s).max(2.0 / ppp));
-            let gap = snap((0.14 * s).max(2.0 / ppp));
-            let h = snap(0.68 * s);
+            // As wide overall as the Play triangle, so the button keeps its weight when it changes.
+            let w = snap((0.2 * s).max(2.0 / ppp));
+            let gap = snap((0.18 * s).max(2.0 / ppp));
+            let h = snap(0.72 * s);
             let left = snap(c.x - gap / 2.0 - w);
             let top = snap(c.y - h / 2.0);
             for x in [left, left + w + gap] {

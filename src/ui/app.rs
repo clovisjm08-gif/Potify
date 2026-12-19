@@ -1563,7 +1563,7 @@ impl eframe::App for PotifyApp {
                 });
             });
         } else {
-            egui::Panel::left("library").default_size(260.0).size_range(200.0..=400.0).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
+            egui::Panel::left("library").default_size(300.0).size_range(220.0..=480.0).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
                 round_frame(surface()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     self.library_panel(ui);
@@ -1573,8 +1573,8 @@ impl eframe::App for PotifyApp {
         // The right panel goes away while nothing plays, as the desktop app's.
         if self.side != Side::None && has_item {
             egui::Panel::right("side")
-                .default_size(260.0)
-                .size_range(220.0..=400.0)
+                .default_size(320.0)
+                .size_range(260.0..=480.0)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(bg()).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 }))
                 .show(ui, |ui| {
@@ -1711,9 +1711,7 @@ impl PotifyApp {
                 self.lib_collapsed = true;
             }
             ui.add_space(10.0);
-            // The chips wrap onto a second line when the library is made narrow.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.horizontal(|ui| {
                 if self.lib_filter != LibFilter::All {
                     let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
                     ui.painter().circle_filled(r.center(), 16.0, if resp.hovered() { hover_bg() } else { elevated() });
