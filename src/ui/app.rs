@@ -251,6 +251,10 @@ pub struct PotifyApp {
     /// The account's Spotify Connect devices, read when the output menu opens.
     devices: Vec<Device>,
     side: Side,
+    /// The right panel's last content: still shown while the panel slides away.
+    side_last: Side,
+    /// The page shown and since when (it fades in when it changes).
+    page_since: (String, f64),
     toast: Option<(String, Instant)>,
     selected_row: Option<(String, usize)>,
     my_playlists: Vec<(String, String)>,
@@ -360,6 +364,8 @@ impl PotifyApp {
             output: "default".into(),
             devices: Vec::new(),
             side: Side::NowPlaying,
+            side_last: Side::NowPlaying,
+            page_since: (String::new(), 0.0),
             toast: None,
             selected_row: None,
             my_playlists: Vec::new(),
@@ -1571,18 +1577,27 @@ impl eframe::App for PotifyApp {
             });
         }
         // The right panel goes away while nothing plays, as the desktop app's.
-        if self.side != Side::None && has_item {
-            egui::Panel::right("side")
-                .default_size(320.0)
-                .size_range(260.0..=480.0)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(bg()).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 }))
-                .show(ui, |ui| {
-                    round_frame(surface()).show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        self.side_panel(ui);
-                    });
+        // It slides in and out.
+        if self.side != Side::None {
+            self.side_last = self.side;
+        }
+        let mut side_open = self.side != Side::None && has_item;
+        let was_open = side_open;
+        egui::Panel::right("side")
+            .default_size(320.0)
+            .size_range(260.0..=480.0)
+            .show_separator_line(false)
+            .drag_to_open(false)
+            .frame(Frame::new().fill(bg()).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 }))
+            .show_collapsible(ui, &mut side_open, |ui| {
+                round_frame(surface()).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.side_panel(ui);
                 });
+            });
+        // Pulled shut by its edge.
+        if was_open && !side_open {
+            self.side = Side::None;
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
@@ -1598,6 +1613,7 @@ impl eframe::App for PotifyApp {
         });
         self.toast_overlay(&ctx);
         self.dialog_overlay(&ctx);
+        drag_ghost(&ctx);
     }
 }
 
@@ -1764,13 +1780,11 @@ impl PotifyApp {
         let mut play: Option<String> = None;
         let mut edit: Option<String> = None;
         let mut delete: Option<(String, String)> = None;
+        let mut dropped: Option<(String, String, MediaKind, String)> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             match &self.library {
-                None | Some(Load::Loading) => {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.spinner());
-                }
+                None | Some(Load::Loading) => skeleton_library(ui, 8),
                 Some(Load::Failed(e)) => {
                     Frame::new().inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
                         ui.label(RichText::new(format!("Bibliothèque indisponible : {e}")).color(SUBDUED));
@@ -1797,6 +1811,15 @@ impl PotifyApp {
                             _ => false,
                         };
                         let r = library_row(ui, it, active, selected);
+                        // A song dropped on one's own playlist is added to it; on the Liked Songs, liked.
+                        if (it.kind == MediaKind::Playlist && self.is_mine(&it.uri)) || it.kind == MediaKind::Collection {
+                            if r.dnd_hover_payload::<DragSong>().is_some() {
+                                drop_outline(ui, r.rect.shrink2(vec2(8.0, 0.0)));
+                            }
+                            if let Some(song) = r.dnd_release_payload::<DragSong>() {
+                                dropped = Some((it.uri.clone(), it.name.clone(), it.kind, song.uri.clone()));
+                            }
+                        }
                         if it.kind == MediaKind::Playlist {
                             let mine = self.is_mine(&it.uri);
                             r.context_menu(|ui| {
@@ -1838,7 +1861,14 @@ impl PotifyApp {
                             images: vec![],
                             pinned: true,
                         };
-                        if library_row(ui, &it, false, self.route == Route::Liked).clicked() {
+                        let r = library_row(ui, &it, false, self.route == Route::Liked);
+                        if r.dnd_hover_payload::<DragSong>().is_some() {
+                            drop_outline(ui, r.rect.shrink2(vec2(8.0, 0.0)));
+                        }
+                        if let Some(song) = r.dnd_release_payload::<DragSong>() {
+                            dropped = Some((it.uri.clone(), it.name.clone(), it.kind, song.uri.clone()));
+                        }
+                        if r.clicked() {
                             open = Some((it.uri, it.kind));
                         }
                     }
@@ -1850,6 +1880,11 @@ impl PotifyApp {
         }
         if let Some(uri) = edit {
             self.edit_dialog(&uri);
+        }
+        match dropped {
+            Some((_, _, MediaKind::Collection, song)) => self.set_liked(song, true),
+            Some((uri, name, _, song)) => self.add_to_playlist(uri, name, vec![song]),
+            None => {}
         }
         if let Some((uri, name)) = delete {
             self.dialog = Some(Dialog::Delete { uri, name });
@@ -1983,7 +2018,21 @@ impl PotifyApp {
         let route = self.route.clone();
         let area = ui.max_rect();
         self.sticky = None;
+        // A new page fades in and rises a little, in 0.2 s (then nothing more is drawn for it).
+        // (Typing a search is the same page: it does not fade at each letter.)
+        let key = if matches!(route, Route::Search(_)) { "search".to_owned() } else { format!("{route:?}") };
+        let now = ui.input(|i| i.time);
+        if self.page_since.0 != key {
+            self.page_since = (key.clone(), now);
+        }
+        let t = (((now - self.page_since.1) / 0.2) as f32).clamp(0.0, 1.0);
+        let t = 1.0 - (1.0 - t).powi(3);
+        if t < 1.0 {
+            ui.ctx().request_repaint();
+        }
         let out = ScrollArea::vertical().id_salt(("main", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
+            ui.multiply_opacity(t);
+            ui.add_space((1.0 - t) * 14.0);
             Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| match route {
                 Route::Home => self.home_view(ui),
                 Route::Search(q) => self.search_view(ui, &q),
@@ -2038,8 +2087,9 @@ impl PotifyApp {
     }
 
     fn side_panel(&mut self, ui: &mut Ui) {
+        let side = if self.side == Side::None { self.side_last } else { self.side };
         Frame::new().inner_margin(Margin { left: 16, right: 12, top: 14, bottom: 6 }).show(ui, |ui| {
-            let title_text = match self.side {
+            let title_text = match side {
                 Side::Queue => "File d'attente",
                 _ => self.player.as_ref().and_then(|p| p.item.as_ref()).map(|i| i.name.as_str()).unwrap_or("Lecture en cours"),
             };
@@ -2047,7 +2097,7 @@ impl PotifyApp {
             let (r, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
             text_bold(ui, r.min, title_text, 16.0, TEXT, w - 4.0);
         });
-        match self.side {
+        match side {
             Side::NowPlaying => self.now_playing_view(ui),
             Side::Queue => self.queue_view(ui),
             Side::None => {}
@@ -2099,6 +2149,90 @@ fn local_hour() -> Option<u16> {
 fn local_hour() -> Option<u16> {
     let out = std::process::Command::new("date").arg("+%H").output().ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// The songs of a page still loading: grey blocks in their places (number, cover, title, artists,
+/// album, length).
+fn skeleton_tracks(ui: &mut Ui, rows: usize) {
+    let p = skeleton_pulse(ui);
+    Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+        let w = ui.available_width();
+        for i in 0..rows {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
+            skeleton(ui, Rect::from_min_size(pos2(r.left() + 18.0, r.center().y - 6.0), vec2(12.0, 12.0)), 3.0, p);
+            skeleton(ui, Rect::from_min_size(pos2(r.left() + 48.0, r.top() + 8.0), vec2(40.0, 40.0)), 4.0, p);
+            let tw = skeleton_width(i, 120.0, 140.0).min(w * 0.4);
+            skeleton(ui, Rect::from_min_size(pos2(r.left() + 100.0, r.top() + 13.0), vec2(tw, 12.0)), 6.0, p);
+            skeleton(ui, Rect::from_min_size(pos2(r.left() + 100.0, r.top() + 33.0), vec2(tw * 0.6, 10.0)), 5.0, p);
+            if w > 600.0 {
+                skeleton(ui, Rect::from_min_size(pos2(r.left() + w * 0.58, r.center().y - 6.0), vec2(skeleton_width(i + 3, 80.0, 80.0), 12.0)), 6.0, p);
+            }
+            skeleton(ui, Rect::from_min_size(pos2(r.left() + w - 70.0, r.center().y - 6.0), vec2(34.0, 12.0)), 6.0, p);
+        }
+    });
+}
+
+/// The header of a playlist, album or artist still loading: the cover and the lines of its title.
+fn skeleton_header(ui: &mut Ui, round: bool) {
+    let p = skeleton_pulse(ui);
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 300.0), Sense::hover());
+    let cover = Rect::from_min_size(pos2(r.left() + 32.0, r.top() + 40.0), vec2(232.0, 232.0));
+    skeleton(ui, cover, if round { 116.0 } else { 6.0 }, p);
+    let x = cover.right() + 24.0;
+    let room = (r.right() - x - 32.0).max(60.0);
+    skeleton(ui, Rect::from_min_size(pos2(x, cover.top() + 90.0), vec2(70.0f32.min(room), 12.0)), 6.0, p);
+    skeleton(ui, Rect::from_min_size(pos2(x, cover.top() + 112.0), vec2(360.0f32.min(room), 52.0)), 10.0, p);
+    skeleton(ui, Rect::from_min_size(pos2(x, cover.top() + 186.0), vec2(240.0f32.min(room), 12.0)), 6.0, p);
+    skeleton(ui, Rect::from_min_size(pos2(x, cover.top() + 210.0), vec2(180.0f32.min(room), 12.0)), 6.0, p);
+}
+
+/// The home page still loading: its tiles of recent items, then two rows of cards.
+fn skeleton_home(ui: &mut Ui) {
+    let p = skeleton_pulse(ui);
+    Frame::new().inner_margin(Margin { left: 24, right: 24, top: 24, bottom: 0 }).show(ui, |ui| {
+        let w = ui.available_width();
+        let cols = if w > 1100.0 { 4 } else { 2 };
+        let gap = 8.0;
+        let tile_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let (r, _) = ui.allocate_exact_size(vec2(w, 2.0 * 64.0 + gap), Sense::hover());
+        for i in 0..cols * 2 {
+            let (col, row) = ((i % cols) as f32, (i / cols) as f32);
+            let tile = Rect::from_min_size(pos2(r.left() + col * (tile_w + gap), r.top() + row * (64.0 + gap)), vec2(tile_w, 64.0));
+            skeleton(ui, tile, 6.0, p * 0.6);
+            skeleton(ui, Rect::from_min_size(tile.min, vec2(64.0, 64.0)), 6.0, p);
+            skeleton(ui, Rect::from_min_size(pos2(tile.left() + 80.0, tile.center().y - 6.0), vec2(skeleton_width(i, 60.0, 80.0).min(tile_w - 96.0).max(0.0), 12.0)), 6.0, p);
+        }
+        for _ in 0..2 {
+            ui.add_space(32.0);
+            let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            skeleton(ui, Rect::from_min_size(h.min, vec2(220.0f32.min(w), 20.0)), 8.0, p);
+            ui.add_space(12.0);
+            let card = 180.0;
+            let n = ((w + 12.0) / (card + 12.0)).floor().max(1.0) as usize;
+            let (r, _) = ui.allocate_exact_size(vec2(w, card + 44.0), Sense::hover());
+            for i in 0..n {
+                let x = r.left() + i as f32 * (card + 12.0);
+                skeleton(ui, Rect::from_min_size(pos2(x + 8.0, r.top()), vec2(card - 16.0, card - 16.0)), 6.0, p);
+                skeleton(ui, Rect::from_min_size(pos2(x + 8.0, r.top() + card - 4.0), vec2(skeleton_width(i, 80.0, 60.0), 12.0)), 6.0, p);
+                skeleton(ui, Rect::from_min_size(pos2(x + 8.0, r.top() + card + 18.0), vec2(skeleton_width(i + 1, 50.0, 50.0), 10.0)), 5.0, p);
+            }
+        }
+    });
+}
+
+/// The library still loading: rows of a cover and two lines.
+fn skeleton_library(ui: &mut Ui, rows: usize) {
+    let p = skeleton_pulse(ui);
+    let w = ui.available_width();
+    for i in 0..rows {
+        let (r, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+        let inner = r.shrink2(vec2(8.0, 0.0));
+        skeleton(ui, Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(48.0, 48.0)), 4.0, p);
+        let room = (inner.right() - inner.left() - 76.0).max(0.0);
+        skeleton(ui, Rect::from_min_size(pos2(inner.left() + 68.0, inner.top() + 16.0), vec2(skeleton_width(i, 90.0, 70.0).min(room), 12.0)), 6.0, p);
+        skeleton(ui, Rect::from_min_size(pos2(inner.left() + 68.0, inner.top() + 38.0), vec2(skeleton_width(i + 2, 50.0, 50.0).min(room), 10.0)), 5.0, p);
+    }
 }
 
 fn centered_message(ui: &mut Ui, head: &str, body: &str, spinner: bool) {
@@ -2225,8 +2359,7 @@ impl PotifyApp {
                 return;
             }
             _ => {
-                ui.add_space(80.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                skeleton_home(ui);
                 return;
             }
         };
@@ -2376,8 +2509,7 @@ impl PotifyApp {
                     return;
                 }
                 _ => {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| ui.spinner());
+                    skeleton_tracks(ui, 6);
                     return;
                 }
             };
@@ -2410,8 +2542,9 @@ impl PotifyApp {
                 return;
             }
             _ => {
-                ui.add_space(80.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                skeleton_header(ui, false);
+                ui.add_space(72.0);
+                skeleton_tracks(ui, 10);
                 return;
             }
         };
@@ -2571,8 +2704,15 @@ impl PotifyApp {
             ui.add_space(8.0);
         }
         let mut actions: Vec<RowAction> = Vec::new();
+        // Compact rows (Settings → Apparence): no cover, the artists on the title's line.
+        let compact = self.settings.compact;
+        let row_h = if compact { 34.0 } else { 56.0 };
         for (i, t) in tracks.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), Sense::click_and_drag());
+            // A song can be dragged onto a playlist of the library, the Liked Songs or the queue.
+            if t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:") {
+                resp.dnd_set_drag_payload(DragSong { uri: t.uri.clone(), name: t.name.clone() });
+            }
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -2600,23 +2740,27 @@ impl PotifyApp {
                 );
             }
             let mut tx = rect.left() + col_title;
-            if show_cover || context.is_none() {
+            if !compact && (show_cover || context.is_none()) {
                 let img = Rect::from_min_size(pos2(tx, rect.top() + 8.0), vec2(40.0, 40.0));
                 let url = t.album.as_ref().and_then(|a| best_image(&a.images, 64));
                 paint_cover(ui, img, url.as_deref(), 4.0);
                 tx += 52.0;
             }
             let title_w = if show_album { rect.left() + col_album - tx - 16.0 } else { rect.left() + col_dur - tx - 50.0 };
-            text_trunc(ui, pos2(tx, rect.top() + 9.0), &t.name, 15.0, if is_current { accent() } else { TEXT.gamma_multiply(alpha) }, title_w);
-            let mut ax = tx;
+            let title_color = if is_current { accent() } else { TEXT.gamma_multiply(alpha) };
+            // Normal: the artists under the title. Compact: after it, on the same line.
+            let (title_y, artists_y) = if compact { (rect.center().y - 9.0, rect.center().y - 8.0) } else { (rect.top() + 9.0, rect.top() + 31.0) };
+            let tr = text_trunc(ui, pos2(tx, title_y), &t.name, 15.0, title_color, if compact { title_w * 0.6 } else { title_w });
+            let mut ax = if compact { tr.right() + 12.0 } else { tx };
+            let line_end = tx + title_w;
             if t.explicit {
-                let b = Rect::from_min_size(pos2(tx, rect.top() + 32.0), vec2(16.0, 16.0));
+                let b = Rect::from_min_size(pos2(ax, artists_y + 1.0), vec2(16.0, 16.0));
                 ui.painter().rect_filled(b, 2.0, SUBDUED);
                 ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "E", egui::FontId::proportional(11.0), Color32::BLACK);
                 ax += 22.0;
             }
             let artists = t.artist_names();
-            let ar = text_trunc(ui, pos2(ax, rect.top() + 31.0), &artists, 13.0, if hovered { TEXT } else { SUBDUED }, title_w - (ax - tx));
+            let ar = text_trunc(ui, pos2(ax, artists_y), &artists, 13.0, if hovered { TEXT } else { SUBDUED }, (line_end - ax).max(0.0));
             let pointer = ui.input(|inp| inp.pointer.hover_pos());
             if resp.clicked() && pointer.is_some_and(|p| ar.contains(p))
                 && let Some(a) = t.artists.first() {
@@ -2625,7 +2769,7 @@ impl PotifyApp {
                 }
             if show_album
                 && let Some(a) = &t.album {
-                    let r = text_trunc(ui, pos2(rect.left() + col_album, rect.top() + 19.0), &a.name, 14.0, if hovered { TEXT } else { SUBDUED }, (if show_added { col_added } else { col_dur } - col_album) - 24.0);
+                    let r = text_trunc(ui, pos2(rect.left() + col_album, rect.center().y - 9.0), &a.name, 14.0, if hovered { TEXT } else { SUBDUED }, (if show_added { col_added } else { col_dur } - col_album) - 24.0);
                     if resp.clicked() && pointer.is_some_and(|p| r.contains(p)) && !a.uri.is_empty() {
                         actions.push(RowAction::Open(a.uri.clone(), MediaKind::Album));
                         continue;
@@ -2633,7 +2777,7 @@ impl PotifyApp {
                 }
             if show_added
                 && let Some(d) = &t.added_at {
-                    text_trunc(ui, pos2(rect.left() + col_added, rect.top() + 19.0), &format_date(d), 14.0, SUBDUED, col_dur - col_added - 16.0);
+                    text_trunc(ui, pos2(rect.left() + col_added, rect.center().y - 9.0), &format_date(d), 14.0, SUBDUED, col_dur - col_added - 16.0);
                 }
             let liked = self.liked.get(&t.uri).copied();
             if liked == Some(true) || hovered {
@@ -2758,8 +2902,9 @@ impl PotifyApp {
                 return;
             }
             _ => {
-                ui.add_space(80.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                skeleton_header(ui, true);
+                ui.add_space(72.0);
+                skeleton_tracks(ui, 5);
                 return;
             }
         };
@@ -3212,12 +3357,30 @@ impl PotifyApp {
     }
 
     fn queue_view(&mut self, ui: &mut Ui) {
+        let mut add: Option<String> = None;
+        // A song dragged from a list onto the queue is added to it.
+        let whole = ui.max_rect();
+        let target = ui.interact(whole, egui::Id::unique("queue-drop"), Sense::hover());
+        let over = target.dnd_hover_payload::<DragSong>().is_some();
+        if let Some(song) = target.dnd_release_payload::<DragSong>() {
+            add = Some(song.uri.clone());
+        }
+        if let Some(uri) = add {
+            self.command("queue.add", json!({"uri": uri, "uris": [uri]}));
+            self.toast("Ajouté à la file d'attente");
+            self.command("player.queue", json!({}));
+        }
         let Some(q) = self.queue.clone() else {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| ui.label(RichText::new("La file d'attente est vide.").color(SUBDUED)));
+            if over {
+                drop_outline(ui, whole.shrink(2.0));
+            }
             return;
         };
         let mut skip_to: Option<NowPlaying> = None;
+        // (the song moved, the one it goes next to, after it)
+        let mut moved: Option<(DragQueued, NowPlaying, bool)> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
                 if let Some(c) = &q.current {
@@ -3228,9 +3391,24 @@ impl PotifyApp {
                 if !q.queued.is_empty() {
                     ui.label(RichText::new("Suivants dans la file d'attente").color(TEXT).size(15.0).strong());
                     for t in &q.queued {
-                        if queue_row(ui, t, false, self.smart_picks.contains(&t.uri)).double_clicked() {
+                        let r = queue_row(ui, t, false, self.smart_picks.contains(&t.uri));
+                        if r.double_clicked() {
                             skip_to = Some(t.clone());
                         }
+                        // The songs added to the queue can be dragged to another place of it.
+                        let Some(uid) = &t.uid else { continue };
+                        r.dnd_set_drag_payload(DragQueued { uri: t.uri.clone(), uid: uid.clone(), name: t.name.clone() });
+                        if let Some(p) = r.dnd_hover_payload::<DragQueued>()
+                            && p.uid != *uid {
+                                let after = ui.ctx().pointer_latest_pos().is_some_and(|at| at.y > r.rect.center().y);
+                                let y = if after { r.rect.bottom() } else { r.rect.top() };
+                                ui.painter().line_segment([pos2(r.rect.left(), y), pos2(r.rect.right(), y)], egui::Stroke::new(2.0, accent()));
+                            }
+                        if let Some(p) = r.dnd_release_payload::<DragQueued>()
+                            && p.uid != *uid {
+                                let after = ui.ctx().pointer_latest_pos().is_some_and(|at| at.y > r.rect.center().y);
+                                moved = Some((DragQueued { uri: p.uri.clone(), uid: p.uid.clone(), name: p.name.clone() }, t.clone(), after));
+                            }
                     }
                     ui.add_space(14.0);
                 }
@@ -3244,8 +3422,27 @@ impl PotifyApp {
                 }
             });
         });
+        if over {
+            drop_outline(ui, whole.shrink(2.0));
+        }
         if let Some(t) = skip_to {
             self.command("queue.skipTo", json!({"uri": t.uri, "uid": t.uid}));
+        }
+        if let Some((song, next_to, after)) = moved {
+            // At once on screen; the player's queue confirms a moment later.
+            if let Some(q) = self.queue.as_mut()
+                && let Some(from) = q.queued.iter().position(|t| t.uid.as_deref() == Some(song.uid.as_str())) {
+                    let it = q.queued.remove(from);
+                    if let Some(to) = q.queued.iter().position(|t| t.uid == next_to.uid) {
+                        q.queued.insert(if after { to + 1 } else { to }, it);
+                    } else {
+                        q.queued.insert(from, it);
+                    }
+                }
+            let place = json!({"uri": next_to.uri, "uid": next_to.uid});
+            let items = json!([{"uri": song.uri, "uid": song.uid}]);
+            self.command("queue.reorder", if after { json!({"items": items, "after": place}) } else { json!({"items": items, "before": place}) });
+            self.command("player.queue", json!({}));
         }
     }
 
@@ -3261,7 +3458,10 @@ impl PotifyApp {
         // Left: the song.
         let left = Rect::from_min_size(full.min, vec2(third.min(380.0), full.height()));
         let mut open = None;
+        let mut menu_action: Option<RowAction> = None;
         if let Some(it) = &item {
+            // A right click on the song (cover, name, artists) opens its menu.
+            let song_area = ui.interact(left, egui::Id::unique("np-song"), Sense::click());
             let img = Rect::from_min_size(pos2(left.left() + 8.0, left.center().y - 28.0), vec2(56.0, 56.0));
             paint_cover(ui, img, it.image.as_deref(), 4.0);
             let tx = img.right() + 14.0;
@@ -3276,8 +3476,14 @@ impl PotifyApp {
                 && let Some(a) = &it.album {
                     open = Some(a.uri.clone());
                 }
-            if ui.interact(ar, egui::Id::unique("np-artist"), Sense::click()).clicked() {
+            let ar_resp = ui.interact(ar, egui::Id::unique("np-artist"), Sense::click());
+            if ar_resp.clicked() {
                 open = it.artists.first().map(|a| a.uri.clone());
+            }
+            if !it.is_ad {
+                for r in [&song_area, &nr_resp, &ar_resp] {
+                    r.context_menu(|ui| self.now_playing_menu(ui, it, &mut menu_action));
+                }
             }
             if !it.is_ad && it.uri.starts_with("spotify:track:") {
                 let liked = self.liked.get(&it.uri).copied().unwrap_or(false);
@@ -3350,6 +3556,26 @@ impl PotifyApp {
         if let Some(v) = vol.dragging.or(vol.released) {
             self.volume = v;
             if vol.released.is_some() || rui.input(|i| i.pointer.is_decidedly_dragging()) {
+                self.command("volume.set", json!({"level": v}));
+            }
+        }
+        // The mouse wheel over the volume (and its icon): 5 % a notch.
+        let wheel_zone = vol.rect.expand2(vec2(40.0, 10.0)).with_max_x(vol.rect.right() + 8.0);
+        let notches: f32 = rui.input(|i| {
+            if !i.pointer.hover_pos().is_some_and(|p| wheel_zone.contains(p)) {
+                return 0.0;
+            }
+            i.events.iter().map(|e| match e {
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y + delta.x,
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => (delta.y + delta.x) / 40.0,
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta, .. } => (delta.y + delta.x) * 4.0,
+                _ => 0.0,
+            }).sum()
+        });
+        if notches != 0.0 {
+            let v = (self.volume + notches * 0.05).clamp(0.0, 1.0);
+            if (v - self.volume).abs() > f32::EPSILON {
+                self.volume = v;
                 self.command("volume.set", json!({"level": v}));
             }
         }
@@ -3456,8 +3682,105 @@ impl PotifyApp {
         if let Some(uri) = open {
             self.open_uri(&uri, MediaKind::of(&uri));
         }
+        match menu_action {
+            Some(RowAction::Open(u, k)) => self.open_uri(&u, k),
+            Some(RowAction::Queue(u)) => {
+                self.command("queue.add", json!({"uri": u, "uris": [u]}));
+                self.toast("Ajouté à la file d'attente");
+            }
+            Some(RowAction::Like(u, v)) => self.set_liked(u, v),
+            Some(RowAction::AddTo(pl, name, u)) => self.add_to_playlist(pl, name, vec![u]),
+            Some(RowAction::NewPlaylist(u)) => self.create_playlist(vec![u]),
+            Some(RowAction::Play(_) | RowAction::Remove(_)) | None => {}
+        }
         ui.allocate_rect(full, Sense::hover());
     }
+
+    /// The menu of the song playing (right click in the player bar), as a list's songs have.
+    fn now_playing_menu(&self, ui: &mut Ui, it: &NowPlaying, action: &mut Option<RowAction>) {
+        ui.set_min_width(220.0);
+        let is_song = it.uri.starts_with("spotify:track:") || it.uri.starts_with("spotify:episode:");
+        if is_song {
+            ui.menu_button("Ajouter à la playlist", |ui| {
+                ui.set_min_width(220.0);
+                if ui.button("+  Nouvelle playlist").clicked() {
+                    *action = Some(RowAction::NewPlaylist(it.uri.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (uri, name) in &self.my_playlists {
+                        if ui.button(name).clicked() {
+                            *action = Some(RowAction::AddTo(uri.clone(), name.clone(), it.uri.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            let liked = self.liked.get(&it.uri).copied().unwrap_or(false);
+            if ui.button(if liked { "Retirer des Titres likés" } else { "Ajouter aux Titres likés" }).clicked() {
+                *action = Some(RowAction::Like(it.uri.clone(), !liked));
+                ui.close();
+            }
+            if ui.button("Ajouter à la file d'attente").clicked() {
+                *action = Some(RowAction::Queue(it.uri.clone()));
+                ui.close();
+            }
+            ui.separator();
+        }
+        for a in it.artists.iter().filter(|a| !a.uri.is_empty()) {
+            if ui.button(format!("Aller à l'artiste : {}", a.name)).clicked() {
+                *action = Some(RowAction::Open(a.uri.clone(), MediaKind::Artist));
+                ui.close();
+            }
+        }
+        if let Some(a) = it.album.as_ref().filter(|a| !a.uri.is_empty())
+            && ui.button("Aller à l'album").clicked() {
+                *action = Some(RowAction::Open(a.uri.clone(), MediaKind::Album));
+                ui.close();
+            }
+        if is_song {
+            ui.separator();
+            let kind = if it.uri.starts_with("spotify:episode:") { "episode" } else { "track" };
+            if ui.button("Copier le lien du titre").clicked() {
+                ui.ctx().copy_text(format!("https://open.spotify.com/{kind}/{}", id_of(&it.uri)));
+                ui.close();
+            }
+        }
+    }
+}
+
+/// A song dragged from a list (drag and drop): onto a playlist of the library, the Liked Songs or
+/// the queue.
+struct DragSong {
+    uri: String,
+    name: String,
+}
+
+/// A song of the queue dragged to another place of it.
+struct DragQueued {
+    uri: String,
+    uid: String,
+    name: String,
+}
+
+/// The name of what is dragged, under the pointer.
+fn drag_ghost(ctx: &egui::Context) {
+    let name = egui::DragAndDrop::payload::<DragSong>(ctx).map(|p| p.name.clone()).or_else(|| egui::DragAndDrop::payload::<DragQueued>(ctx).map(|p| p.name.clone()));
+    let (Some(name), Some(at)) = (name, ctx.pointer_latest_pos()) else { return };
+    egui::Area::new(egui::Id::unique("drag-ghost")).order(egui::Order::Tooltip).interactable(false).fixed_pos(at + vec2(14.0, 10.0)).show(ctx, |ui| {
+        Frame::new().fill(elevated()).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_max_width(260.0);
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            paint_icon(ui.painter(), r, Icon::Plus, accent());
+            ui.add(egui::Label::new(RichText::new(name).color(TEXT).size(13.0)).truncate());
+        });
+    });
+}
+
+/// The outline of a place a dragged song can be dropped on, while it is over it.
+fn drop_outline(ui: &Ui, rect: Rect) {
+    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
 }
 
 enum RowAction {
@@ -3475,7 +3798,7 @@ enum RowAction {
 /// A row of the queue; `pick`: a song Spotify's Smart Shuffle added (a sparkle before its artists).
 fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool, pick: bool) -> egui::Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click_and_drag());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -3770,6 +4093,11 @@ impl PotifyApp {
         let mut tint = self.settings.cover_background;
         if setting_row(ui, "Teinter aussi le fond", if cover { TEXT } else { DIM }, "Le fond prend une teinte très sombre de la pochette, pas seulement les boutons.", |ui| switch(ui, &mut tint, cover).changed()) {
             self.settings.cover_background = tint;
+            changed = true;
+        }
+        let mut compact = self.settings.compact;
+        if setting_row(ui, "Listes de titres compactes", TEXT, "Des lignes plus serrées, sans pochette, avec les artistes à côté du titre : environ deux fois plus de titres à l'écran.", |ui| switch(ui, &mut compact, true).changed()) {
+            self.settings.compact = compact;
             changed = true;
         }
 

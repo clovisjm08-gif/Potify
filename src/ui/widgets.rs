@@ -626,6 +626,8 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
 
 /// A thin progress bar with a knob on hover; returns the fraction the user picked (while dragging / on release).
 pub struct BarResult {
+    /// Where the bar is.
+    pub rect: Rect,
     pub dragging: Option<f32>,
     pub released: Option<f32>,
 }
@@ -647,6 +649,7 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     BarResult {
+        rect,
         dragging: if resp.dragged() { pick } else { None },
         released: if resp.drag_stopped() || resp.clicked() { pick } else { None },
     }
@@ -701,4 +704,26 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+// --- Loading placeholders ----------------------------------------------------------
+
+/// How bright the placeholders of a page still loading are now: they glow softly, about 30 images
+/// a second and only while they are drawn.
+pub fn skeleton_pulse(ui: &Ui) -> f32 {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    let t = ui.input(|i| i.time) as f32;
+    0.55 + 0.45 * (0.5 + 0.5 * (t * 3.5).sin())
+}
+
+/// One grey block of a placeholder.
+pub fn skeleton(ui: &Ui, rect: Rect, radius: f32, pulse: f32) {
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, radius, elevated().gamma_multiply(pulse));
+    }
+}
+
+/// A width that varies from one row to the next, so the placeholders do not look like a grid.
+pub fn skeleton_width(i: usize, min: f32, spread: f32) -> f32 {
+    min + ((i * 53 + 17) % 100) as f32 / 100.0 * spread
 }

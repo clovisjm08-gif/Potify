@@ -22,6 +22,8 @@ pub struct Settings {
     /// The smart shuffle (its button next to the shuffle's): MoodWave orders the lists itself,
     /// Spotify's own shuffle stays off.
     pub smart_shuffle: bool,
+    /// The lists of songs in compact rows (no cover, the artists on the title's line).
+    pub compact: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +36,7 @@ impl Default for Settings {
             cover_theme: false,
             cover_background: true,
             smart_shuffle: false,
+            compact: false,
         }
     }
 }
@@ -58,6 +61,7 @@ impl Settings {
             cover_theme: v["cover_theme"].as_bool().unwrap_or(d.cover_theme),
             cover_background: v["cover_background"].as_bool().unwrap_or(d.cover_background),
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
+            compact: v["compact"].as_bool().unwrap_or(d.compact),
         }
     }
 
@@ -70,6 +74,7 @@ impl Settings {
             "cover_theme": self.cover_theme,
             "cover_background": self.cover_background,
             "smart_shuffle": self.smart_shuffle,
+            "compact": self.compact,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));
