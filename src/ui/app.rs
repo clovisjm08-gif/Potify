@@ -3381,6 +3381,7 @@ impl PotifyApp {
         let mut skip_to: Option<NowPlaying> = None;
         // (the song moved, the one it goes next to, after it)
         let mut moved: Option<(DragQueued, NowPlaying, bool)> = None;
+        let mut removed: Option<NowPlaying> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
                 if let Some(c) = &q.current {
@@ -3395,6 +3396,7 @@ impl PotifyApp {
                         if r.double_clicked() {
                             skip_to = Some(t.clone());
                         }
+                        queue_row_menu(&r, t, &mut removed);
                         // The songs added to the queue can be dragged to another place of it.
                         let Some(uid) = &t.uid else { continue };
                         r.dnd_set_drag_payload(DragQueued { uri: t.uri.clone(), uid: uid.clone(), name: t.name.clone() });
@@ -3415,9 +3417,11 @@ impl PotifyApp {
                 if !q.next_up.is_empty() {
                     ui.label(RichText::new("À suivre").color(TEXT).size(15.0).strong());
                     for t in q.next_up.iter().take(50) {
-                        if queue_row(ui, t, false, self.smart_picks.contains(&t.uri)).double_clicked() {
+                        let r = queue_row(ui, t, false, self.smart_picks.contains(&t.uri));
+                        if r.double_clicked() {
                             skip_to = Some(t.clone());
                         }
+                        queue_row_menu(&r, t, &mut removed);
                     }
                 }
             });
@@ -3427,6 +3431,10 @@ impl PotifyApp {
         }
         if let Some(t) = skip_to {
             self.command("queue.skipTo", json!({"uri": t.uri, "uid": t.uid}));
+        }
+        if let Some(t) = removed {
+            // The page sends the new queue once it is done (a refusal leaves the song in place).
+            self.command("queue.remove", json!({"items": [{"uri": t.uri, "uid": t.uid}]}));
         }
         if let Some((song, next_to, after)) = moved {
             // At once on screen; the player's queue confirms a moment later.
@@ -3812,6 +3820,18 @@ fn queue_row(ui: &mut Ui, t: &NowPlaying, current: bool, pick: bool) -> egui::Re
     let ax = if pick { sparkle(ui, pos2(tx, rect.top() + 30.0)) } else { tx };
     text_trunc(ui, pos2(ax, rect.top() + 30.0), &names, 12.0, SUBDUED, tw - (ax - tx));
     resp
+}
+
+/// The right-click menu of a song of the queue (one without a uid cannot be told from its doubles).
+fn queue_row_menu(row: &egui::Response, t: &NowPlaying, removed: &mut Option<NowPlaying>) {
+    let Some(uid) = &t.uid else { return };
+    // Tied to the song, not to its row: the rows move up when the song playing changes.
+    egui::Popup::context_menu(row).id(egui::Id::unique(("queue-menu", &t.uri, uid))).show(|ui| {
+        if ui.button("Supprimer").clicked() {
+            *removed = Some(t.clone());
+            ui.close();
+        }
+    });
 }
 
 /// The Smart Shuffle's mark before a line of 12 pt text at `at`: where the text then starts.
@@ -4239,6 +4259,45 @@ mod tests {
             }
             let (r, clip) = rects[0];
             assert!(clip.contains_rect(r), "largeur {width} : {r:?} hors de {clip:?}");
+        }
+    }
+
+    /// « Supprimer » takes out the song right-clicked, even when the rows moved with the menu open.
+    #[test]
+    fn queue_menu_removes_its_song() {
+        let song = |uid: &str| NowPlaying { uri: "spotify:track:x".into(), uid: Some(uid.into()), name: uid.into(), ..Default::default() };
+        for moved_up in [false, true] {
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            let mut songs = vec![song("a"), song("b"), song("c")];
+            let mut removed = None;
+            let mut frame = |songs: &[NowPlaying], events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    for t in songs {
+                        let r = queue_row(ui, t, false, false);
+                        queue_row_menu(&r, t, &mut removed);
+                    }
+                });
+                out.textures_delta.clear();
+            };
+            let click = |pos, button| {
+                let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+                [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)], vec![], vec![]]
+            };
+            frame(&songs, vec![]);
+            // The second row, then the menu's only button, just under the pointer.
+            let at = pos2(60.0, 85.0);
+            for events in click(at, egui::PointerButton::Secondary) {
+                frame(&songs, events);
+            }
+            if moved_up {
+                songs.remove(0);
+            }
+            for events in click(at + vec2(20.0, 18.0), egui::PointerButton::Primary) {
+                frame(&songs, events);
+            }
+            assert_eq!(removed.and_then(|t| t.uid).as_deref(), Some("b"), "lignes remontées : {moved_up}");
         }
     }
 }
