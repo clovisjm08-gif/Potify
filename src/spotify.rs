@@ -627,8 +627,17 @@ impl Spotify {
         Ok(out)
     }
 
-    /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
+    /// The song's lyrics, the backing vocals in parentheses.
     pub fn lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
+        let mut found = self.find_lyrics(item)?;
+        for line in found.iter_mut().flat_map(|l| &mut l.lines) {
+            crate::lyrics::mark_backing(line);
+        }
+        Ok(found)
+    }
+
+    /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
+    fn find_lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
         if item.uri.starts_with("spotify:track:") {
             let url = format!(
                 "https://spclient.wg.spotify.com/color-lyrics/v2/track/{}?format=json&vocalRemoval=false&market=from_token",
