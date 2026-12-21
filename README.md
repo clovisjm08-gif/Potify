@@ -73,13 +73,19 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   panneau « En cours de lecture », comme dans l'appli Spotify. Elle ne prend de la mémoire que
   pendant qu'elle est à l'écran (rien fenêtre réduite ou cachée), s'arrête avec la musique, et se
   masque d'un clic droit sur la vidéo.
-- Panneau droit : vue « En cours de lecture », file d'attente (double-clic pour sauter à un titre).
+- Panneau droit : vue « En cours de lecture », file d'attente (double-clic pour sauter à un titre, glisser pour
+  le déplacer, croix pour le retirer).
 - **Paroles façon Apple Music** (bouton micro de la barre de lecture) : grandes lignes qui défilent
   avec la chanson, la ligne chantée en avant, fond dégradé aux couleurs de la pochette. Cliquer une
   ligne pour s'y rendre, molette pour parcourir, bouton (ou F11) pour le plein écran, Échap pour sortir.
+- **Aperçu des paroles** dans le panneau « En cours de lecture » : la ligne chantée et les suivantes,
+  sur la couleur de la pochette. Un clic ouvre les paroles en grand.
+- **Carte de paroles** : jusqu'à six lignes en image avec la pochette, à copier ou à enregistrer.
+- **Statistiques d'écoute** : temps total, artistes et titres les plus écoutés (7 jours, 30 jours, depuis
+  le début), comptés sur l'ordinateur (`stats.json`), sans rien envoyer.
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.
-- **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, mises à jour,
+- **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, reprise du dernier titre, mises à jour,
   vider le cache, se déconnecter.
 - **Mini-lecteur** : petite fenêtre toujours au-dessus (pochette, titre, boutons, progression),
   activable par le bouton à côté des paroles ou dans les Réglages.
@@ -117,6 +123,8 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/spotify.rs` | jetons, GraphQL, catalogue, bibliothèque, paroles | `gql/Gql.kt`, `SpotifyContent.kt`, `SpotifyLibrary.kt`, `SpotifyMore.kt`, `GqlOpsUpdater.kt` |
 | `src/models.rs` | modèles et lecture du JSON de Spotify | `Mappers.kt`, `api/Media.kt` |
 | `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
+| `src/stats.rs` | statistiques d'écoute | |
+| `src/ui/share.rs` | carte de paroles en image | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
 | `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |

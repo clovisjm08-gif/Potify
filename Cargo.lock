@@ -3699,11 +3699,12 @@ dependencies = [
 
 [[package]]
 name = "potify-desktop"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "dirs",
  "eframe",
  "egui_extras",
+ "egui_system_font_provider",
  "ehttp",
  "embed-resource",
  "image",

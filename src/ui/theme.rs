@@ -171,6 +171,25 @@ pub fn from_cover(mean: [u8; 3]) -> ([u8; 3], [u8; 3]) {
     (accent, background)
 }
 
+/// The lyrics preview's colours (its background, its words) from the cover's main colour: a deep,
+/// vivid background of its hue, and words of a very light tint of it. Greys without a cover, or
+/// with a grey one.
+pub fn lyrics_card(mean: Option<[u8; 3]>) -> ([u8; 3], [u8; 3]) {
+    let (h, s, _) = to_hsv(mean.unwrap_or_default());
+    if s < 0.08 {
+        return ([64, 64, 64], [208, 208, 208]);
+    }
+    let sat = (s * 1.3).clamp(0.55, 0.94);
+    // Greens and yellows look lighter than purples: darker until the words read well.
+    let mut v = 0.48;
+    let mut fill = from_hsv(h, sat, v);
+    while luminance(fill) > 0.09 {
+        v -= 0.02;
+        fill = from_hsv(h, sat, v);
+    }
+    (fill, from_hsv(h, 0.24, 0.98))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +210,21 @@ mod tests {
         let [r, g, b] = clamp_background([200, 100, 0]);
         assert!(r == 56 && g == 28 && b == 0);
         assert_eq!(clamp_background([10, 20, 30]), [10, 20, 30]);
+    }
+
+    #[test]
+    fn lyrics_card_is_readable_on_any_cover() {
+        let contrast = |a, b| (luminance(a) + 0.05) / (luminance(b) + 0.05);
+        for h in 0..60 {
+            for s in [0.0, 0.1, 0.5, 1.0] {
+                let mean = from_hsv(h as f32 / 10.0, s, 0.7);
+                let (fill, words) = lyrics_card(Some(mean));
+                assert!(contrast(words, fill) >= 4.5, "{mean:?} : {words:?} sur {fill:?}");
+            }
+        }
+        // A purple cover: the purple card of the desktop app.
+        let (fill, _) = lyrics_card(Some([120, 40, 170]));
+        assert!(fill[2] > fill[0] && fill[0] > fill[1], "{fill:?}");
     }
 
     #[test]

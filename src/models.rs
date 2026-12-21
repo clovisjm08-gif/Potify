@@ -302,6 +302,43 @@ pub struct Queue {
     pub next_up: Vec<NowPlaying>,
 }
 
+impl Queue {
+    fn place(&self, uid: &str) -> Option<(bool, usize)> {
+        let at = |l: &[NowPlaying]| l.iter().position(|t| t.uid.as_deref() == Some(uid));
+        at(&self.queued).map(|i| (true, i)).or_else(|| at(&self.next_up).map(|i| (false, i)))
+    }
+
+    fn list(&mut self, queued: bool) -> &mut Vec<NowPlaying> {
+        if queued { &mut self.queued } else { &mut self.next_up }
+    }
+
+    /// Puts the song `uid` before (or after) the song `target`, in whichever part of the queue
+    /// that one is. False when it changes nothing.
+    pub fn move_next_to(&mut self, uid: &str, target: &str, after: bool) -> bool {
+        if uid == target || self.place(target).is_none() {
+            return false;
+        }
+        let Some((from_queued, from)) = self.place(uid) else { return false };
+        let song = self.list(from_queued).remove(from);
+        let Some((queued, at)) = self.place(target) else { return false };
+        let to = at + usize::from(after);
+        self.list(queued).insert(to, song);
+        (queued, to) != (from_queued, from)
+    }
+
+    /// Takes the song `uid` out.
+    pub fn remove(&mut self, uid: &str) {
+        if let Some((queued, i)) = self.place(uid) {
+            self.list(queued).remove(i);
+        }
+    }
+
+    /// The songs to come, in order: what tells whether the player took a change.
+    pub fn order(&self) -> Vec<String> {
+        self.queued.iter().chain(&self.next_up).map(|t| t.uri.clone()).collect()
+    }
+}
+
 // --- Mappers -----------------------------------------------------------------
 
 pub fn images(sources: &[Value]) -> Vec<Image> {
@@ -710,6 +747,28 @@ mod tests {
         assert_eq!(c.subtitle.as_deref(), Some("De Me"));
         assert_eq!(MediaKind::of("spotify:user:me:collection"), MediaKind::Collection);
         assert_eq!(MediaKind::of("spotify:artist:x"), MediaKind::Artist);
+    }
+
+    #[test]
+    fn queue_moves() {
+        let song = |n: &str| NowPlaying { uri: format!("spotify:track:{n}"), uid: Some(n.into()), ..Default::default() };
+        let names = |l: &[NowPlaying]| l.iter().filter_map(|t| t.uid.clone()).collect::<String>();
+        let mut q = Queue { current: None, queued: vec![song("a"), song("b")], next_up: vec![song("c"), song("d"), song("e")] };
+        // Down then up, inside "À suivre".
+        assert!(q.move_next_to("c", "e", true));
+        assert_eq!(names(&q.next_up), "dec");
+        assert!(q.move_next_to("c", "d", false));
+        assert_eq!(names(&q.next_up), "cde");
+        // From one part to the other.
+        assert!(q.move_next_to("d", "a", true));
+        assert_eq!((names(&q.queued), names(&q.next_up)), ("adb".into(), "ce".into()));
+        // Where it already is, on itself, or next to a song that went away: nothing.
+        assert!(!q.move_next_to("d", "b", false));
+        assert!(!q.move_next_to("d", "d", true));
+        assert!(!q.move_next_to("d", "z", true));
+        assert_eq!(q.order().len(), 5);
+        q.remove("d");
+        assert_eq!((names(&q.queued), names(&q.next_up)), ("ab".into(), "ce".into()));
     }
 
     #[test]
