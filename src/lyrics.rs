@@ -130,9 +130,94 @@ fn word_stamps(line: &str) -> (String, Vec<(i64, usize)>) {
     (trimmed, words)
 }
 
+/// Sounds the backing vocals sing. Words that also mean something ("no", "do", "we") are left out.
+const SOUNDS: &[&str] = &[
+    "ah", "ay", "aye", "ayy", "da", "doo", "eh", "ha", "hey", "hm", "ho", "la", "mm", "na", "oh", "sha", "shoo", "uh", "wee",
+    "whoa", "whoo", "wo", "woah", "woh", "woo", "wooh", "ya", "yeah", "yeh",
+];
+
+/// Whether `s` is only sung sounds ("Ooh-wee, ooh"): two at least, or a single one held ("Oooh").
+/// A lone "Oh" or "Yeah" is more often the lead singer's.
+fn only_sounds(s: &str) -> bool {
+    let (mut count, mut held) = (0, false);
+    for word in s.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').filter(|w| !w.is_empty()) {
+        let word = word.to_lowercase();
+        // "oooh" and "ooh" are "oh", held.
+        let mut short: Vec<char> = word.chars().collect();
+        short.dedup();
+        let short: String = short.into_iter().collect();
+        let listed = SOUNDS.contains(&word.as_str());
+        if !listed && !SOUNDS.contains(&short.as_str()) && short != "m" {
+            return false;
+        }
+        held |= !listed;
+        count += 1;
+    }
+    count >= 2 || held
+}
+
+/// Puts a line's backing vocals in parentheses. No source tells who sings, so they are known by
+/// their sounds: a whole line of them, or a run of them that ends the line after a comma. A line
+/// that already has parentheses is kept as its source wrote it.
+pub fn mark_backing(line: &mut LyricsLine) {
+    if line.text.contains(['（', '）']) && line.words.is_empty() {
+        line.text = line.text.replace('（', "(").replace('）', ")");
+    }
+    if line.text.contains(['(', ')', '（', '）']) {
+        return;
+    }
+    let text = line.text.as_str();
+    let lead = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    let after_commas = text.match_indices(',').map(|(i, _)| i + 1).map(|i| i + text[i..].len() - text[i..].trim_start().len());
+    let Some(start) = std::iter::once(lead).chain(after_commas).find(|&i| i < end && only_sounds(&text[i..end])) else { return };
+    line.text.insert(end, ')');
+    line.text.insert(start, '(');
+    // The words after the parenthesis moved by one byte; it lights up with the first one.
+    for (_, at) in &mut line.words {
+        if *at > start {
+            *at += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn marked(text: &str) -> String {
+        let mut l = LyricsLine { text: text.into(), ..Default::default() };
+        mark_backing(&mut l);
+        l.text
+    }
+
+    #[test]
+    fn backing_vocals() {
+        assert_eq!(marked("Ooh-wee-ooh, ooh"), "(Ooh-wee-ooh, ooh)");
+        assert_eq!(marked("La la la la"), "(La la la la)");
+        assert_eq!(marked("Mmm"), "(Mmm)");
+        assert_eq!(marked("I'm coming home, ooh, ooh"), "I'm coming home, (ooh, ooh)");
+        assert_eq!(marked("Été, hey, hey !"), "Été, (hey, hey !)");
+        assert_eq!(marked("Stay（ooh）"), "Stay(ooh)");
+    }
+
+    #[test]
+    fn lead_vocals_are_kept() {
+        for t in [
+            "", "♪", "Oh", "Yeah", "(Ooh, ooh)", "Hello (ooh) there, ooh, ooh", "Oh, I love you", "I love you, oh", "No, no, no",
+            "Hey, hey, you, you", "Elle est là", "Oh, la vie", "We do", "Da 2",
+        ] {
+            assert_eq!(marked(t), t);
+        }
+    }
+
+    #[test]
+    fn backing_vocals_keep_word_times() {
+        let mut l = parse_lrc("[00:01.00] <00:01.00> Stay, <00:02.00> ooh, <00:03.00> ooh\n").remove(0);
+        mark_backing(&mut l);
+        assert_eq!(l.text, "Stay, (ooh, ooh)");
+        assert_eq!(l.words, vec![(1_000, 0), (2_000, 6), (3_000, 12)]);
+    }
 
     #[test]
     fn lrc() {
