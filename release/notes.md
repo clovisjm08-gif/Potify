@@ -1,6 +1,17 @@
-## MoodWave 0.4.6
+## MoodWave 0.4.7
 
-### Aléatoire intelligent
+### Interface
+- **Glisser-déposer** : glisse un titre d'une liste sur une de tes playlists de la Bibliothèque pour l'y ajouter, sur les Titres likés pour le liker, ou sur la file d'attente (panneau de droite) pour l'y mettre. Dans la file d'attente, les titres que tu as ajoutés se déplacent aussi en les glissant.
+- **Molette sur le volume** : survole la barre de volume et tourne la molette, 5 % par cran.
+- **Clic droit sur le titre en cours** (pochette, nom ou artiste dans la barre de lecture) : ajouter à une playlist, aux Titres likés ou à la file d'attente, aller à l'artiste ou à l'album, copier le lien.
+- **Listes compactes** : dans Réglages → Apparence, des lignes plus serrées sans pochette, avec les artistes à côté du titre. Environ deux fois plus de titres à l'écran.
+- **Chargement plus doux** : pendant qu'une page, l'accueil ou la Bibliothèque chargent, des blocs gris qui scintillent montrent où vont s'afficher la pochette, les titres et les cartes, au lieu d'une roue qui tourne.
+- **Animations** : chaque nouvelle page apparaît en fondu en remontant légèrement (0,2 s), et le panneau de droite (En cours de lecture, File d'attente) glisse en s'ouvrant et en se fermant.
+- **Bouton Pause mieux proportionné** : les deux barres de l'icône Pause sont plus épaisses, un peu plus hautes et plus espacées. Elle a maintenant la même taille que l'icône Lecture.
+
+### Déjà dans la 0.4.6
+
+#### Aléatoire intelligent
 - **Comme sur Spotify** : le bouton aléatoire a maintenant trois états. Un clic : lecture aléatoire ; un deuxième clic : **aléatoire intelligent** (l'icône prend une petite étoile) ; un troisième : désactivé.
 - **Aléatoire intelligent, comme sur Spotify** : sur une playlist ou les Titres likés, Spotify ajoute ses propres titres proposés, un tous les trois titres. Ils sont marqués d'une petite étoile dans la barre de lecture et la file d'attente. Chaque activation demande à Spotify de nouvelles propositions.
 - **Un meilleur mélange** : les titres de la liste sont ordonnés par MoodWave. Un même artiste (ou album) ne passe plus deux fois de suite, ses titres sont répartis sur toute la liste, et les titres écoutés récemment passent à la fin. Activé pendant l'écoute, il remélange la suite : le titre en cours reprend au même endroit. Sur un album, seul ce mélange s'applique (Spotify n'y propose pas de titres).
