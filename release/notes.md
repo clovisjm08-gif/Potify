@@ -1,6 +1,11 @@
-## MoodWave 0.4.7
+## MoodWave 0.4.8
 
-### Interface
+### Aperçu des paroles
+- Dans le panneau « En cours de lecture », une carte montre la ligne chantée et les suivantes, qui défilent avec la chanson. Elle prend la couleur de la pochette, et un clic ouvre les paroles en grand. Elle n'apparaît que si le titre a des paroles.
+
+### Déjà dans la 0.4.7
+
+#### Interface
 - **Glisser-déposer** : glisse un titre d'une liste sur une de tes playlists de la Bibliothèque pour l'y ajouter, sur les Titres likés pour le liker, ou sur la file d'attente (panneau de droite) pour l'y mettre. Dans la file d'attente, les titres que tu as ajoutés se déplacent aussi en les glissant.
 - **Molette sur le volume** : survole la barre de volume et tourne la molette, 5 % par cran.
 - **Clic droit sur le titre en cours** (pochette, nom ou artiste dans la barre de lecture) : ajouter à une playlist, aux Titres likés ou à la file d'attente, aller à l'artiste ou à l'album, copier le lien.

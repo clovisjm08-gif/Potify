@@ -77,6 +77,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Paroles façon Apple Music** (bouton micro de la barre de lecture) : grandes lignes qui défilent
   avec la chanson, la ligne chantée en avant, fond dégradé aux couleurs de la pochette. Cliquer une
   ligne pour s'y rendre, molette pour parcourir, bouton (ou F11) pour le plein écran, Échap pour sortir.
+- **Aperçu des paroles** dans le panneau « En cours de lecture » : la ligne chantée et les suivantes,
+  sur la couleur de la pochette. Un clic ouvre les paroles en grand.
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.
 - **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, mises à jour,

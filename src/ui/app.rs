@@ -2,6 +2,7 @@
 // The desktop interface: library on the left, pages in the middle, now playing on the right,
 // the player bar at the bottom.
 
+use super::lyrics_card::{has_words, lyrics_card};
 use super::widgets::*;
 use crate::bridge::{Bridge, PageEvent};
 use crate::models::*;
@@ -3018,6 +3019,9 @@ impl PotifyApp {
             return;
         };
         let mut open = None;
+        if self.status == Status::Ready && !item.is_ad && item.uri.starts_with("spotify:track:") {
+            self.fetch_lyrics(&item);
+        }
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
                 let w = ui.available_width();
@@ -3075,6 +3079,19 @@ impl PotifyApp {
                     }
                 });
                 ui.add_space(16.0);
+                // The lyrics' preview, not next to the big lyrics; a click opens them.
+                if !self.lyrics_full
+                    && let Some(Load::Ready(Some(l))) = self.lyrics.get(&item.uri)
+                    && has_words(l) {
+                        let position = self.player.as_ref().map_or(0, |p| p.position_now(now_ms()));
+                        let cover = self.theme_cover.as_ref().and_then(|(_, c)| *c);
+                        if lyrics_card(ui, &item.uri, l, position, cover).clicked() {
+                            self.lyrics_full = true;
+                            self.lyrics_manual = None;
+                            self.last_lyric_line = None;
+                        }
+                        ui.add_space(12.0);
+                    }
                 if let Some(album) = &item.album {
                     Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -4055,7 +4072,9 @@ impl PotifyApp {
     fn update_theme(&mut self, ctx: &egui::Context) {
         let s = &self.settings;
         let mut target = (s.accent, super::theme::clamp_background(s.background));
-        if s.cover_theme {
+        let follow = s.cover_theme;
+        // The lyrics preview (right panel) takes the cover's colour too, whatever the theme.
+        if follow || self.side == Side::NowPlaying {
             let url = self.player.as_ref().and_then(|p| p.item.as_ref()).and_then(|i| i.image.clone());
             match url {
                 Some(url) if self.theme_cover.as_ref().is_none_or(|(u, _)| *u != url) => {
@@ -4067,7 +4086,7 @@ impl PotifyApp {
                 None => self.theme_cover = None,
                 _ => {}
             }
-            if let Some(mean) = self.theme_cover.as_ref().and_then(|(_, c)| *c) {
+            if follow && let Some(mean) = self.theme_cover.as_ref().and_then(|(_, c)| *c) {
                 let (accent, background) = super::theme::from_cover(mean);
                 target = (accent, if self.settings.cover_background { background } else { target.1 });
             }
