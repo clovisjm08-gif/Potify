@@ -243,6 +243,11 @@ pub enum Icon {
     Gear,
     /// The mini player: a screen with a small window in its corner.
     MiniPlayer,
+    /// The statistics: three bars.
+    Stats,
+    /// Sharing: an arrow going up out of a box.
+    Share,
+    Close,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -411,6 +416,20 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 let corner = p(sx * a, sy * a);
                 painter.add(Shape::line(vec![p(sx * a, sy * b), corner, p(sx * b, sy * a)], stroke));
             }
+        }
+        Icon::Stats => {
+            for (x, h) in [(-0.3, 0.36), (0.0, 0.76), (0.3, 0.56)] {
+                painter.rect_filled(Rect::from_min_max(p(x - 0.09, 0.38 - h), p(x + 0.09, 0.38)), 1.0, color);
+            }
+        }
+        Icon::Share => {
+            painter.add(Shape::line(vec![p(-0.16, -0.08), p(-0.32, -0.08), p(-0.32, 0.42), p(0.32, 0.42), p(0.32, -0.08), p(0.16, -0.08)], stroke));
+            painter.line_segment([p(0.0, 0.16), p(0.0, -0.42)], stroke);
+            painter.add(Shape::line(vec![p(-0.17, -0.25), p(0.0, -0.42), p(0.17, -0.25)], stroke));
+        }
+        Icon::Close => {
+            painter.line_segment([p(-0.3, -0.3), p(0.3, 0.3)], stroke);
+            painter.line_segment([p(-0.3, 0.3), p(0.3, -0.3)], stroke);
         }
         Icon::Clock => {
             painter.circle_stroke(c, 0.36 * s, stroke);

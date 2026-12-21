@@ -3,6 +3,20 @@
 ### Aperçu des paroles
 - Dans le panneau « En cours de lecture », une carte montre la ligne chantée et les suivantes, qui défilent avec la chanson. Elle prend la couleur de la pochette, et un clic ouvre les paroles en grand. Elle n'apparaît que si le titre a des paroles.
 
+### Statistiques d'écoute
+- Une nouvelle page (les trois barres, en haut à droite) montre ton temps d'écoute, tes artistes et tes titres les plus écoutés, sur 7 jours, 30 jours ou depuis le début. Le comptage commence avec cette version, continue fenêtre fermée, et tout reste sur ton ordinateur.
+
+### File d'attente modifiable
+- **Glisser-déposer** : tous les titres à venir se déplacent en les glissant, ceux que tu as ajoutés comme ceux de « À suivre ». La liste défile quand tu approches du bord.
+- **Retirer un titre** avec sa croix ou un clic droit → « Supprimer », ou tous ceux que tu as ajoutés avec « Effacer ».
+- Correction : dans la 0.4.7, un titre glissé dans la file d'attente revenait à sa place.
+
+### Partager les paroles en image
+- Le bouton de partage des paroles en grand (ou un clic droit sur le titre en cours) fait une carte avec la pochette, le titre et jusqu'à six lignes au choix. Elle se copie, ou s'enregistre dans le dossier Images.
+
+### Reprise automatique
+- Dans Réglages → Démarrage, une option relance tout seul le dernier titre, au même endroit, à l'ouverture de MoodWave. Désactivée au départ.
+
 ### Déjà dans la 0.4.7
 
 #### Interface

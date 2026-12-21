@@ -24,6 +24,8 @@ pub struct Settings {
     pub smart_shuffle: bool,
     /// The lists of songs in compact rows (no cover, the artists on the title's line).
     pub compact: bool,
+    /// The song of last time plays on by itself when MoodWave opens.
+    pub auto_resume: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +39,7 @@ impl Default for Settings {
             cover_background: true,
             smart_shuffle: false,
             compact: false,
+            auto_resume: false,
         }
     }
 }
@@ -62,6 +65,7 @@ impl Settings {
             cover_background: v["cover_background"].as_bool().unwrap_or(d.cover_background),
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
             compact: v["compact"].as_bool().unwrap_or(d.compact),
+            auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
         }
     }
 
@@ -75,6 +79,7 @@ impl Settings {
             "cover_background": self.cover_background,
             "smart_shuffle": self.smart_shuffle,
             "compact": self.compact,
+            "auto_resume": self.auto_resume,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

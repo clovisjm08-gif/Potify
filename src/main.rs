@@ -23,6 +23,7 @@ mod settings;
 mod shuffle;
 mod single;
 mod spotify;
+mod stats;
 mod update;
 #[cfg(windows)]
 mod thumbbar;

@@ -13,6 +13,8 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 # What eframe asks of winit by default (glow alone does not).
 winit = "0.30"
 # Only what the covers need (JPEG/PNG/WebP over HTTP): no SVG (resvg), GIF or file loaders.
+# The same fonts as the window for the letters Figtree lacks, on the lyrics card (share.rs). Already built for eframe.
+egui_system_font_provider = { version = "0.38", default-features = false }
 egui_extras = { version = "0.38", features = ["http", "image", "webp"] }
 ehttp = { version = "0.7.3", features = ["platform-verifier"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }

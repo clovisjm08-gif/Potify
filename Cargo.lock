@@ -3704,6 +3704,7 @@ dependencies = [
  "dirs",
  "eframe",
  "egui_extras",
+ "egui_system_font_provider",
  "ehttp",
  "embed-resource",
  "image",

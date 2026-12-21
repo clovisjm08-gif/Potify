@@ -92,6 +92,8 @@ pub struct Bridge {
     window_shown: AtomicBool,
     /// When the page next frees what it can (low mode only).
     next_purge: Mutex<Option<Instant>>,
+    /// The listening statistics, fed with each state.
+    pub stats: Mutex<crate::stats::Stats>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -115,6 +117,7 @@ impl Bridge {
             last_state: Mutex::new(String::new()),
             state: Mutex::new(None),
             command_status: Mutex::new(None),
+            stats: Mutex::new(crate::stats::Stats::load()),
             events,
             notify: Box::new(notify),
         });
@@ -312,6 +315,7 @@ impl Bridge {
 
     /// Closes the browser Potify started (when Potify quits).
     pub fn shutdown(&self) {
+        self.stats.lock().unwrap().stop(crate::spotify::now_ms());
         *self.cdp.lock().unwrap() = None;
         *self.browser.lock().unwrap() = None;
     }
@@ -459,6 +463,7 @@ impl Bridge {
         self.page.fetch_add(1, Ordering::Relaxed);
         let was_ready = self.ready.swap(false, Ordering::Relaxed);
         *self.state.lock().unwrap() = None;
+        self.stats.lock().unwrap().stop(crate::spotify::now_ms());
         for (_, tx) in self.pending.lock().unwrap().drain() {
             let _ = tx.send(Err(why.to_owned()));
         }
@@ -516,6 +521,7 @@ impl Bridge {
                     if !s.is_paused {
                         *self.activity.lock().unwrap() = Instant::now();
                     }
+                    self.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
                     *self.state.lock().unwrap() = Some(s.clone());
                     self.emit(PageEvent::State(s));
                 }
