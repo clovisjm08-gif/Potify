@@ -27,6 +27,8 @@ pub struct Settings {
     pub compact: bool,
     /// The song of last time plays on by itself when MoodWave opens.
     pub auto_resume: bool,
+    /// The big lyrics show their French translation (their text is then sent to Google).
+    pub translate_lyrics: bool,
     /// The keyboard shortcuts are on.
     pub shortcuts: bool,
     /// The keyboard's media keys, and the media panel of Windows.
@@ -47,6 +49,7 @@ impl Default for Settings {
             smart_shuffle: false,
             compact: false,
             auto_resume: false,
+            translate_lyrics: false,
             shortcuts: true,
             media_keys: true,
             keys: Bindings::default(),
@@ -76,6 +79,7 @@ impl Settings {
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
             compact: v["compact"].as_bool().unwrap_or(d.compact),
             auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+            translate_lyrics: v["translate_lyrics"].as_bool().unwrap_or(d.translate_lyrics),
             shortcuts: v["shortcuts"].as_bool().unwrap_or(d.shortcuts),
             media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
             keys: Bindings::from_json(&v["keys"]),
@@ -93,6 +97,7 @@ impl Settings {
             "smart_shuffle": self.smart_shuffle,
             "compact": self.compact,
             "auto_resume": self.auto_resume,
+            "translate_lyrics": self.translate_lyrics,
             "shortcuts": self.shortcuts,
             "media_keys": self.media_keys,
             "keys": self.keys.to_json(),

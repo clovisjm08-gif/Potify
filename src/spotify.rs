@@ -636,6 +636,11 @@ impl Spotify {
         Ok(found)
     }
 
+    /// The French of each of the song's lines (translate.rs).
+    pub fn translate(&self, uri: &str, lines: &[String]) -> Result<Vec<String>, String> {
+        crate::translate::french(&self.agent, uri, lines)
+    }
+
     /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
     fn find_lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
         if item.uri.starts_with("spotify:track:") {
