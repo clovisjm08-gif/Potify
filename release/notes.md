@@ -1,6 +1,11 @@
-## MoodWave 0.4.10
+## MoodWave 0.4.11
 
-### Paroles traduites en français
+### Recommandations selon le mood de ta journée
+- **Une option dans les Réglages** (« Selon le mood de ta journée ») : les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivée, ils ressemblent seulement à la playlist. Désactivée au départ.
+
+### Déjà dans la 0.4.10
+
+#### Paroles traduites en français
 - **Un bouton « FR »** en haut des paroles affiche le français sous chaque ligne. Il se rallume ou s'éteint quand tu veux, et ton choix est gardé. Désactivé au départ.
 - **Google Traduction** : quand le bouton est allumé, le texte des paroles est envoyé à Google. Chaque chanson n'est demandée qu'une fois, puis gardée sur ton ordinateur (« Vider le cache » l'efface).
 
