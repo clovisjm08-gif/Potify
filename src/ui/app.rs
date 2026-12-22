@@ -441,6 +441,7 @@ pub struct PotifyApp {
 impl PotifyApp {
     pub fn new(cc: &eframe::CreationContext<'_>, early: Early) -> PotifyApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::covers::install(&cc.egui_ctx);
         // Once on the graphics card, an image's file and decoded pixels are not kept too.
         cc.egui_ctx.options_mut(|o| o.reduce_texture_memory = true);
         apply_theme(&cc.egui_ctx);
@@ -4778,6 +4779,7 @@ impl PotifyApp {
         self.lyrics.clear();
         self.translations.clear();
         crate::translate::forget();
+        crate::covers::clear();
         self.cover_colors.clear();
         self.artist_card = None;
         super::widgets::forget_images(ctx, true);

@@ -384,6 +384,7 @@ impl Spotify {
     /// Forgets what the last launch showed (signed out, or another account).
     pub fn forget_snapshot(&self) {
         let _ = std::fs::remove_dir_all(crate::cdp::data_dir().join("cache"));
+        crate::covers::clear();
     }
 
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
@@ -977,11 +978,16 @@ impl Spotify {
         self.bridge.call(m, json!({"uris": [uri]})).map(|_| ())
     }
 
+    /// A cover's file, from the disk when it is there.
+    fn cover(&self, url: &str) -> Option<Vec<u8>> {
+        crate::covers::read(url, || self.download(url, 10 * 1024 * 1024).ok())
+    }
+
     /// The cover's main colour: the average of its vivid pixels, made dark enough for white text
     /// (as the desktop app's header band).
     pub fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
         let url = best_image(images, 64)?;
-        let bytes = self.agent.get(&url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let bytes = self.cover(&url)?;
         let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
         Some(main_color(img.pixels().map(|p| p.0)))
     }
@@ -989,14 +995,14 @@ impl Spotify {
     /// The cover's own colour, for the theme that follows the cover: the average of its pixels,
     /// the vivid ones counting most (not darkened, unlike `cover_color`).
     pub fn cover_mean(&self, url: &str) -> Option<[u8; 3]> {
-        let bytes = self.agent.get(url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let bytes = self.cover(url)?;
         let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
         Some(vivid_mean(img.pixels().map(|p| p.0)))
     }
 
     /// Four colours of the cover, one for each corner (as `main_color`), for the lyrics' background.
     pub fn cover_palette(&self, url: &str) -> Option<[[u8; 3]; 4]> {
-        let bytes = self.agent.get(url).call().ok()?.body_mut().read_to_vec().ok()?;
+        let bytes = self.cover(url)?;
         let img = image::load_from_memory(&bytes).ok()?.thumbnail_exact(32, 32).to_rgb8();
         Some(corner_colors(&img))
     }

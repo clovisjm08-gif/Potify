@@ -108,7 +108,45 @@ fn run(spotify: &Spotify, uri: &str, tx: &SyncSender<Frame>, stop: &AtomicBool, 
         return Ok(());
     }
     let file = spotify.download(&url, MAX_FILE)?;
+    #[cfg(windows)]
+    match crate::canvas_mf::Video::open(&file) {
+        Ok(video) => {
+            // Windows has its own copy.
+            drop(file);
+            return play_windows(video, tx, stop, &|| ctx.request_repaint());
+        }
+        Err(e) => crate::log::log(&format!("canvas : Media Foundation indisponible ({e}), OpenH264 à la place")),
+    }
+    #[cfg_attr(windows, allow(unreachable_code))]
     play(file, tx, stop, &|| ctx.request_repaint())
+}
+
+/// Decodes the video in a loop with Windows' own decoder, until told to stop.
+#[cfg(windows)]
+fn play_windows(mut video: crate::canvas_mf::Video, tx: &SyncSender<Frame>, stop: &AtomicBool, wake: &dyn Fn()) -> Result<(), String> {
+    let mut woken = false;
+    loop {
+        let mut empty = true;
+        while !stop.load(Ordering::Relaxed) {
+            let Some((image, hold)) = video.next()? else { break };
+            empty = false;
+            if tx.send(Frame { image, hold }).is_err() {
+                return Ok(());
+            }
+            // As in `play`: only the first picture wakes the window.
+            if !woken {
+                woken = true;
+                wake();
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if empty {
+            return Err("vidéo vide".into());
+        }
+        video.rewind()?;
+    }
 }
 
 /// Decodes the MP4 `file` in a loop, a picture at a time, until told to stop.
@@ -151,7 +189,7 @@ fn play(file: Vec<u8>, tx: &SyncSender<Frame>, stop: &AtomicBool, wake: &dyn Fn(
             annex_b(&sample.bytes, &mut packet);
             // A damaged picture is skipped; the next key picture sets the video right again.
             let image = match decoder.decode(&packet) {
-                Ok(Some(yuv)) => to_rgba(&yuv),
+                Ok(Some(yuv)) => from_openh264(&yuv),
                 _ => continue,
             };
             if tx.send(Frame { image, hold }).is_err() {
@@ -167,7 +205,7 @@ fn play(file: Vec<u8>, tx: &SyncSender<Frame>, stop: &AtomicBool, wake: &dyn Fn(
         }
         if let Ok(rest) = decoder.flush_remaining() {
             for yuv in rest {
-                if tx.send(Frame { image: to_rgba(&yuv), hold }).is_err() {
+                if tx.send(Frame { image: from_openh264(&yuv), hold }).is_err() {
                     return Ok(());
                 }
             }
@@ -188,21 +226,26 @@ fn annex_b(sample: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// The decoded picture, scaled down while converted: the full-size picture is never made.
-fn to_rgba(yuv: &openh264::decoder::DecodedYUV<'_>) -> egui::ColorImage {
+fn from_openh264(yuv: &openh264::decoder::DecodedYUV<'_>) -> egui::ColorImage {
     use openh264::formats::YUVSource;
-    let (w, h) = yuv.dimensions();
-    let (sy, su, sv) = yuv.strides();
-    let (y, u, v) = (yuv.y(), yuv.u(), yuv.v());
+    // OpenH264 gives U and V the same bytes a row.
+    let (sy, suv, _) = yuv.strides();
+    to_rgba(yuv.dimensions(), (yuv.y(), sy), (yuv.u(), yuv.v(), suv, 1))
+}
+
+/// The decoded picture, scaled down while converted: the full-size picture is never made.
+/// Each plane comes with its bytes a row; U and V share theirs, and the step between two values
+/// (1 when apart, 2 when woven together, as Windows gives them).
+pub fn to_rgba((w, h): (usize, usize), (y, sy): (&[u8], usize), (u, v, suv, chroma): (&[u8], &[u8], usize, usize)) -> egui::ColorImage {
     let step = (w as f32 / MAX_W as f32).max(h as f32 / MAX_H as f32).max(1.0);
     let (ow, oh) = (((w as f32 / step) as usize).max(1), ((h as f32 / step) as usize).max(1));
     let mut px = Vec::with_capacity(ow * oh);
     let columns: Vec<usize> = (0..ow).map(|ox| ((ox as f32 * step) as usize).min(w - 1)).collect();
     for oy in 0..oh {
         let iy = ((oy as f32 * step) as usize).min(h - 1);
-        let (y, u, v) = (&y[iy * sy..], &u[(iy / 2) * su..], &v[(iy / 2) * sv..]);
+        let (y, u, v) = (&y[iy * sy..], &u[(iy / 2) * suv..], &v[(iy / 2) * suv..]);
         px.extend(columns.iter().map(|&ix| {
-            let [r, g, b] = rgb(y[ix], u[ix / 2], v[ix / 2]);
+            let [r, g, b] = rgb(y[ix], u[ix / 2 * chroma], v[ix / 2 * chroma]);
             egui::Color32::from_rgb(r, g, b)
         }));
     }
@@ -240,6 +283,36 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Two loops of a small video, whichever decoder: every picture comes, in order.
+    fn two_loops(play: impl FnOnce(&SyncSender<Frame>, &AtomicBool) -> Result<(), String> + Send + 'static) -> Vec<Frame> {
+        let (tx, rx) = sync_channel(1);
+        let t = thread::spawn(move || play(&tx, &AtomicBool::new(false)));
+        let frames: Vec<Frame> = rx.iter().take(40).collect();
+        drop(rx);
+        t.join().unwrap().unwrap();
+        assert_eq!(frames.len(), 40);
+        frames
+    }
+
+    const SMALL: &[u8] = include_bytes!("../assets/canvas-test.mp4");
+
+    #[test]
+    fn openh264_loops() {
+        two_loops(|tx, stop| play(SMALL.to_vec(), tx, stop, &|| {}));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_decodes_the_same_pictures() {
+        let ours = two_loops(|tx, stop| play(SMALL.to_vec(), tx, stop, &|| {}));
+        let theirs = two_loops(|tx, stop| play_windows(crate::canvas_mf::Video::open(SMALL)?, tx, stop, &|| {}));
+        for (n, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+            assert_eq!(a.image.size(), b.image.size());
+            let gap = a.image.pixels().iter().zip(b.image.pixels()).map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap()).max().unwrap();
+            assert!(gap <= 2, "image {n} : écart {gap}");
         }
     }
 
