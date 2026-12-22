@@ -927,9 +927,14 @@ impl Spotify {
         self.command("player.setShuffle", json!({"on": on})).map(|_| ())
     }
 
-    pub fn is_liked(&self, uri: &str) -> Result<bool, String> {
-        let r = self.bridge.call("library.contains", json!({"uris": [uri]}))?;
-        Ok(r.as_array().and_then(|a| a.first()).and_then(Value::as_bool).or_else(|| r.as_bool()).unwrap_or(false))
+    /// Which of these songs are in the Liked Songs, each with its uri.
+    pub fn are_liked(&self, uris: &[String]) -> Result<Vec<(String, bool)>, String> {
+        let mut out = Vec::with_capacity(uris.len());
+        for part in uris.chunks(50) {
+            let r = self.bridge.call("library.contains", json!({"uris": part}))?;
+            out.extend(part.iter().cloned().zip(liked_answers(&r, part.len())?));
+        }
+        Ok(out)
     }
 
     pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
@@ -1168,8 +1173,29 @@ fn local_time_zone() -> String {
     "Europe/Paris".into()
 }
 
+/// The page's answer to `library.contains` for `n` songs: one yes or no each.
+fn liked_answers(r: &Value, n: usize) -> Result<Vec<bool>, String> {
+    let all: Option<Vec<bool>> = match r {
+        Value::Bool(b) => Some(vec![*b]),
+        Value::Array(a) => a.iter().map(Value::as_bool).collect(),
+        _ => None,
+    };
+    all.filter(|a| a.len() == n).ok_or_else(|| "réponse illisible".into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn liked_answers_match_the_songs_asked() {
+        use serde_json::json;
+        assert_eq!(super::liked_answers(&json!([true, false]), 2), Ok(vec![true, false]));
+        assert_eq!(super::liked_answers(&json!(true), 1), Ok(vec![true]));
+        // Never taken for "not liked".
+        assert!(super::liked_answers(&json!([true]), 2).is_err());
+        assert!(super::liked_answers(&json!([null]), 1).is_err());
+        assert!(super::liked_answers(&json!(null), 1).is_err());
+    }
+
     use super::*;
 
     #[test]

@@ -84,6 +84,8 @@ enum Msg {
     /// The queue read again, and whether the player took the change asked (None: nothing asked).
     Queue(Result<Queue, String>, Option<bool>),
     Liked(String, bool),
+    /// What Spotify says of the songs asked by `ask_liked`.
+    LikedRead(Result<Vec<(String, bool)>, String>),
     Volume(f32),
     /// The Spotify Connect devices, the PC's sound outputs (id, name) and the one in use.
     Outputs(Vec<Device>, Vec<(String, String)>, String),
@@ -248,6 +250,8 @@ pub struct PotifyApp {
     expect: Option<(Expect, Instant)>,
     queue: Option<Queue>,
     liked: HashMap<String, bool>,
+    /// The songs whose tick was asked, and when: asked again later if no answer came.
+    liked_asked: HashMap<String, Instant>,
     lyrics: HashMap<String, Load<Option<Lyrics>>>,
     last_lyric_line: Option<usize>,
     /// The big lyrics view (as Apple Music's) fills the middle of the window.
@@ -386,6 +390,7 @@ impl PotifyApp {
             expect: None,
             queue: None,
             liked: HashMap::new(),
+            liked_asked: HashMap::new(),
             lyrics: HashMap::new(),
             last_lyric_line: None,
             lyrics_full: false,
@@ -1082,6 +1087,12 @@ impl PotifyApp {
                 Msg::Home(r) => self.home = Some(load(r)),
                 Msg::Library(r) => self.library = Some(load(r)),
                 Msg::Page(route, r) => {
+                    // The Liked Songs are liked, without asking (a like just changed here wins).
+                    if let (Route::Liked, Ok(PageData::List(l))) = (&route, &r) {
+                        for t in &l.tracks {
+                            self.liked.entry(t.uri.clone()).or_insert(true);
+                        }
+                    }
                     self.pages.insert(route, load(r));
                 }
                 Msg::Search(q, r) => {
@@ -1107,6 +1118,14 @@ impl PotifyApp {
                 Msg::Liked(uri, v) => {
                     self.liked.insert(uri, v);
                 }
+                Msg::LikedRead(Ok(list)) => {
+                    for (uri, v) in list {
+                        self.liked_asked.remove(&uri);
+                        // A like changed here in the meantime wins.
+                        self.liked.entry(uri).or_insert(v);
+                    }
+                }
+                Msg::LikedRead(Err(e)) => crate::log::log(&format!("titres likés : {e}")),
                 Msg::Volume(v) => {
                     self.volume = v;
                 }
@@ -1210,6 +1229,28 @@ impl PotifyApp {
             }
         }
         self.resume_at_launch();
+        if let Some(uri) = self.current_uri().map(str::to_owned) {
+            self.ask_liked(vec![uri]);
+        }
+    }
+
+    /// Reads whether these songs are liked, for those not known yet.
+    fn ask_liked(&mut self, mut uris: Vec<String>) {
+        if self.status != Status::Ready {
+            return;
+        }
+        uris.retain(|u| {
+            u.starts_with("spotify:track:")
+                && !self.liked.contains_key(u)
+                && self.liked_asked.get(u).is_none_or(|at| at.elapsed() > Duration::from_secs(10))
+        });
+        if uris.is_empty() {
+            return;
+        }
+        for u in &uris {
+            self.liked_asked.insert(u.clone(), Instant::now());
+        }
+        self.run(move |s| Msg::LikedRead(s.are_liked(&uris)));
     }
 
     /// The browser window was closed: the player is gone, Potify starts it again by itself.
@@ -1456,17 +1497,13 @@ impl PotifyApp {
         list.skip_while(|t| t.uri != uri).nth(1).cloned()
     }
 
-    /// Another song is shown: its lyrics and heart are read.
+    /// Another song is shown: its lyrics are read.
     fn song_changed(&mut self, item: Option<&NowPlaying>) {
         self.last_lyric_line = None;
         self.lyrics_manual = None;
         if let Some(item) = item.filter(|i| !i.is_ad).cloned() {
             if item.uri.starts_with("spotify:track:") {
                 self.history.push(&item.uri);
-            }
-            if !self.liked.contains_key(&item.uri) && item.uri.starts_with("spotify:track:") {
-                let uri = item.uri.clone();
-                self.run(move |s| Msg::Liked(uri.clone(), s.is_liked(&uri).unwrap_or(false)));
             }
             if self.lyrics_full {
                 self.fetch_lyrics(&item);
@@ -2925,6 +2962,8 @@ impl PotifyApp {
             ui.add_space(8.0);
         }
         let mut actions: Vec<RowAction> = Vec::new();
+        // The rows on screen whose tick is not known yet.
+        let mut unknown: Vec<String> = Vec::new();
         // Compact rows (Settings → Apparence): no cover, the artists on the title's line.
         let compact = self.settings.compact;
         let row_h = if compact { 34.0 } else { 56.0 };
@@ -3001,6 +3040,9 @@ impl PotifyApp {
                     text_trunc(ui, pos2(rect.left() + col_added, rect.center().y - 9.0), &format_date(d), 14.0, SUBDUED, col_dur - col_added - 16.0);
                 }
             let liked = self.liked.get(&t.uri).copied();
+            if liked.is_none() {
+                unknown.push(t.uri.clone());
+            }
             if liked == Some(true) || hovered {
                 let hr = Rect::from_center_size(pos2(rect.left() + col_dur - 22.0, rect.center().y), vec2(16.0, 16.0));
                 paint_icon(ui.painter(), hr, if liked == Some(true) { Icon::Saved } else { Icon::Save }, if liked == Some(true) { accent() } else { SUBDUED });
@@ -3075,6 +3117,7 @@ impl PotifyApp {
                 }
             });
         }
+        self.ask_liked(unknown);
         for a in actions {
             match a {
                 RowAction::Play(i) => {
@@ -4493,6 +4536,7 @@ impl PotifyApp {
         self.pages.clear();
         self.searches.clear();
         self.liked.clear();
+        self.liked_asked.clear();
         self.my_playlists.clear();
         self.artist_card = None;
         self.route = Route::Home;
