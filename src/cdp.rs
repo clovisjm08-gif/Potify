@@ -8,15 +8,16 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::net::TcpStream;
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
+use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 pub const WEB_PLAYER: &str = "https://open.spotify.com/";
@@ -55,28 +56,41 @@ pub type EventHandler = Box<dyn Fn(&str, &Value) + Send + 'static>;
 
 /// One DevTools connection to one tab.
 pub struct Cdp {
-    out: Sender<String>,
+    /// The writing half: a command leaves at once, from the thread that asks it.
+    out: Mutex<WebSocket<TcpStream>>,
     ids: AtomicU64,
     pending: Pending,
-    alive: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for Cdp {
+    fn drop(&mut self) {
+        self.hang_up();
+    }
 }
 
 impl Cdp {
     pub fn connect(ws_url: &str, on_event: EventHandler) -> Result<Arc<Cdp>, String> {
-        let (mut socket, _) = tungstenite::connect(ws_url).map_err(|e| format!("DevTools : {e}"))?;
-        if let MaybeTlsStream::Plain(s) = socket.get_mut() {
-            s.set_read_timeout(Some(Duration::from_millis(15))).ok();
-            s.set_nodelay(true).ok();
-        }
-        let (out, out_rx) = channel::<String>();
+        let (socket, _) = tungstenite::connect(ws_url).map_err(|e| format!("DevTools : {e}"))?;
+        // Always on this computer: never encrypted.
+        let MaybeTlsStream::Plain(stream) = socket.get_ref() else { return Err("DevTools : connexion inattendue".into()) };
+        stream.set_nodelay(true).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
+        let out = stream.try_clone().map_err(|e| format!("DevTools : {e}"))?;
+        let out = Mutex::new(WebSocket::from_raw_socket(out, Role::Client, None));
         let pending: Pending = Arc::default();
-        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let alive = Arc::new(AtomicBool::new(true));
         let cdp = Arc::new(Cdp { out, ids: AtomicU64::new(0), pending: pending.clone(), alive: alive.clone() });
         thread::Builder::new()
             .name("cdp".into())
-            .spawn(move || io_loop(socket, out_rx, pending, alive, on_event))
+            .spawn(move || read_loop(socket, pending, alive, on_event))
             .map_err(|e| e.to_string())?;
         Ok(cdp)
+    }
+
+    /// Closes the connection: its reading thread ends.
+    fn hang_up(&self) {
+        let _ = self.out.lock().unwrap().get_ref().shutdown(Shutdown::Both);
     }
 
     pub fn is_alive(&self) -> bool {
@@ -89,14 +103,19 @@ impl Cdp {
     }
 
     pub fn send_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        if !self.is_alive() {
-            return Err("Chrome n'est plus connecté".into());
-        }
         let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if !self.is_alive() {
+                return Err("Chrome n'est plus connecté".into());
+            }
+            pending.insert(id, tx);
+        }
         let msg = json!({"id": id, "method": method, "params": params}).to_string();
-        if self.out.send(msg).is_err() {
+        let sent = self.out.lock().unwrap().send(Message::text(msg));
+        if sent.is_err() {
+            self.hang_up();
             self.pending.lock().unwrap().remove(&id);
             return Err("Chrome n'est plus connecté".into());
         }
@@ -106,46 +125,36 @@ impl Cdp {
     }
 }
 
-fn io_loop(
-    mut socket: WebSocket<MaybeTlsStream<TcpStream>>,
-    out_rx: Receiver<String>,
-    pending: Pending,
-    alive: Arc<std::sync::atomic::AtomicBool>,
-    on_event: EventHandler,
-) {
-    let fail = |why: String| {
-        alive.store(false, Ordering::Relaxed);
-        for (_, tx) in pending.lock().unwrap().drain() {
-            let _ = tx.send(Err(why.clone()));
-        }
-    };
-    loop {
-        while let Ok(text) = out_rx.try_recv() {
-            if let Err(e) = socket.send(Message::text(text)) {
-                return fail(e.to_string());
-            }
-        }
+/// Reads the connection until it closes. The thread sleeps in the read: nothing runs between two
+/// messages.
+fn read_loop(mut socket: WebSocket<MaybeTlsStream<TcpStream>>, pending: Pending, alive: Arc<AtomicBool>, on_event: EventHandler) {
+    let why = loop {
         match socket.read() {
             Ok(Message::Text(text)) => {
-                let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                let Ok(mut msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                 if let Some(id) = msg.get("id").and_then(Value::as_u64) {
                     if let Some(tx) = pending.lock().unwrap().remove(&id) {
                         let r = match msg.get("error") {
                             Some(e) => Err(e.to_string()),
-                            None => Ok(msg.get("result").cloned().unwrap_or(json!({}))),
+                            None => Ok(msg.get_mut("result").map(Value::take).unwrap_or(json!({}))),
                         };
                         let _ = tx.send(r);
                     }
                 } else if let Some(method) = msg.get("method").and_then(Value::as_str) {
-                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                    on_event(method, &params);
+                    on_event(method, msg.get("params").unwrap_or(&Value::Null));
                 }
             }
-            Ok(Message::Close(_)) => return fail("Chrome a fermé la connexion".into()),
+            Ok(Message::Close(_)) => break "Chrome a fermé la connexion".to_owned(),
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(e) => return fail(e.to_string()),
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(e) => break e.to_string(),
         }
+    };
+    // Under the lock, as `send_timeout` looks: no command is left waiting for an answer.
+    let mut pending = pending.lock().unwrap();
+    alive.store(false, Ordering::Relaxed);
+    for (_, tx) in pending.drain() {
+        let _ = tx.send(Err(why.clone()));
     }
 }
 
@@ -187,6 +196,13 @@ impl Drop for Browser {
             browser_command(self.port, "Browser.close");
         }
     }
+}
+
+/// Whether something listens on `port` of this computer. Asked with a short limit: Windows tries a
+/// closed port again for about two seconds before it says no, long after the player opened it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn port_open(port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100)).is_ok()
 }
 
 fn local_agent() -> ureq::Agent {
@@ -415,7 +431,7 @@ fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
     tie_to_potify(&child);
     let started = Instant::now();
     loop {
-        let up = local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().is_ok_and(|r| r.status().as_u16() == 200);
+        let up = port_open(port) && local_agent().get(&format!("http://127.0.0.1:{port}/json/version")).call().is_ok_and(|r| r.status().as_u16() == 200);
         if up {
             crate::log::log(&format!("lecteur intégré (WebView2) lancé, port {port}, processus {}", child.id()));
             let control = child.stdin.take();
@@ -430,7 +446,7 @@ fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
             let _ = child.kill();
             return Err("pas de réponse sur le port DevTools".into());
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(30));
     }
 }
 
@@ -590,7 +606,7 @@ impl Browser {
                     .map_err(|e| e.to_string())?;
                 return created["webSocketDebuggerUrl"].as_str().map(str::to_owned).ok_or("pas d'onglet Web Player".into());
             }
-            thread::sleep(Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(50));
         }
     }
 }
@@ -606,4 +622,51 @@ pub fn set_window_visible(cdp: &Cdp, visible: bool) -> Result<(), String> {
         let _ = cdp.send("Page.bringToFront", json!({}));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command gets its own answer, an event reaches the handler, and a connection that closes
+    /// leaves nobody waiting.
+    #[test]
+    fn answers_events_and_the_end() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(port_open(port));
+        let server = thread::spawn(move || {
+            // The first connection was port_open's.
+            let _ = listener.accept().unwrap();
+            let mut s = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            let mut asked = Vec::new();
+            while asked.len() < 2 {
+                if let Message::Text(t) = s.read().unwrap() {
+                    asked.push(serde_json::from_str::<Value>(t.as_str()).unwrap());
+                }
+            }
+            s.send(Message::text(json!({"method": "Page.loaded", "params": {"n": 7}}).to_string())).unwrap();
+            // Answered in the other order.
+            for m in asked.iter().rev() {
+                s.send(Message::text(json!({"id": m["id"], "result": {"to": m["method"]}}).to_string())).unwrap();
+            }
+            // The third command is never answered: the browser goes away.
+            let _ = s.read().unwrap();
+        });
+        let (tx, events) = channel();
+        let cdp = Cdp::connect(&format!("ws://127.0.0.1:{port}/"), Box::new(move |m, p| tx.send((m.to_owned(), p.clone())).unwrap())).unwrap();
+        thread::scope(|s| {
+            for method in ["A", "B"] {
+                let cdp = &cdp;
+                s.spawn(move || assert_eq!(cdp.send(method, json!({})).unwrap()["to"], method));
+            }
+        });
+        assert_eq!(events.recv().unwrap(), ("Page.loaded".to_owned(), json!({"n": 7})));
+        let asked = Instant::now();
+        assert!(cdp.send("C", json!({})).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        server.join().unwrap();
+        assert!(!cdp.is_alive());
+        assert!(cdp.send("D", json!({})).is_err());
+    }
 }

@@ -60,6 +60,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     log::init();
+    // The player takes the longest to start: before the window, not after it.
+    let early = ui::app::Early::start();
+    let bridge = early.bridge();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("MoodWave")
@@ -68,5 +71,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 })),
         ..Default::default()
     };
-    eframe::run_native("MoodWave", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc)))))
+    let ran = eframe::run_native("MoodWave", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc, early)))));
+    // No window could be opened: the player does not stay behind.
+    if ran.is_err() {
+        bridge.shutdown();
+    }
+    ran
 }

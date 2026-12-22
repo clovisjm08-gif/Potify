@@ -13,7 +13,7 @@ use crate::spotify::{Spotify, now_ms};
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,6 +29,11 @@ enum Expect {
     /// Another song: the page still reporting one of these songs (left by the skips) is not shown.
     Left(Vec<String>),
 }
+
+/// The pages, searches and songs' lyrics kept in memory.
+const PAGES_KEPT: usize = 20;
+const SEARCHES_KEPT: usize = 40;
+const LYRICS_KEPT: usize = 100;
 
 const LOGIN_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 
@@ -62,9 +67,11 @@ enum Load<T> {
     Failed(String),
 }
 
+/// A page as read. Shared, as Home, the search results, the lyrics and the queue: each image
+/// drawn reads them where they are, without copying them.
 enum PageData {
-    List(TrackList),
-    Artist(ArtistPage),
+    List(Arc<TrackList>),
+    Artist(Arc<ArtistPage>),
 }
 
 /// A Spotify Connect device: (id, name, type, active, this PC).
@@ -122,6 +129,28 @@ enum Msg {
 type Job = Box<dyn FnOnce(&Spotify) -> Msg + Send>;
 /// What was asked to play: context, song, index, when.
 type PlayRequest = (String, Option<String>, Option<usize>, Instant);
+
+/// The rows of a list (all `height` tall, one under the other from here) that can be seen, and one
+/// more on each side. Only those are laid out: a list of 2000 songs costs no more than a short one.
+fn rows_on_screen(ui: &Ui, count: usize, height: f32) -> std::ops::Range<usize> {
+    let pitch = height + ui.spacing().item_spacing.y;
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    // A negative number becomes 0.
+    let start = (((clip.top() - top) / pitch).floor() as usize).saturating_sub(1).min(count);
+    let end = (((clip.bottom() - top) / pitch).ceil() as usize).saturating_add(1).clamp(start, count);
+    start..end
+}
+
+/// The place of `count` rows of a list that are off the screen. The rows after them keep the ids
+/// they would have had: an animation, a menu or a drag stays with its row while the list scrolls.
+fn skip_rows(ui: &mut Ui, count: usize, row: egui::Vec2) {
+    if count > 0 {
+        let gap = ui.spacing().item_spacing.y;
+        ui.allocate_space(vec2(row.x, count as f32 * (row.y + gap) - gap));
+        ui.skip_ahead_auto_ids(count - 1);
+    }
+}
 
 /// The bar that slides in at the top of a page once its header has scrolled away: the page's
 /// colour, its play button and its name.
@@ -214,6 +243,56 @@ enum AutoResume {
     Waiting(Instant),
 }
 
+/// What starts before the window is there: the player, which takes a few seconds, and the reading
+/// of what the last launch showed.
+pub struct Early {
+    spotify: Arc<Spotify>,
+    page_rx: Receiver<PageEvent>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    /// The window to wake, once it is there.
+    window: Arc<OnceLock<egui::Context>>,
+    snapshot: thread::JoinHandle<Snapshot>,
+}
+
+/// The library, Home and the account's name, as the last launch showed them.
+type Snapshot = Option<(Vec<LibraryItem>, Option<HomeFeed>, Option<String>)>;
+
+impl Early {
+    pub fn start() -> Early {
+        let window: Arc<OnceLock<egui::Context>> = Arc::default();
+        let waker = |window: &Arc<OnceLock<egui::Context>>| {
+            let window = window.clone();
+            // Without a window yet: its first image reads what came before it.
+            move || {
+                if let Some(ctx) = window.get() {
+                    ctx.request_repaint();
+                }
+            }
+        };
+        let (page_tx, page_rx) = channel();
+        let spotify = Spotify::new(Bridge::new(page_tx, waker(&window)));
+        let (tx, rx) = channel();
+        {
+            let (bridge, tx, wake) = (spotify.bridge.clone(), tx.clone(), waker(&window));
+            thread::spawn(move || {
+                let _ = tx.send(Msg::Started(bridge.start()));
+                wake();
+            });
+        }
+        let s = spotify.clone();
+        let snapshot = thread::spawn(move || {
+            let library = s.cached_library()?;
+            Some((library, s.cached_home(), s.cached_name()))
+        });
+        Early { spotify, page_rx, tx, rx, window, snapshot }
+    }
+
+    pub fn bridge(&self) -> Arc<Bridge> {
+        self.spotify.bridge.clone()
+    }
+}
+
 pub struct PotifyApp {
     spotify: Arc<Spotify>,
     /// Home and the library come from the last launch (shown while the player starts).
@@ -240,23 +319,25 @@ pub struct PotifyApp {
     back: Vec<Route>,
     forward: Vec<Route>,
     pages: HashMap<Route, Load<PageData>>,
-    home: Option<Load<HomeFeed>>,
+    /// The pages in the order they were last opened (see `forget_pages`).
+    opened: Vec<Route>,
+    home: Option<Load<Arc<HomeFeed>>>,
     library: Option<Load<Vec<LibraryItem>>>,
     lib_filter: LibFilter,
     expanded: HashSet<String>,
 
     search_text: String,
     search_edited: Option<Instant>,
-    searches: HashMap<String, Load<SearchResults>>,
+    searches: HashMap<String, Load<Arc<SearchResults>>>,
 
     player: Option<PlayerState>,
     /// A click shown before the page confirmed it, and when.
     expect: Option<(Expect, Instant)>,
-    queue: Option<Queue>,
+    queue: Option<Arc<Queue>>,
     liked: HashMap<String, bool>,
     /// The songs whose tick was asked, and when: asked again later if no answer came.
     liked_asked: HashMap<String, Instant>,
-    lyrics: HashMap<String, Load<Option<Lyrics>>>,
+    lyrics: HashMap<String, Load<Option<Arc<Lyrics>>>>,
     /// The French of the lyrics' lines, by song (asked when its button is on).
     translations: HashMap<String, Load<Vec<String>>>,
     last_lyric_line: Option<usize>,
@@ -312,7 +393,7 @@ pub struct PotifyApp {
     /// The window was minimized at the last frame.
     was_minimized: bool,
     /// Images drawn in the last minute, and what asked for them (see `meter`).
-    meter: (Instant, u32, HashMap<String, u32>),
+    meter: (Instant, u32, HashMap<(&'static str, u32), u32>),
     /// The page's bar shown once its header scrolled away (set again at each frame).
     sticky: Option<Sticky>,
     /// The library shrunk to a column of covers.
@@ -358,17 +439,14 @@ pub struct PotifyApp {
 }
 
 impl PotifyApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> PotifyApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, early: Early) -> PotifyApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         // Once on the graphics card, an image's file and decoded pixels are not kept too.
         cc.egui_ctx.options_mut(|o| o.reduce_texture_memory = true);
         apply_theme(&cc.egui_ctx);
-        let (page_tx, page_rx) = channel();
         let ctx = cc.egui_ctx.clone();
-        let wake = ctx.clone();
-        let bridge = Bridge::new(page_tx, move || wake.request_repaint());
-        let spotify = Spotify::new(bridge.clone());
-        let (tx, rx) = channel();
+        let Early { spotify, page_rx, tx, rx, window, snapshot } = early;
+        let _ = window.set(ctx.clone());
         #[allow(unused_mut)]
         let mut app = PotifyApp {
             spotify: spotify.clone(),
@@ -389,6 +467,7 @@ impl PotifyApp {
             back: vec![],
             forward: vec![],
             pages: HashMap::new(),
+            opened: Vec::new(),
             home: None,
             library: None,
             lib_filter: LibFilter::All,
@@ -496,14 +575,13 @@ impl PotifyApp {
             }
         }
         // What the last launch showed is shown at once: the player takes a few seconds to start.
-        if let Some(lib) = spotify.cached_library() {
-            app.library = Some(Load::Ready(lib));
-            app.home = spotify.cached_home().map(Load::Ready);
-            app.user = spotify.cached_name();
+        if let Ok(Some((library, home, name))) = snapshot.join() {
+            app.library = Some(Load::Ready(library));
+            app.home = home.map(|h| Load::Ready(Arc::new(h)));
+            app.user = name;
             app.warm = true;
             crate::log::log("accueil et bibliothèque du dernier lancement affichés");
         }
-        app.run(move |s| Msg::Started(s.bridge.start()));
         // The song of last time comes back paused: with the smart shuffle on, Lecture plays it on in
         // the smart order.
         app.reorder_pending = app.settings.smart_shuffle;
@@ -710,7 +788,7 @@ impl PotifyApp {
         }
         self.run(move |s| {
             let data = match &route {
-                Route::Playlist(u) => s.playlist(u).map(PageData::List),
+                Route::Playlist(u) => s.playlist(u).map(|l| PageData::List(l.into())),
                 _ => Err("page inconnue".into()),
             };
             Msg::Page(route, data)
@@ -751,7 +829,7 @@ impl PotifyApp {
     fn remove_from_playlist(&mut self, uri: String, uid: String) {
         // Gone from the page at once; the page is read again once Spotify took it.
         if let Some(Load::Ready(PageData::List(l))) = self.pages.get_mut(&Route::Playlist(uri.clone())) {
-            l.tracks.retain(|t| t.uid.as_deref() != Some(uid.as_str()));
+            Arc::make_mut(l).tracks.retain(|t| t.uid.as_deref() != Some(uid.as_str()));
         }
         self.run(move |s| match s.remove_from_playlist(&uri, std::slice::from_ref(&uid)) {
             Ok(()) => Msg::PlaylistChanged { uri, toast: "Retiré de la playlist".into(), open: false },
@@ -950,20 +1028,41 @@ impl PotifyApp {
             }
             Route::Settings | Route::Stats => {}
             r => {
+                self.opened.retain(|o| *o != r);
+                self.opened.push(r.clone());
+                self.forget_pages();
                 if matches!(self.pages.get(&r), None | Some(Load::Failed(_))) {
                     self.pages.insert(r.clone(), Load::Loading);
                     self.run(move |s| {
                         let data = match &r {
-                            Route::Album(u) => s.album(u).map(PageData::List),
-                            Route::Playlist(u) => s.playlist(u).map(PageData::List),
-                            Route::Liked => s.liked_songs().map(PageData::List),
-                            Route::Artist(u) => s.artist(u).map(PageData::Artist),
+                            Route::Album(u) => s.album(u).map(|l| PageData::List(l.into())),
+                            Route::Playlist(u) => s.playlist(u).map(|l| PageData::List(l.into())),
+                            Route::Liked => s.liked_songs().map(|l| PageData::List(l.into())),
+                            Route::Artist(u) => s.artist(u).map(|a| PageData::Artist(a.into())),
                             _ => Err("page inconnue".into()),
                         };
                         Msg::Page(r, data)
                     });
                 }
             }
+        }
+    }
+
+    /// Less memory: past `PAGES_KEPT`, the page not opened for the longest is let go (read again if
+    /// it is opened again). Never the list playing: the smart shuffle reads it.
+    fn forget_pages(&mut self) {
+        while self.opened.len() > PAGES_KEPT {
+            let playing = self.context_uri();
+            let old = self.opened.iter().position(|r| match (r, self.pages.get(r)) {
+                (_, Some(Load::Loading)) => false,
+                (Route::Liked, _) => !playing.is_some_and(|c| c.ends_with(":collection")),
+                (Route::Album(u) | Route::Playlist(u) | Route::Artist(u), _) => playing != Some(u.as_str()),
+                _ => true,
+            });
+            // The last one is the page on screen.
+            let Some(old) = old.filter(|i| i + 1 < self.opened.len()) else { return };
+            let route = self.opened.remove(old);
+            self.pages.remove(&route);
         }
     }
 
@@ -1010,7 +1109,7 @@ impl PotifyApp {
                     }
                     self.player = Some(st);
                 }
-                PageEvent::Queue(q) => self.queue = Some(q),
+                PageEvent::Queue(q) => self.queue = Some(q.into()),
                 PageEvent::NoDrm => self.toast(
                     "Ce navigateur ne peut pas lire la musique de Spotify (Widevine absent). \
                      Installe Google Chrome ou Microsoft Edge, puis relance MoodWave.",
@@ -1104,7 +1203,7 @@ impl PotifyApp {
                 // A failed reading keeps what is shown (from the last launch).
                 Msg::Home(Err(e)) if matches!(self.home, Some(Load::Ready(_))) => crate::log::log(&format!("accueil : {e}")),
                 Msg::Library(Err(e)) if matches!(self.library, Some(Load::Ready(_))) => crate::log::log(&format!("bibliothèque : {e}")),
-                Msg::Home(r) => self.home = Some(load(r)),
+                Msg::Home(r) => self.home = Some(load(r.map(Arc::new))),
                 Msg::Library(r) => self.library = Some(load(r)),
                 Msg::Page(route, r) => {
                     // The Liked Songs are liked, without asking (a like just changed here wins).
@@ -1116,7 +1215,11 @@ impl PotifyApp {
                     self.pages.insert(route, load(r));
                 }
                 Msg::Search(q, r) => {
-                    self.searches.insert(q, load(r));
+                    if self.searches.len() > SEARCHES_KEPT {
+                        let shown = &self.route;
+                        self.searches.retain(|k, s| matches!(s, Load::Loading) || matches!(shown, Route::Search(q) if q == k));
+                    }
+                    self.searches.insert(q, load(r.map(Arc::new)));
                 }
                 Msg::Translation(uri, r) => {
                     if self.settings.translate_lyrics && self.current_uri() == Some(uri.as_str()) {
@@ -1133,7 +1236,12 @@ impl PotifyApp {
                 }
                 Msg::Lyrics(uri, r) => {
                     let asked = self.share_asked.as_ref() == Some(&uri);
-                    self.lyrics.insert(uri, load(r));
+                    if self.lyrics.len() > LYRICS_KEPT {
+                        let current = self.current_uri().map(str::to_owned);
+                        self.lyrics.retain(|u, l| matches!(l, Load::Loading) || current.as_ref() == Some(u));
+                        self.translations.retain(|u, t| matches!(t, Load::Loading) || current.as_ref() == Some(u));
+                    }
+                    self.lyrics.insert(uri, load(r.map(|l| l.map(Arc::new))));
                     if asked {
                         self.open_share();
                     }
@@ -1141,7 +1249,7 @@ impl PotifyApp {
                 Msg::Card(uri, lines, image, cover) => self.card_drawn(&uri, lines, image, cover),
                 Msg::Queue(r, taken) => {
                     match r {
-                        Ok(q) => self.queue = Some(q),
+                        Ok(q) => self.queue = Some(q.into()),
                         Err(e) => crate::log::log(&format!("file d'attente : {e}")),
                     }
                     if taken == Some(false) {
@@ -1319,7 +1427,7 @@ impl PotifyApp {
         let (since, frames, causes) = &mut self.meter;
         *frames += 1;
         for c in ctx.repaint_causes() {
-            *causes.entry(format!("{}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(c.file), c.line)).or_default() += 1;
+            *causes.entry((c.file, c.line)).or_default() += 1;
         }
         let secs = since.elapsed().as_secs_f32();
         if secs < 60.0 {
@@ -1331,7 +1439,7 @@ impl PotifyApp {
         *frames = 0;
         if rate > 1.0 {
             top.sort_by(|a, b| b.1.cmp(&a.1));
-            let top: Vec<String> = top.iter().take(5).map(|(k, n)| format!("{k}×{n}")).collect();
+            let top: Vec<String> = top.iter().take(5).map(|((file, line), n)| format!("{}:{line}×{n}", file.rsplit(['/', '\\']).next().unwrap_or(file))).collect();
             crate::log::log(&format!("images/s : {rate:.1} ({}) ; demandées par {}", self.meter_where(), top.join(", ")));
         }
     }
@@ -2101,19 +2209,23 @@ impl PotifyApp {
                     });
                 }
                 Some(Load::Ready(items)) => {
-                    let mut liked_shown = false;
-                    for it in items {
+                    // The words looked for, once for the whole list.
+                    let wanted = self.lib_query.as_deref().map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+                    let shown = |it: &&LibraryItem| {
                         let keep = match self.lib_filter {
                             LibFilter::All => true,
                             LibFilter::Playlists => matches!(it.kind, MediaKind::Playlist | MediaKind::Collection | MediaKind::Folder),
                             LibFilter::Artists => it.kind == MediaKind::Artist,
                             LibFilter::Albums => it.kind == MediaKind::Album,
                         };
-                        let wanted = self.lib_query.as_deref().map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
-                        if !keep || wanted.is_some_and(|q| !it.name.to_lowercase().contains(&q) && !it.subtitle.as_deref().unwrap_or("").to_lowercase().contains(&q)) {
-                            continue;
-                        }
-                        liked_shown |= it.kind == MediaKind::Collection;
+                        keep && wanted.as_ref().is_none_or(|q| it.name.to_lowercase().contains(q) || it.subtitle.as_deref().unwrap_or("").to_lowercase().contains(q))
+                    };
+                    let kept: Vec<&LibraryItem> = items.iter().filter(shown).collect();
+                    let liked_shown = kept.iter().any(|it| it.kind == MediaKind::Collection);
+                    let row = vec2(ui.available_width(), LIBRARY_ROW);
+                    let rows = rows_on_screen(ui, kept.len(), row.y);
+                    skip_rows(ui, rows.start, row);
+                    for &it in &kept[rows.clone()] {
                         let active = current_ctx.as_deref().is_some_and(|c| c == it.uri || (it.kind == MediaKind::Collection && c.ends_with(":collection")));
                         let selected = match (&self.route, it.kind) {
                             (Route::Liked, MediaKind::Collection) => true,
@@ -2162,6 +2274,7 @@ impl PotifyApp {
                             open = Some((it.uri.clone(), it.kind));
                         }
                     }
+                    skip_rows(ui, kept.len() - rows.end, row);
                     if !liked_shown && matches!(self.lib_filter, LibFilter::All | LibFilter::Playlists) {
                         let it = LibraryItem {
                             uri: "spotify:collection".into(),
@@ -2559,9 +2672,12 @@ fn centered_message(ui: &mut Ui, head: &str, body: &str, spinner: bool) {
     });
 }
 
+/// The height of a row of the library.
+const LIBRARY_ROW: f32 = 64.0;
+
 fn library_row(ui: &mut Ui, it: &LibraryItem, active: bool, selected: bool) -> egui::Response {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, LIBRARY_ROW), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -3020,7 +3136,9 @@ impl PotifyApp {
         // Compact rows (Settings → Apparence): no cover, the artists on the title's line.
         let compact = self.settings.compact;
         let row_h = if compact { 34.0 } else { 56.0 };
-        for (i, t) in tracks.iter().enumerate() {
+        let rows = rows_on_screen(ui, tracks.len(), row_h);
+        skip_rows(ui, rows.start, vec2(width, row_h));
+        for (i, t) in tracks.iter().enumerate().take(rows.end).skip(rows.start) {
             let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), Sense::click_and_drag());
             // A song can be dragged onto a playlist of the library, the Liked Songs or the queue.
             if t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:") {
@@ -3170,6 +3288,7 @@ impl PotifyApp {
                 }
             });
         }
+        skip_rows(ui, tracks.len() - rows.end, vec2(width, row_h));
         self.ask_liked(unknown);
         for a in actions {
             match a {
@@ -3822,18 +3941,18 @@ impl PotifyApp {
             Some(QueueAct::Skip(t)) => self.command("queue.skipTo", json!({"uri": t.uri, "uid": t.uid})),
             Some(QueueAct::Clear) => {
                 if let Some(q) = self.queue.as_mut() {
-                    q.queued.clear();
+                    Arc::make_mut(q).queued.clear();
                 }
                 self.edit_queue(Some(("queue.clear", json!({}))));
             }
             Some(QueueAct::Remove(t)) => {
                 if let (Some(q), Some(uid)) = (self.queue.as_mut(), &t.uid) {
-                    q.remove(uid);
+                    Arc::make_mut(q).remove(uid);
                 }
                 self.edit_queue(Some(("queue.remove", json!({"items": [{"uri": t.uri, "uid": t.uid}]}))));
             }
             Some(QueueAct::Move(song, next_to, after)) => {
-                let moved = self.queue.as_mut().is_some_and(|q| q.move_next_to(&song.uid, next_to.uid.as_deref().unwrap_or_default(), after));
+                let moved = self.queue.as_mut().is_some_and(|q| Arc::make_mut(q).move_next_to(&song.uid, next_to.uid.as_deref().unwrap_or_default(), after));
                 if moved {
                     let place = if after { "after" } else { "before" };
                     self.edit_queue(Some(("queue.reorder", json!({"items": [{"uri": song.uri, "uid": song.uid}], place: {"uri": next_to.uri, "uid": next_to.uid}}))));
@@ -5149,6 +5268,43 @@ mod tests {
         }
     }
 
+    /// The rows left out take the place, and the ids, of the ones laid out before 0.5.1.
+    #[test]
+    fn rows_off_screen_keep_their_place() {
+        let rows = |all: bool, scroll: f32, count: usize| {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 600.0))), ..Default::default() };
+            let (mut seen, mut end) = (Vec::new(), None);
+            for _ in 0..2 {
+                seen.clear();
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    ScrollArea::vertical().vertical_scroll_offset(scroll).show(ui, |ui| {
+                        ui.label("avant");
+                        let shown = if all { 0..count } else { rows_on_screen(ui, count, 56.0) };
+                        skip_rows(ui, shown.start, vec2(200.0, 56.0));
+                        for i in shown.clone() {
+                            let (r, resp) = ui.allocate_exact_size(vec2(200.0, 56.0), Sense::click());
+                            if ui.is_rect_visible(r) {
+                                seen.push((i, r, resp.id));
+                            }
+                        }
+                        skip_rows(ui, count - shown.end, vec2(200.0, 56.0));
+                        let after = ui.label("après");
+                        end = Some((after.rect, after.id));
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            (seen, end)
+        };
+        for count in [0, 1, 5, 500] {
+            for scroll in [0.0, 30.0, 61.0, 7_000.0, 30_403.0, 90_000.0] {
+                assert_eq!(rows(true, scroll, count), rows(false, scroll, count), "{count} lignes, défilement {scroll}");
+            }
+        }
+        assert!(rows(false, 7_000.0, 500).0[0].0 > 100);
+    }
+
     /// « Supprimer » takes out the song right-clicked, even when the rows moved with the menu open.
     #[test]
     fn queue_menu_removes_its_song() {
@@ -5216,6 +5372,133 @@ impl PotifyApp {
         }
         if let Some(m) = &self.mini {
             m.show(ctx);
+        }
+    }
+}
+
+/// How long an image takes to draw, page by page, on a big account (no player, no network), and
+/// a fingerprint of what is drawn, to compare two versions:
+/// `cargo test --release frame_times -- --ignored --nocapture`
+#[cfg(test)]
+mod frame_times {
+    use super::*;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    fn app(ctx: &egui::Context) -> PotifyApp {
+        let artist = |i: usize| ArtistRef { uri: format!("spotify:artist:{}", i % 300), name: format!("Artiste {}", i % 300) };
+        let mut app = PotifyApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()), Early::start());
+        app.status = Status::Ready;
+        app.canvas_off = true;
+        app.start_hidden = false;
+        let tracks: Vec<Track> = (0..2000)
+            .map(|i| Track {
+                uri: format!("spotify:track:{i}"),
+                uid: Some(format!("uid{i}")),
+                name: format!("Un titre de la playlist, numéro {i}"),
+                duration_ms: 180_000 + i as i64 * 10,
+                artists: vec![artist(i), artist(i + 7)],
+                album: Some(AlbumRef { uri: format!("spotify:album:{i}"), name: format!("Album {i}"), images: vec![] }),
+                playable: true,
+                added_at: Some("2026-12-01T10:00:00Z".into()),
+                ..Default::default()
+            })
+            .collect();
+        app.liked = tracks.iter().map(|t| (t.uri.clone(), t.uri.ends_with('3'))).collect();
+        app.my_playlists = (0..200).map(|i| (format!("spotify:playlist:{i}"), format!("Playlist {i}"))).collect();
+        app.library = Some(Load::Ready(
+            (0..400)
+                .map(|i| LibraryItem {
+                    uri: format!("spotify:playlist:{i}"),
+                    kind: MediaKind::Playlist,
+                    name: format!("Playlist {i}"),
+                    subtitle: Some("Playlist • moi".into()),
+                    images: vec![],
+                    pinned: i < 3,
+                })
+                .collect(),
+        ));
+        let card = |k: usize| MediaCard { uri: format!("spotify:album:{k}"), kind: MediaKind::Album, title: format!("Album {k}"), subtitle: Some("Un sous-titre".into()), images: vec![] };
+        let shelves = (0..20).map(|s| Shelf { title: format!("Étagère {s}"), subtitle: None, items: (0..12).map(|k| card(s * 12 + k)).collect(), shortcuts: s == 0 }).collect();
+        app.home = Some(Load::Ready(HomeFeed { shelves }.into()));
+        app.cover_colors = (0..240).map(|k| (card(k).uri, None)).collect();
+        let song = |i: usize| NowPlaying {
+            uri: format!("spotify:track:{i}"),
+            uid: Some(format!("uid{i}")),
+            name: format!("Un titre {i}"),
+            artists: vec![artist(i)],
+            album: Some(ArtistRef { uri: "spotify:album:1".into(), name: "Album".into() }),
+            duration_ms: 200_000,
+            ..Default::default()
+        };
+        app.artist_card = Some((artist(4).uri, None));
+        app.queue = Some(Queue { current: Some(song(4)), queued: (10..20).map(song).collect(), next_up: (20..100).map(song).collect() }.into());
+        let lines = (0..80).map(|i| LyricsLine { start_ms: i * 2_500, text: format!("Une ligne de paroles assez longue, la numéro {i}"), words: vec![] }).collect();
+        app.lyrics.insert(song(4).uri, Load::Ready(Some(Lyrics { lines, synced: true, provider: "test".into() }.into())));
+        // No timestamp: the position does not move, two runs draw the same.
+        app.player = Some(PlayerState { item: Some(song(4)), context_uri: Some("spotify:playlist:1".into()), position_ms: 61_000, duration_ms: 200_000, ..Default::default() });
+        let list = TrackList { uri: "spotify:playlist:1".into(), kind_label: "Playlist".into(), title: "Ma grande playlist".into(), subtitle: "2000 titres".into(), tracks, footer: vec!["Fin".into()], ..Default::default() };
+        app.pages.insert(Route::Playlist(list.uri.clone()), Load::Ready(PageData::List(list.into())));
+        app
+    }
+
+    #[test]
+    #[ignore]
+    fn frame_times() {
+        let playlist = Route::Playlist("spotify:playlist:1".into());
+        for (name, route, side, big_lyrics) in [
+            ("accueil", Route::Home, Side::NowPlaying, false),
+            ("playlist de 2000 titres", playlist.clone(), Side::NowPlaying, false),
+            ("playlist et file d'attente", playlist, Side::Queue, false),
+            ("paroles en grand", Route::Home, Side::NowPlaying, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            (app.route, app.side, app.lyrics_full) = (route, side, big_lyrics);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut hash = DefaultHasher::new();
+            let mut n = 0;
+            let mut draw = |events: Vec<egui::Event>, hash: Option<&mut DefaultHasher>| {
+                n += 1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))),
+                    time: Some(n as f64 * 0.1),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                out.textures_delta.clear();
+                let drawn = ctx.tessellate(std::mem::take(&mut out.shapes), 1.0);
+                if let Some(h) = hash {
+                    for p in &drawn {
+                        if let egui::epaint::Primitive::Mesh(m) = &p.primitive {
+                            for v in &m.vertices {
+                                (v.pos.x.to_bits(), v.pos.y.to_bits(), v.color.to_array()).hash(h);
+                            }
+                        }
+                    }
+                }
+            };
+            for _ in 0..20 {
+                draw(vec![], None);
+            }
+            // The lists scrolled a bit at a time, then far, then back; a click and a hover on the way.
+            for (x, y, dy) in [(700.0, 500.0, 0.0), (700.0, 500.0, -130.0), (700.0, 640.0, -9_000.0), (700.0, 400.0, -400_000.0), (700.0, 400.0, 70_000.0), (150.0, 600.0, -3_000.0), (150.0, 600.0, -90_000.0), (1400.0, 600.0, -900.0)] {
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+                draw(vec![egui::Event::PointerMoved(pos2(x, y)), wheel], None);
+                for _ in 0..12 {
+                    draw(vec![], Some(&mut hash));
+                }
+                for pressed in [true, false] {
+                    if x == 700.0 && name.starts_with("playlist") {
+                        draw(vec![egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], Some(&mut hash));
+                    }
+                }
+            }
+            let t = Instant::now();
+            for _ in 0..200 {
+                draw(vec![], None);
+            }
+            println!("{name} : {:.2} ms par image, empreinte {:016x}", t.elapsed().as_secs_f64() * 5.0, hash.finish());
         }
     }
 }

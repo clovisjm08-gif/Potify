@@ -197,19 +197,23 @@ fn to_rgba(yuv: &openh264::decoder::DecodedYUV<'_>) -> egui::ColorImage {
     let step = (w as f32 / MAX_W as f32).max(h as f32 / MAX_H as f32).max(1.0);
     let (ow, oh) = (((w as f32 / step) as usize).max(1), ((h as f32 / step) as usize).max(1));
     let mut px = Vec::with_capacity(ow * oh);
+    let columns: Vec<usize> = (0..ow).map(|ox| ((ox as f32 * step) as usize).min(w - 1)).collect();
     for oy in 0..oh {
         let iy = ((oy as f32 * step) as usize).min(h - 1);
-        for ox in 0..ow {
-            let ix = ((ox as f32 * step) as usize).min(w - 1);
-            // BT.601, studio range: what H.264 videos use.
-            let l = (y[iy * sy + ix] as f32 - 16.0) * 1.164;
-            let cb = u[(iy / 2) * su + ix / 2] as f32 - 128.0;
-            let cr = v[(iy / 2) * sv + ix / 2] as f32 - 128.0;
-            let c = |x: f32| x.clamp(0.0, 255.0) as u8;
-            px.push(egui::Color32::from_rgb(c(l + 1.596 * cr), c(l - 0.392 * cb - 0.813 * cr), c(l + 2.017 * cb)));
-        }
+        let (y, u, v) = (&y[iy * sy..], &u[(iy / 2) * su..], &v[(iy / 2) * sv..]);
+        px.extend(columns.iter().map(|&ix| {
+            let [r, g, b] = rgb(y[ix], u[ix / 2], v[ix / 2]);
+            egui::Color32::from_rgb(r, g, b)
+        }));
     }
     egui::ColorImage::new([ow, oh], px)
+}
+
+/// BT.601, studio range: what H.264 videos use. In whole numbers (65536 for 1).
+fn rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    let l = (y as i32 - 16) * 76_284;
+    let (cb, cr) = (u as i32 - 128, v as i32 - 128);
+    [l + 104_595 * cr, l - 25_690 * cb - 53_281 * cr, l + 132_186 * cb].map(|c| (c >> 16).clamp(0, 255) as u8)
 }
 
 #[cfg(test)]
@@ -221,6 +225,22 @@ mod tests {
         let mut out = Vec::new();
         annex_b(&[0, 0, 0, 2, 0x65, 1, 0, 0, 0, 1, 0x41], &mut out);
         assert_eq!(out, [0, 0, 0, 1, 0x65, 1, 0, 0, 0, 1, 0x41]);
+    }
+
+    #[test]
+    fn colours_in_whole_numbers() {
+        for y in (0..=255u8).step_by(5) {
+            for u in (0..=255u8).step_by(5) {
+                for v in (0..=255u8).step_by(5) {
+                    let l = (y as f32 - 16.0) * 1.164;
+                    let (cb, cr) = (u as f32 - 128.0, v as f32 - 128.0);
+                    let exact = [l + 1.596 * cr, l - 0.392 * cb - 0.813 * cr, l + 2.017 * cb];
+                    for (got, want) in rgb(y, u, v).into_iter().zip(exact) {
+                        assert!((got as f32 - want.clamp(0.0, 255.0)).abs() <= 1.01, "{y} {u} {v}");
+                    }
+                }
+            }
+        }
     }
 
     /// Decodes a real MP4 (CANVAS_TEST_MP4=file.mp4 cargo test -- --ignored).
