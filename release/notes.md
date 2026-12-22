@@ -3,7 +3,7 @@
 ### Plus rapide et plus léger
 - **Grandes playlists plus fluides** : seules les lignes visibles sont préparées. Sur une playlist de 2000 titres, chaque image demande environ sept fois moins de calcul, et deux fois moins sur l'accueil. L'affichage est le même.
 - **Démarrage** : le lecteur Spotify se lance avant la fenêtre, et MoodWave le détecte plus vite une fois prêt.
-- **Moins de processeur au repos** : la liaison avec le lecteur ne se réveille plus 60 fois par seconde pour rien, et les commandes (lecture, pause, suivant) partent sans attendre.
+- **Moins de processeur au repos** : la liaison avec le lecteur ne se réveille plus des dizaines de fois par seconde pour rien, et les commandes (lecture, pause, suivant) partent sans attendre.
 - **Mémoire** : après une longue utilisation, les pages, recherches et paroles les plus anciennes sont libérées. Elles se rechargent si tu y reviens.
 
 ### Déjà dans la 0.5.0
