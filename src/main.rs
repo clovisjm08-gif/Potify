@@ -24,6 +24,7 @@ mod shuffle;
 mod single;
 mod spotify;
 mod stats;
+mod translate;
 mod update;
 #[cfg(windows)]
 mod thumbbar;

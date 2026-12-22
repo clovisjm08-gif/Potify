@@ -80,18 +80,23 @@ enum Msg {
     Page(Route, Result<PageData, String>),
     Search(String, Result<SearchResults, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
+    /// The French of each line of a song's lyrics (its uri).
+    Translation(String, Result<Vec<String>, String>),
     /// The lyrics card of a song (its uri), for these lines, with its cover once read.
     Card(String, std::ops::RangeInclusive<usize>, egui::ColorImage, Option<Arc<share::Cover>>),
     /// The queue read again, and whether the player took the change asked (None: nothing asked).
     Queue(Result<Queue, String>, Option<bool>),
     Liked(String, bool),
+    /// What Spotify says of the songs asked by `ask_liked`.
+    LikedRead(Result<Vec<(String, bool)>, String>),
     Volume(f32),
     /// The Spotify Connect devices, the PC's sound outputs (id, name) and the one in use.
     Outputs(Vec<Device>, Vec<(String, String)>, String),
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
     /// The songs Spotify's Smart Shuffle added to the list playing (marked with a sparkle).
-    SmartPicks(Vec<String>),
+    /// …and whether the mood of the day chose some.
+    SmartPicks(Vec<String>, bool),
     Toast(String),
     /// A player command failed: what the page last said is shown again, with this message.
     Undo(String),
@@ -249,7 +254,11 @@ pub struct PotifyApp {
     expect: Option<(Expect, Instant)>,
     queue: Option<Queue>,
     liked: HashMap<String, bool>,
+    /// The songs whose tick was asked, and when: asked again later if no answer came.
+    liked_asked: HashMap<String, Instant>,
     lyrics: HashMap<String, Load<Option<Lyrics>>>,
+    /// The French of the lyrics' lines, by song (asked when its button is on).
+    translations: HashMap<String, Load<Vec<String>>>,
     last_lyric_line: Option<usize>,
     /// The big lyrics view (as Apple Music's) fills the middle of the window.
     lyrics_full: bool,
@@ -391,7 +400,9 @@ impl PotifyApp {
             expect: None,
             queue: None,
             liked: HashMap::new(),
+            liked_asked: HashMap::new(),
             lyrics: HashMap::new(),
+            translations: HashMap::new(),
             last_lyric_line: None,
             lyrics_full: false,
             lyrics_fullscreen: false,
@@ -539,8 +550,9 @@ impl PotifyApp {
         if self.settings.smart_shuffle && crate::shuffle::can_order(&context) {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent, false) {
-                Ok(picks) => Msg::SmartPicks(picks),
+            let day_mood = self.settings.day_mood;
+            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent, false, day_mood) {
+                Ok((picks, day)) => Msg::SmartPicks(picks, day),
                 Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
             });
             return;
@@ -622,8 +634,9 @@ impl PotifyApp {
         if self.settings.smart_shuffle {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent, true) {
-                Ok(picks) => Msg::SmartPicks(picks),
+            let day_mood = self.settings.day_mood;
+            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent, true, day_mood) {
+                Ok((picks, day)) => Msg::SmartPicks(picks, day),
                 Err(e) => Msg::Toast(format!("Aléatoire impossible : {e}")),
             });
         } else {
@@ -1094,10 +1107,29 @@ impl PotifyApp {
                 Msg::Home(r) => self.home = Some(load(r)),
                 Msg::Library(r) => self.library = Some(load(r)),
                 Msg::Page(route, r) => {
+                    // The Liked Songs are liked, without asking (a like just changed here wins).
+                    if let (Route::Liked, Ok(PageData::List(l))) = (&route, &r) {
+                        for t in &l.tracks {
+                            self.liked.entry(t.uri.clone()).or_insert(true);
+                        }
+                    }
                     self.pages.insert(route, load(r));
                 }
                 Msg::Search(q, r) => {
                     self.searches.insert(q, load(r));
+                }
+                Msg::Translation(uri, r) => {
+                    if self.settings.translate_lyrics && self.current_uri() == Some(uri.as_str()) {
+                        match &r {
+                            Err(e) => {
+                                crate::log::log(&format!("traduction : {e}"));
+                                self.toast("La traduction n'a pas marché. Réessaie plus tard avec le bouton FR.");
+                            }
+                            Ok(l) if l.iter().all(String::is_empty) => self.toast("Rien à traduire : ces paroles semblent déjà en français."),
+                            Ok(_) => {}
+                        }
+                    }
+                    self.translations.insert(uri, load(r));
                 }
                 Msg::Lyrics(uri, r) => {
                     let asked = self.share_asked.as_ref() == Some(&uri);
@@ -1119,6 +1151,14 @@ impl PotifyApp {
                 Msg::Liked(uri, v) => {
                     self.liked.insert(uri, v);
                 }
+                Msg::LikedRead(Ok(list)) => {
+                    for (uri, v) in list {
+                        self.liked_asked.remove(&uri);
+                        // A like changed here in the meantime wins.
+                        self.liked.entry(uri).or_insert(v);
+                    }
+                }
+                Msg::LikedRead(Err(e)) => crate::log::log(&format!("titres likés : {e}")),
                 Msg::Volume(v) => {
                     self.volume = v;
                 }
@@ -1127,9 +1167,10 @@ impl PotifyApp {
                     self.outputs = list;
                     self.output = current;
                 }
-                Msg::SmartPicks(picks) => {
+                Msg::SmartPicks(picks, day) => {
                     if !picks.is_empty() {
-                        self.toast(format!("Aléatoire intelligent : {} titres proposés par Spotify ajoutés", picks.len()));
+                        let why = if day { "ajoutés selon ta journée" } else { "proposés par Spotify ajoutés" };
+                        self.toast(format!("Aléatoire intelligent : {} titres {why}", picks.len()));
                     }
                     self.smart_picks = picks.into_iter().collect();
                 }
@@ -1222,6 +1263,28 @@ impl PotifyApp {
             }
         }
         self.resume_at_launch();
+        if let Some(uri) = self.current_uri().map(str::to_owned) {
+            self.ask_liked(vec![uri]);
+        }
+    }
+
+    /// Reads whether these songs are liked, for those not known yet.
+    fn ask_liked(&mut self, mut uris: Vec<String>) {
+        if self.status != Status::Ready {
+            return;
+        }
+        uris.retain(|u| {
+            u.starts_with("spotify:track:")
+                && !self.liked.contains_key(u)
+                && self.liked_asked.get(u).is_none_or(|at| at.elapsed() > Duration::from_secs(10))
+        });
+        if uris.is_empty() {
+            return;
+        }
+        for u in &uris {
+            self.liked_asked.insert(u.clone(), Instant::now());
+        }
+        self.run(move |s| Msg::LikedRead(s.are_liked(&uris)));
     }
 
     /// The browser window was closed: the player is gone, Potify starts it again by itself.
@@ -1361,6 +1424,25 @@ impl PotifyApp {
         self.run(move |s| Msg::Lyrics(item.uri.clone(), s.lyrics(&item)));
     }
 
+    /// Asks the French of the song's lyrics, once they are read.
+    fn fetch_translation(&mut self, uri: &str) {
+        if self.translations.contains_key(uri) {
+            return;
+        }
+        let Some(Load::Ready(Some(l))) = self.lyrics.get(uri) else { return };
+        let lines: Vec<String> = l.lines.iter().map(|x| x.text.clone()).collect();
+        self.translations.insert(uri.to_owned(), Load::Loading);
+        let uri = uri.to_owned();
+        self.run(move |s| Msg::Translation(uri.clone(), s.translate(&uri, &lines)));
+    }
+
+    /// Shows or hides the lyrics' translation, and remembers it. A failed one is asked again.
+    fn toggle_translation(&mut self) {
+        self.settings.translate_lyrics = !self.settings.translate_lyrics;
+        self.settings.save();
+        self.translations.retain(|_, t| !matches!(t, Load::Failed(_)));
+    }
+
     fn current_uri(&self) -> Option<&str> {
         self.player.as_ref()?.item.as_ref().map(|i| i.uri.as_str())
     }
@@ -1468,17 +1550,13 @@ impl PotifyApp {
         list.skip_while(|t| t.uri != uri).nth(1).cloned()
     }
 
-    /// Another song is shown: its lyrics and heart are read.
+    /// Another song is shown: its lyrics are read.
     fn song_changed(&mut self, item: Option<&NowPlaying>) {
         self.last_lyric_line = None;
         self.lyrics_manual = None;
         if let Some(item) = item.filter(|i| !i.is_ad).cloned() {
             if item.uri.starts_with("spotify:track:") {
                 self.history.push(&item.uri);
-            }
-            if !self.liked.contains_key(&item.uri) && item.uri.starts_with("spotify:track:") {
-                let uri = item.uri.clone();
-                self.run(move |s| Msg::Liked(uri.clone(), s.is_liked(&uri).unwrap_or(false)));
             }
             if self.lyrics_full {
                 self.fetch_lyrics(&item);
@@ -2937,6 +3015,8 @@ impl PotifyApp {
             ui.add_space(8.0);
         }
         let mut actions: Vec<RowAction> = Vec::new();
+        // The rows on screen whose tick is not known yet.
+        let mut unknown: Vec<String> = Vec::new();
         // Compact rows (Settings → Apparence): no cover, the artists on the title's line.
         let compact = self.settings.compact;
         let row_h = if compact { 34.0 } else { 56.0 };
@@ -3013,6 +3093,9 @@ impl PotifyApp {
                     text_trunc(ui, pos2(rect.left() + col_added, rect.center().y - 9.0), &format_date(d), 14.0, SUBDUED, col_dur - col_added - 16.0);
                 }
             let liked = self.liked.get(&t.uri).copied();
+            if liked.is_none() {
+                unknown.push(t.uri.clone());
+            }
             if liked == Some(true) || hovered {
                 let hr = Rect::from_center_size(pos2(rect.left() + col_dur - 22.0, rect.center().y), vec2(16.0, 16.0));
                 paint_icon(ui.painter(), hr, if liked == Some(true) { Icon::Saved } else { Icon::Save }, if liked == Some(true) { accent() } else { SUBDUED });
@@ -3087,6 +3170,7 @@ impl PotifyApp {
                 }
             });
         }
+        self.ask_liked(unknown);
         for a in actions {
             match a {
                 RowAction::Play(i) => {
@@ -3409,6 +3493,9 @@ impl PotifyApp {
         let Some(item) = self.player.as_ref().and_then(|p| p.item.clone()) else { return };
         let ctx = ui.ctx().clone();
         self.fetch_lyrics(&item);
+        if self.settings.translate_lyrics {
+            self.fetch_translation(&item.uri);
+        }
         let area = ui.max_rect();
         let painter = ui.painter_at(area);
 
@@ -3450,6 +3537,7 @@ impl PotifyApp {
         let mut close = false;
         let mut fullscreen = None;
         let mut share = false;
+        let mut translate = false;
         {
             let btn = |x: f32| Rect::from_min_size(pos2(area.right() - x, area.top() + 14.0), vec2(32.0, 32.0));
             let fs_rect = btn(88.0);
@@ -3470,6 +3558,16 @@ impl PotifyApp {
                 }
                 paint_icon(&painter, s_rect.shrink(7.0), Icon::Share, if s.hovered() { TEXT } else { SUBDUED });
                 share = s.on_hover_text("Partager les paroles en image").clicked();
+                let on = self.settings.translate_lyrics;
+                let t_rect = btn(168.0);
+                let tr = ui.interact(t_rect, egui::Id::unique("lyrics-translate"), Sense::click());
+                if on && matches!(self.translations.get(&item.uri), Some(Load::Loading)) {
+                    ui.put(t_rect.shrink(6.0), egui::Spinner::new().size(20.0).color(TEXT));
+                } else {
+                    paint_translate(&painter, t_rect, on, tr.hovered());
+                }
+                let tip = if on { "Masquer la traduction française" } else { "Traduire en français (le texte des paroles est envoyé à Google Traduction)" };
+                translate = tr.on_hover_text(tip).clicked();
             }
             let x_rect = btn(48.0);
             let x = ui.interact(x_rect, egui::Id::unique("lyrics-close"), Sense::click());
@@ -3524,18 +3622,27 @@ impl PotifyApp {
                         galley_font(ui, if t.is_empty() { "•  •  •" } else { t }, black(size), TEXT, width, 8)
                     })
                     .collect();
+                // The French under each line, smaller, when its button is on.
+                let french = match self.translations.get(&item.uri) {
+                    Some(Load::Ready(f)) if self.settings.translate_lyrics => f.as_slice(),
+                    _ => &[],
+                };
+                let subs: Vec<_> = (0..galleys.len())
+                    .map(|k| french.get(k).filter(|f| !f.is_empty()).map(|f| galley_font(ui, f, bold(size * 0.56), TEXT, width, 8)))
+                    .collect();
+                let heights: Vec<f32> = galleys.iter().zip(&subs).map(|(g, s)| g.size().y + s.as_ref().map_or(0.0, |s| s.size().y + 4.0)).collect();
                 let mut tops = Vec::with_capacity(galleys.len());
                 let mut y = 0.0;
-                for g in &galleys {
+                for h in &heights {
                     tops.push(y);
-                    y += g.size().y + gap;
+                    y += h + gap;
                 }
                 let total = y;
 
                 // Follow the sung line (a third down the view), unless the user scrolled lately.
                 let anchor = lyrics_rect.height() * 0.32;
                 let follow = match current {
-                    Some(c) => tops[c] + galleys[c].size().y / 2.0 - anchor,
+                    Some(c) => tops[c] + heights[c] / 2.0 - anchor,
                     None if l.synced => -anchor + 40.0,
                     None => 0.0,
                 };
@@ -3559,7 +3666,7 @@ impl PotifyApp {
                 let clip = ui.painter_at(lyrics_rect);
                 for (k, g) in galleys.iter().enumerate() {
                     let top = lyrics_rect.top() + tops[k] - offset;
-                    let rect = Rect::from_min_size(pos2(lyrics_rect.left(), top), g.size());
+                    let rect = Rect::from_min_size(pos2(lyrics_rect.left(), top), vec2(g.size().x.max(subs[k].as_ref().map_or(0.0, |s| s.size().x)), heights[k]));
                     if rect.bottom() < lyrics_rect.top() - 10.0 || rect.top() > lyrics_rect.bottom() + 10.0 {
                         continue;
                     }
@@ -3586,6 +3693,11 @@ impl PotifyApp {
                     } else {
                         clip.galley_with_override_text_color(at, g.clone(), color);
                     }
+                    if let Some(s) = &subs[k] {
+                        // A little dimmer than its line; lit as a whole when the line is sung.
+                        let a = (alpha * 0.85 + lift * 0.45).min(0.85) * (0.15 + 0.85 * edge);
+                        clip.galley_with_override_text_color(at + vec2(0.0, g.size().y + 4.0), s.clone(), Color32::from_white_alpha((255.0 * a) as u8));
+                    }
                     if l.synced && resp.clicked() {
                         seek = Some(l.lines[k].start_ms);
                         self.lyrics_manual = None;
@@ -3593,7 +3705,7 @@ impl PotifyApp {
                 }
                 let foot = lyrics_rect.top() + total - offset + 10.0;
                 if foot < lyrics_rect.bottom() {
-                    clip.text(pos2(lyrics_rect.left(), foot), egui::Align2::LEFT_TOP, format!("Paroles fournies par {}", l.provider), egui::FontId::proportional(13.0), Color32::from_white_alpha(120));
+                    clip.text(pos2(lyrics_rect.left(), foot), egui::Align2::LEFT_TOP, format!("Paroles fournies par {}{}", l.provider, if subs.iter().any(Option::is_some) { " · Traduit par Google Traduction" } else { "" }), egui::FontId::proportional(13.0), Color32::from_white_alpha(120));
                 }
                 ui.allocate_rect(lyrics_rect, Sense::hover());
             }
@@ -3606,6 +3718,9 @@ impl PotifyApp {
         }
         if share {
             self.open_share();
+        }
+        if translate {
+            self.toggle_translation();
         }
         if let Some(ms) = seek {
             self.command("player.seek", json!({"positionMs": ms}));
@@ -4436,6 +4551,18 @@ fn device_kind(kind: &str) -> &'static str {
     }
 }
 
+/// The big lyrics' translation button: "FR" in a rounded box, filled when it is on.
+fn paint_translate(painter: &egui::Painter, rect: Rect, on: bool, hovered: bool) {
+    let tag = Rect::from_center_size(rect.center(), vec2(26.0, 18.0));
+    let color = if on || hovered { TEXT } else { SUBDUED };
+    if on {
+        painter.rect_filled(tag, 4.0, color);
+    } else {
+        painter.rect_stroke(tag, 4.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+    }
+    painter.text(tag.center(), egui::Align2::CENTER_CENTER, "FR", bold(12.0), if on { Color32::from_gray(20) } else { color });
+}
+
 /// The sung line, each word lit as far as the voice has gone: from `dim` to full white. The words'
 /// times come from the lyrics when they have them, else from spreading the line's time over its
 /// letters (a line that ends in a long pause is sung in about 110 ms a letter).
@@ -4505,6 +4632,7 @@ impl PotifyApp {
         self.pages.clear();
         self.searches.clear();
         self.liked.clear();
+        self.liked_asked.clear();
         self.my_playlists.clear();
         self.artist_card = None;
         self.route = Route::Home;
@@ -4529,6 +4657,8 @@ impl PotifyApp {
         self.pages.clear();
         self.searches.clear();
         self.lyrics.clear();
+        self.translations.clear();
+        crate::translate::forget();
         self.cover_colors.clear();
         self.artist_card = None;
         super::widgets::forget_images(ctx, true);
@@ -4543,6 +4673,17 @@ impl PotifyApp {
             ui.add_space(8.0);
 
             self.appearance_settings(ui);
+
+            settings_section(ui, "Recommandations intelligentes");
+            let mut mood = self.settings.day_mood;
+            if setting_row(ui, "Selon le mood de ta journée", TEXT, "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.", |ui| switch(ui, &mut mood, true).changed()) {
+                self.settings.day_mood = mood;
+                self.settings.save();
+                // Heard at once when the smart shuffle plays: the list goes on with other picks.
+                if self.settings.smart_shuffle {
+                    self.reorder_playing();
+                }
+            }
 
             settings_section(ui, "Démarrage");
             let mut on = self.autostart;
@@ -4624,7 +4765,7 @@ impl PotifyApp {
             self.shortcut_settings(ui);
 
             settings_section(ui, "Stockage");
-            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
+            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.", |ui| {
                 ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
             }) {
                 self.clear_cache(&ctx);

@@ -636,6 +636,11 @@ impl Spotify {
         Ok(found)
     }
 
+    /// The French of each of the song's lines (translate.rs).
+    pub fn translate(&self, uri: &str, lines: &[String]) -> Result<Vec<String>, String> {
+        crate::translate::french(&self.agent, uri, lines)
+    }
+
     /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
     fn find_lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
         if item.uri.starts_with("spotify:track:") {
@@ -721,22 +726,27 @@ impl Spotify {
     ///
     /// As Spotify's Smart Shuffle, Spotify's own picks for a playlist (or the liked songs) are
     /// mixed in, one every three songs; `reset` asks Spotify for a new set of picks first (as the
-    /// Web Player does when Smart Shuffle is chosen). Returns the picks played.
-    pub fn play_smart(&self, context_uri: &str, tracks: Option<Vec<Track>>, first: Option<&str>, position_ms: i64, recent: &[String], reset: bool) -> Result<Vec<String>, String> {
+    /// Web Player does when Smart Shuffle is chosen). With `day_mood`, the songs close to what was
+    /// heard today go before those. Returns the picks played, and whether the day chose any.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_smart(&self, context_uri: &str, tracks: Option<Vec<Track>>, first: Option<&str>, position_ms: i64, recent: &[String], reset: bool, day_mood: bool) -> Result<(Vec<String>, bool), String> {
         let tracks = match tracks {
             Some(t) if !t.is_empty() => t,
             _ => self.context_tracks(context_uri)?,
         };
         let own = crate::shuffle::smart_order(&tracks, first, recent, &mut crate::shuffle::Rng::fresh());
         if own.is_empty() {
-            return self.play(context_uri, first, None).map(|_| Vec::new());
+            return self.play(context_uri, first, None).map(|_| Default::default());
         }
         if reset {
             self.smart_reset(context_uri);
         }
-        let picks = self.smart_picks(context_uri);
+        let day = if day_mood && crate::shuffle::enhance_id(context_uri).is_some() { self.day_picks(recent) } else { Vec::new() };
+        let mut picks = day.clone();
+        picks.extend(self.smart_picks(context_uri).into_iter().filter(|p| !day.contains(p)));
         let order = crate::shuffle::interleave(own, &picks);
         let picks: Vec<String> = picks.into_iter().filter(|p| order.contains(p)).collect();
+        let from_day = day.iter().any(|p| picks.contains(p));
         let head = order[0].clone();
         crate::log::log(&format!("aléatoire intelligent : {} titres dont {} proposés par Spotify, premier {head}", order.len(), picks.len()));
         // Before the first play the page has no device and refuses it: set again after.
@@ -770,11 +780,36 @@ impl Spotify {
             if self.bridge.state().is_some_and(|s| s.shuffle) {
                 let _ = self.set_shuffle(false);
             }
-            return Ok(picks);
+            return Ok((picks, from_day));
         }
         crate::log::log("aléatoire intelligent non pris par la page : aléatoire de Spotify à la place");
         self.play(context_uri, first, None)?;
-        self.set_shuffle(true).map(|_| Vec::new())
+        self.set_shuffle(true).map(|_| Default::default())
+    }
+
+    /// The songs Spotify finds close to the last ones heard today: the mood of the day (none when
+    /// nothing was heard today, or when Spotify does not answer).
+    fn day_picks(&self, recent: &[String]) -> Vec<String> {
+        let today = self.bridge.stats.lock().unwrap().played_today(now_ms());
+        let seeds = crate::shuffle::mood_seeds(recent, &today);
+        let close: Vec<Vec<String>> = thread::scope(|s| {
+            let asked: Vec<_> = seeds.iter().map(|u| s.spawn(move || self.close_songs(u))).collect();
+            asked.into_iter().map(|a| a.join().unwrap_or_default()).collect()
+        });
+        let picks = crate::shuffle::mood_picks(close, recent);
+        crate::log::log(&format!("mood de la journée : {} titres proches de {} titres écoutés aujourd'hui", picks.len(), seeds.len()));
+        picks
+    }
+
+    /// The songs Spotify recommends next to a song.
+    fn close_songs(&self, uri: &str) -> Vec<String> {
+        match self.gql("internalLinkRecommenderTrack", json!({"uri": uri, "limit": 20})) {
+            Ok(r) => close_uris(&r),
+            Err(e) => {
+                crate::log::log(&format!("mood de la journée : {e}"));
+                Vec::new()
+            }
+        }
     }
 
     /// Spotify's Smart Shuffle picks for a playlist or the liked songs (none for anything else,
@@ -927,9 +962,14 @@ impl Spotify {
         self.command("player.setShuffle", json!({"on": on})).map(|_| ())
     }
 
-    pub fn is_liked(&self, uri: &str) -> Result<bool, String> {
-        let r = self.bridge.call("library.contains", json!({"uris": [uri]}))?;
-        Ok(r.as_array().and_then(|a| a.first()).and_then(Value::as_bool).or_else(|| r.as_bool()).unwrap_or(false))
+    /// Which of these songs are in the Liked Songs, each with its uri.
+    pub fn are_liked(&self, uris: &[String]) -> Result<Vec<(String, bool)>, String> {
+        let mut out = Vec::with_capacity(uris.len());
+        for part in uris.chunks(50) {
+            let r = self.bridge.call("library.contains", json!({"uris": part}))?;
+            out.extend(part.iter().cloned().zip(liked_answers(&r, part.len())?));
+        }
+        Ok(out)
     }
 
     pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
@@ -1058,6 +1098,11 @@ impl Spotify {
     }
 }
 
+/// The playable songs of an "internalLinkRecommenderTrack" answer.
+fn close_uris(r: &Value) -> Vec<String> {
+    r.list("data.seoRecommendedTrack.items").iter().filter_map(|i| track(i.at("data"), None)).filter(|t| t.playable).map(|t| t.uri).collect()
+}
+
 fn check_errors(name: &str, response: &Value) -> Result<(), String> {
     let errors = response.list("errors");
     let has_data = response.at("data").is_some_and(Value::is_object);
@@ -1168,8 +1213,29 @@ fn local_time_zone() -> String {
     "Europe/Paris".into()
 }
 
+/// The page's answer to `library.contains` for `n` songs: one yes or no each.
+fn liked_answers(r: &Value, n: usize) -> Result<Vec<bool>, String> {
+    let all: Option<Vec<bool>> = match r {
+        Value::Bool(b) => Some(vec![*b]),
+        Value::Array(a) => a.iter().map(Value::as_bool).collect(),
+        _ => None,
+    };
+    all.filter(|a| a.len() == n).ok_or_else(|| "réponse illisible".into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn liked_answers_match_the_songs_asked() {
+        use serde_json::json;
+        assert_eq!(super::liked_answers(&json!([true, false]), 2), Ok(vec![true, false]));
+        assert_eq!(super::liked_answers(&json!(true), 1), Ok(vec![true]));
+        // Never taken for "not liked".
+        assert!(super::liked_answers(&json!([true]), 2).is_err());
+        assert!(super::liked_answers(&json!([null]), 1).is_err());
+        assert!(super::liked_answers(&json!(null), 1).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1178,6 +1244,18 @@ mod tests {
         assert!(is_mutation("SetItemsStateInWhatsNewFeed"));
         assert!(!is_mutation("searchTracks"));
         assert!(!is_mutation("settings"));
+    }
+
+    #[test]
+    fn close_songs_are_read() {
+        let r = json!({"data": {"seoRecommendedTrack": {"items": [
+            {"data": {"__typename": "Track", "uri": "spotify:track:a", "name": "A"}},
+            {"data": {"__typename": "Track", "uri": "spotify:track:b", "playability": {"playable": false}}},
+            {"data": {"__typename": "NotFound"}},
+        ]}}});
+        assert_eq!(close_uris(&r), ["spotify:track:a"]);
+        assert!(close_uris(&json!({"data": {}})).is_empty());
+        assert!(parse_ops(BUNDLED_OPS).unwrap().contains_key("internalLinkRecommenderTrack"));
     }
 
     #[test]

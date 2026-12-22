@@ -5,6 +5,17 @@
 - **« Normal » par défaut** : le son de Spotify, sans aucun changement.
 - Il agit sur la musique jouée sur ce PC, pas sur celle envoyée à un autre appareil.
 
+### Déjà dans la 0.4.11
+
+#### Recommandations selon le mood de ta journée
+- **Une option dans les Réglages** (« Selon le mood de ta journée ») : les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivée, ils ressemblent seulement à la playlist. Désactivée au départ.
+
+### Déjà dans la 0.4.10
+
+#### Paroles traduites en français
+- **Un bouton « FR »** en haut des paroles affiche le français sous chaque ligne. Il se rallume ou s'éteint quand tu veux, et ton choix est gardé. Désactivé au départ.
+- **Google Traduction** : quand le bouton est allumé, le texte des paroles est envoyé à Google. Chaque chanson n'est demandée qu'une fois, puis gardée sur ton ordinateur (« Vider le cache » l'efface).
+
 ### Déjà dans la 0.4.9
 
 #### Raccourcis clavier

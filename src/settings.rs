@@ -24,10 +24,14 @@ pub struct Settings {
     /// The smart shuffle (its button next to the shuffle's): MoodWave orders the lists itself,
     /// Spotify's own shuffle stays off.
     pub smart_shuffle: bool,
+    /// The songs the smart shuffle adds follow the mood of the day (what was heard today).
+    pub day_mood: bool,
     /// The lists of songs in compact rows (no cover, the artists on the title's line).
     pub compact: bool,
     /// The song of last time plays on by itself when MoodWave opens.
     pub auto_resume: bool,
+    /// The big lyrics show their French translation (their text is then sent to Google).
+    pub translate_lyrics: bool,
     /// The keyboard shortcuts are on.
     pub shortcuts: bool,
     /// The keyboard's media keys, and the media panel of Windows.
@@ -48,8 +52,10 @@ impl Default for Settings {
             cover_theme: false,
             cover_background: true,
             smart_shuffle: false,
+            day_mood: false,
             compact: false,
             auto_resume: false,
+            translate_lyrics: false,
             shortcuts: true,
             media_keys: true,
             keys: Bindings::default(),
@@ -78,8 +84,10 @@ impl Settings {
             cover_theme: v["cover_theme"].as_bool().unwrap_or(d.cover_theme),
             cover_background: v["cover_background"].as_bool().unwrap_or(d.cover_background),
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
+            day_mood: v["day_mood"].as_bool().unwrap_or(d.day_mood),
             compact: v["compact"].as_bool().unwrap_or(d.compact),
             auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+            translate_lyrics: v["translate_lyrics"].as_bool().unwrap_or(d.translate_lyrics),
             shortcuts: v["shortcuts"].as_bool().unwrap_or(d.shortcuts),
             media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
             keys: Bindings::from_json(&v["keys"]),
@@ -96,8 +104,10 @@ impl Settings {
             "cover_theme": self.cover_theme,
             "cover_background": self.cover_background,
             "smart_shuffle": self.smart_shuffle,
+            "day_mood": self.day_mood,
             "compact": self.compact,
             "auto_resume": self.auto_resume,
+            "translate_lyrics": self.translate_lyrics,
             "shortcuts": self.shortcuts,
             "media_keys": self.media_keys,
             "keys": self.keys.to_json(),
