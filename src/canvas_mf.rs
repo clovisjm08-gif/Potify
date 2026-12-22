@@ -24,6 +24,14 @@ type NewType = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type NewStream = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 type NewReader = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 
+/// The picture as decoded (whole blocks of 16 pixels) and the part of it to show: 1088 x 1920
+/// decoded for 1080 x 1920.
+#[derive(Clone, Copy)]
+struct Size {
+    decoded: (usize, usize),
+    shown: (usize, usize),
+}
+
 /// COM on this thread, until dropped.
 struct Com;
 impl Drop for Com {
@@ -44,7 +52,7 @@ impl Drop for Started {
 pub struct Video {
     // Dropped in this order: the reader before Media Foundation, before COM.
     reader: IMFSourceReader,
-    size: (usize, usize),
+    size: Size,
     _started: Started,
     _com: Com,
 }
@@ -119,13 +127,30 @@ impl Video {
     }
 }
 
-fn frame_size(reader: &IMFSourceReader) -> Result<(usize, usize), String> {
-    let size = unsafe { reader.GetCurrentMediaType(VIDEO).and_then(|t| t.GetUINT64(&MF_MT_FRAME_SIZE)) }.map_err(text)?;
-    let (w, h) = ((size >> 32) as usize, size as u32 as usize);
-    if (2..=4096).contains(&w) && (2..=4096).contains(&h) && w % 2 == 0 && h % 2 == 0 { Ok((w, h)) } else { Err(format!("taille {w}x{h}")) }
+fn frame_size(reader: &IMFSourceReader) -> Result<Size, String> {
+    unsafe {
+        let kind = reader.GetCurrentMediaType(VIDEO).map_err(text)?;
+        let size = kind.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?;
+        let (w, h) = ((size >> 32) as usize, size as u32 as usize);
+        if !((2..=4096).contains(&w) && (2..=4096).contains(&h) && w % 2 == 0 && h % 2 == 0) {
+            return Err(format!("taille {w}x{h}"));
+        }
+        // A picture that does not start in the corner is shown whole rather than shifted.
+        let mut area = [0u8; std::mem::size_of::<MFVideoArea>()];
+        let shown = match kind.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None) {
+            Ok(()) => {
+                let area: MFVideoArea = std::ptr::read_unaligned(area.as_ptr().cast());
+                let (sw, sh) = (area.Area.cx as usize, area.Area.cy as usize);
+                let corner = area.OffsetX.value == 0 && area.OffsetY.value == 0;
+                if corner && (2..=w).contains(&sw) && (2..=h).contains(&sh) { (sw, sh) } else { (w, h) }
+            }
+            Err(_) => (w, h),
+        };
+        Ok(Size { decoded: (w, h), shown })
+    }
 }
 
-fn picture(sample: &IMFSample, (w, h): (usize, usize)) -> Result<egui::ColorImage, String> {
+fn picture(sample: &IMFSample, Size { decoded: (w, h), shown }: Size) -> Result<egui::ColorImage, String> {
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer().map_err(text)?;
         let (mut data, mut len) = (std::ptr::null_mut(), 0);
@@ -134,7 +159,7 @@ fn picture(sample: &IMFSample, (w, h): (usize, usize)) -> Result<egui::ColorImag
             Some((pitch, rows)) if !data.is_null() => {
                 let nv12 = std::slice::from_raw_parts(data, len as usize);
                 let (y, uv) = nv12.split_at(pitch * rows);
-                Ok(super::canvas::to_rgba((w, h), (y, pitch), (uv, &uv[1..], pitch, 2)))
+                Ok(super::canvas::to_rgba(shown, (y, pitch), (uv, &uv[1..], pitch, 2)))
             }
             _ => Err(format!("image de {len} octets pour {w}x{h}")),
         };
