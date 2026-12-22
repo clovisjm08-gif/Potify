@@ -6,9 +6,7 @@
 
 Repris et adapté dans MoodWave :
 
-- `src/canvas_mf.rs` : décodage de la vidéo Canvas par Media Foundation (`crates/rustify/src/native.rs`) ;
-- `src/covers.rs` : rangement des fichiers sur le disque (`crates/rustify-core/src/cache.rs`) ;
-- `assets/canvas-test.mp4` : petite vidéo des tests (`crates/rustify/tests/fixtures/canvas_tiny.mp4`).
+- `src/covers.rs` : rangement des fichiers sur le disque (`crates/rustify-core/src/cache.rs`).
 
 Le moteur audio de Rustify (PlayPlay) n'est pas repris.
 

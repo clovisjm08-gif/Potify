@@ -1,8 +1,7 @@
 ## MoodWave 0.5.2
 
-### Plus natif
+### Moins de téléchargements
 - **Pochettes gardées sur l'ordinateur** : au démarrage, quand tu rouvres la fenêtre ou une page déjà vue, elles ne sont plus téléchargées à nouveau. 120 Mo au maximum, les moins récentes partent d'abord, et « Vider le cache » les efface.
-- **Vidéo Canvas décodée par Windows** au lieu d'un décodeur embarqué. L'image est la même.
 - **Mises à jour vérifiées** : le fichier téléchargé est contrôlé avant de remplacer MoodWave. S'il est abîmé, rien ne change.
 - Une partie de ce code vient de [Rustify](https://github.com/Davidonchik/rustify) (licence MIT).
 

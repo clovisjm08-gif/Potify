@@ -13,8 +13,6 @@
 
 mod bridge;
 mod canvas;
-#[cfg(windows)]
-mod canvas_mf;
 mod cdp;
 mod covers;
 mod icon;
