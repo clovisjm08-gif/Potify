@@ -26,6 +26,8 @@ pub struct Settings {
     pub compact: bool,
     /// The song of last time plays on by itself when MoodWave opens.
     pub auto_resume: bool,
+    /// The shortcuts that work from any application (Windows, see keys.rs).
+    pub global_shortcuts: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             smart_shuffle: false,
             compact: false,
             auto_resume: false,
+            global_shortcuts: false,
         }
     }
 }
@@ -66,6 +69,7 @@ impl Settings {
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
             compact: v["compact"].as_bool().unwrap_or(d.compact),
             auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+            global_shortcuts: v["global_shortcuts"].as_bool().unwrap_or(d.global_shortcuts),
         }
     }
 
@@ -80,6 +84,7 @@ impl Settings {
             "smart_shuffle": self.smart_shuffle,
             "compact": self.compact,
             "auto_resume": self.auto_resume,
+            "global_shortcuts": self.global_shortcuts,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

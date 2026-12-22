@@ -522,6 +522,8 @@ impl Bridge {
                         *self.activity.lock().unwrap() = Instant::now();
                     }
                     self.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
+                    #[cfg(windows)]
+                    crate::keys::show(&s);
                     *self.state.lock().unwrap() = Some(s.clone());
                     self.emit(PageEvent::State(s));
                 }

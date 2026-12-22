@@ -4,6 +4,7 @@
 
 use super::lyrics_card::{has_words, lyrics_card};
 use super::share::{self, Share};
+use super::shortcuts::{self, Action};
 use super::widgets::*;
 use crate::bridge::{Bridge, PageEvent};
 use crate::models::*;
@@ -264,6 +265,8 @@ pub struct PotifyApp {
     shuffle_choice: Option<bool>,
     volume: f32,
     volume_before_mute: f32,
+    /// When a key held down last moved the volume or the song.
+    held_at: Option<Instant>,
     /// The sound outputs (id, name) and the one chosen, read when the output menu opens.
     outputs: Vec<(String, String)>,
     output: String,
@@ -389,6 +392,7 @@ impl PotifyApp {
             shuffle_choice: None,
             volume: 1.0,
             volume_before_mute: 1.0,
+            held_at: None,
             outputs: Vec::new(),
             output: "default".into(),
             devices: Vec::new(),
@@ -453,6 +457,14 @@ impl PotifyApp {
                     wake.request_repaint();
                 });
                 app.thumbs = Some(rx);
+                let (tx, wake) = (app.tx.clone(), app.ctx.clone());
+                crate::keys::install(w.hwnd.get(), spotify.clone(), move |v| {
+                    let _ = tx.send(Msg::Volume(v));
+                    wake.request_repaint();
+                });
+                if app.settings.global_shortcuts {
+                    crate::keys::set_global(true);
+                }
             }
         }
         // What the last launch showed is shown at once: the player takes a few seconds to start.
@@ -1478,19 +1490,19 @@ impl PotifyApp {
 
     fn keyboard(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let (space, back, fwd, find) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Space),
-                i.modifiers.alt && i.key_pressed(Key::ArrowLeft),
-                i.modifiers.alt && i.key_pressed(Key::ArrowRight),
-                i.modifiers.command && i.key_pressed(Key::L),
-            )
-        });
-        if space && !typing && self.status == Status::Ready {
-            self.toggle_play();
-        }
-        if back {
-            self.go_back();
+        let pressed = ctx.input(|i| shortcuts::pressed(&i.events));
+        for (action, held) in pressed {
+            if self.dialog.is_some() || self.share.is_some() || typing && !action.while_typing() || action.needs_player() && self.status != Status::Ready {
+                continue;
+            }
+            // Held down: at most five changes a second are asked of the player.
+            if held && self.held_at.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+                continue;
+            }
+            if action.repeats() {
+                self.held_at = Some(Instant::now());
+            }
+            self.act(ctx, action);
         }
         if self.lyrics_full && !typing && self.dialog.is_none() && self.share.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.lyrics_fullscreen {
@@ -1502,12 +1514,94 @@ impl PotifyApp {
         if self.lyrics_full && !typing && ctx.input(|i| i.key_pressed(Key::F11)) {
             self.set_lyrics_fullscreen(ctx, !self.lyrics_fullscreen);
         }
-        if fwd {
-            self.go_forward();
+    }
+
+    /// Does what a shortcut asks, as a click on its button would.
+    fn act(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::PlayPause => self.toggle_play(),
+            Action::Next => self.skip(true),
+            Action::Previous => self.skip(false),
+            Action::SeekForward => self.seek_by(5000),
+            Action::SeekBack => self.seek_by(-5000),
+            Action::VolumeUp => self.set_volume(self.volume + 0.05),
+            Action::VolumeDown => self.set_volume(self.volume - 0.05),
+            Action::Mute => self.toggle_mute(),
+            Action::Shuffle => self.toggle_shuffle(),
+            Action::Repeat => self.cycle_repeat(),
+            Action::Like => {
+                if let Some(uri) = self.player.as_ref().and_then(|p| p.item.as_ref()).filter(|i| !i.is_ad && i.uri.starts_with("spotify:track:")).map(|i| i.uri.clone()) {
+                    let liked = self.liked.get(&uri).copied().unwrap_or(false);
+                    self.set_liked(uri, !liked);
+                }
+            }
+            Action::Lyrics => self.toggle_lyrics(),
+            Action::Queue => self.toggle_side(Side::Queue),
+            Action::Search => {
+                self.navigate(Route::Search(self.search_text.clone()));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
+            }
+            Action::Back => self.go_back(),
+            Action::Forward => self.go_forward(),
         }
-        if find {
-            self.navigate(Route::Search(self.search_text.clone()));
-            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
+    }
+
+    fn seek_to(&mut self, ms: i64) {
+        if let Some(p) = self.player.as_mut() {
+            p.position_ms = ms;
+            p.timestamp_ms = now_ms();
+        }
+        self.command("player.seek", json!({"positionMs": ms}));
+    }
+
+    /// Forward or back in the song (never past its end).
+    fn seek_by(&mut self, ms: i64) {
+        let Some(p) = self.player.as_ref().filter(|p| p.duration_ms > 0 && p.item.as_ref().is_some_and(|i| !i.is_ad)) else { return };
+        let to = (p.position_now(now_ms()) + ms).clamp(0, (p.duration_ms - 1000).max(0));
+        self.seek_to(to);
+    }
+
+    fn set_volume(&mut self, level: f32) {
+        let v = level.clamp(0.0, 1.0);
+        if (v - self.volume).abs() > f32::EPSILON {
+            self.volume = v;
+            self.command("volume.set", json!({"level": v}));
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        if self.volume <= 0.001 {
+            self.set_volume(self.volume_before_mute.max(0.1));
+        } else {
+            self.volume_before_mute = self.volume;
+            self.set_volume(0.0);
+        }
+    }
+
+    fn cycle_repeat(&mut self) {
+        let next = match self.player.as_ref().map(|p| p.repeat).unwrap_or_default() {
+            Repeat::Off => 1,
+            Repeat::Context => 2,
+            Repeat::Track => 0,
+        };
+        self.command("player.setRepeat", json!({"mode": next}));
+    }
+
+    fn toggle_lyrics(&mut self) {
+        self.lyrics_full = !self.lyrics_full;
+        self.lyrics_manual = None;
+        self.last_lyric_line = None;
+        if self.lyrics_full
+            && let Some(it) = self.player.as_ref().and_then(|p| p.item.clone())
+        {
+            self.fetch_lyrics(&it);
+        }
+    }
+
+    fn toggle_side(&mut self, side: Side) {
+        self.side = if self.side == side { Side::None } else { side };
+        if self.side == Side::Queue {
+            self.edit_queue(None);
         }
     }
 }
@@ -3929,13 +4023,9 @@ impl PotifyApp {
                 if icon_button(ui, Icon::Next, 18.0, false, "Suivant").clicked() {
                     self.skip(true);
                 }
-                let (icon, next) = match state.repeat {
-                    Repeat::Off => (Icon::Repeat, 1),
-                    Repeat::Context => (Icon::Repeat, 2),
-                    Repeat::Track => (Icon::RepeatOne, 0),
-                };
+                let icon = if state.repeat == Repeat::Track { Icon::RepeatOne } else { Icon::Repeat };
                 if icon_button(ui, icon, 18.0, state.repeat != Repeat::Off, "Répéter").clicked() {
-                    self.command("player.setRepeat", json!({"mode": next}));
+                    self.cycle_repeat();
                 }
             });
             ui.horizontal(|ui| {
@@ -3949,12 +4039,7 @@ impl PotifyApp {
                 if let Some(f) = bar.released {
                     self.seek_preview = None;
                     if dur > 0 {
-                        let ms = (f * dur as f32) as i64;
-                        if let Some(p) = self.player.as_mut() {
-                            p.position_ms = ms;
-                            p.timestamp_ms = now_ms();
-                        }
-                        self.command("player.seek", json!({"positionMs": ms}));
+                        self.seek_to((f * dur as f32) as i64);
                     }
                 }
                 ui.add_sized(vec2(44.0, 14.0), egui::Label::new(RichText::new(format_duration(dur)).color(SUBDUED).size(11.0)));
@@ -3986,21 +4071,11 @@ impl PotifyApp {
             }).sum()
         });
         if notches != 0.0 {
-            let v = (self.volume + notches * 0.05).clamp(0.0, 1.0);
-            if (v - self.volume).abs() > f32::EPSILON {
-                self.volume = v;
-                self.command("volume.set", json!({"level": v}));
-            }
+            self.set_volume(self.volume + notches * 0.05);
         }
         let muted = self.volume <= 0.001;
         if icon_button(&mut rui, if muted { Icon::VolumeMute } else { Icon::Volume }, 18.0, false, if muted { "Réactiver le son" } else { "Couper le son" }).clicked() {
-            if muted {
-                self.volume = self.volume_before_mute.max(0.1);
-            } else {
-                self.volume_before_mute = self.volume;
-                self.volume = 0.0;
-            }
-            self.command("volume.set", json!({"level": self.volume}));
+            self.toggle_mute();
         }
         // Where the sound goes: this PC or another Spotify device (the phone…), and on this PC,
         // speakers, headphones…
@@ -4076,20 +4151,11 @@ impl PotifyApp {
             self.set_mini_player(!mini_on);
         }
         if icon_button(&mut rui, Icon::Lyrics, 18.0, self.lyrics_full, "Paroles").clicked() {
-            self.lyrics_full = !self.lyrics_full;
-            self.lyrics_manual = None;
-            self.last_lyric_line = None;
-            if self.lyrics_full
-                && let Some(it) = item.clone() {
-                    self.fetch_lyrics(&it);
-                }
+            self.toggle_lyrics();
         }
         for (side, icon, tip) in [(Side::Queue, Icon::Queue, "File d'attente"), (Side::NowPlaying, Icon::NowPlaying, "Vue « En cours de lecture »")] {
             if icon_button(&mut rui, icon, 18.0, self.side == side, tip).clicked() {
-                self.side = if self.side == side { Side::None } else { side };
-                if self.side == Side::Queue {
-                    self.edit_queue(None);
-                }
+                self.toggle_side(side);
             }
         }
         if let Some(uri) = open {
@@ -4508,6 +4574,8 @@ impl PotifyApp {
                 self.set_mini_player(mini);
             }
 
+            self.shortcut_settings(ui);
+
             settings_section(ui, "Stockage");
             if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
                 ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
@@ -4528,6 +4596,38 @@ impl PotifyApp {
             ui.add_space(24.0);
             ui.label(RichText::new(format!("MoodWave {current} · GPL-3.0 · Ni affilié à Spotify ni approuvé par Spotify.")).size(12.0).color(DIM));
         });
+    }
+}
+
+impl PotifyApp {
+    /// Settings → Raccourcis clavier: their list, and the ones that work from any application.
+    fn shortcut_settings(&mut self, ui: &mut Ui) {
+        settings_section(ui, "Raccourcis clavier");
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (keys, label) in shortcuts::LIST {
+                shortcuts::row(ui, keys, label, true);
+            }
+        });
+        #[cfg(windows)]
+        {
+            ui.add_space(16.0);
+            let mut on = self.settings.global_shortcuts;
+            if setting_row(ui, "Raccourcis depuis toutes les applications", TEXT, "Ils marchent même quand MoodWave est caché, et prennent alors la place des mêmes raccourcis ailleurs. Les touches multimédia du clavier marchent toujours, sans cette option.", |ui| switch(ui, &mut on, true).changed()) {
+                self.settings.global_shortcuts = on;
+                self.settings.save();
+                let taken = crate::keys::set_global(on);
+                if !taken.is_empty() {
+                    self.toast(format!("Déjà pris par une autre application : {}", taken.join(", ")));
+                }
+            }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (keys, label) in crate::keys::LIST {
+                    shortcuts::row(ui, keys, label, on);
+                }
+            });
+        }
     }
 }
 

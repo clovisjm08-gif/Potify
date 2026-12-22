@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.4.8"
+version = "0.4.9"
 edition = "2024"
 description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
@@ -40,15 +40,15 @@ opt-level = 3
 # The icon by the clock (Windows): Potify keeps playing with its window closed.
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
 # The Web Player inside Potify (WebView2, part of Windows): no outside browser.
 wry = "0.58"
 tao = "0.38"
 # The player's memory (webhost.rs): the WebView2 calls wry does not offer (freeze, wake).
 webview2-com = "0.39"
-# The player's name and icon in the volume mixer (audioname.rs). Already built for webview2-com.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The player's name and icon in the volume mixer (audioname.rs), the media keys (keys.rs). Already built for webview2-com.
+windows = { version = "0.62", features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 # The updates (update.rs): MoodWave.exe taken out of the release's zip.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
