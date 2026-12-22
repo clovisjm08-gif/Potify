@@ -92,6 +92,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   intelligent suivent ce que tu as écouté aujourd'hui, au lieu de la playlist seule.
 - **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, reprise du dernier titre, mises à jour,
   vider le cache, se déconnecter.
+- **Égaliseur** (dans les Réglages) : préréglages et six curseurs, pour la musique jouée sur ce PC.
+  « Normal », le réglage par défaut, ne touche pas au son.
 - **Mini-lecteur** : petite fenêtre toujours au-dessus (pochette, titre, boutons, progression),
   activable par le bouton à côté des paroles ou dans les Réglages.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et

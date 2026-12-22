@@ -1,6 +1,13 @@
-## MoodWave 0.4.11
+## MoodWave 0.5.0
 
-### Recommandations selon le mood de ta journée
+### Égaliseur
+- Dans les Réglages, choisis un préréglage (Basses +, Voix, Rock, Pop, Électro…) ou règle toi-même les six curseurs, des graves aux aigus. Ton réglage est gardé d'un lancement à l'autre.
+- **« Normal » par défaut** : le son de Spotify, sans aucun changement.
+- Il agit sur la musique jouée sur ce PC, pas sur celle envoyée à un autre appareil.
+
+### Déjà dans la 0.4.11
+
+#### Recommandations selon le mood de ta journée
 - **Une option dans les Réglages** (« Selon le mood de ta journée ») : les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivée, ils ressemblent seulement à la playlist. Désactivée au départ.
 
 ### Déjà dans la 0.4.10

@@ -2,6 +2,7 @@
 // The desktop interface: library on the left, pages in the middle, now playing on the right,
 // the player bar at the bottom.
 
+use super::equalizer;
 use super::lyrics_card::{has_words, lyrics_card};
 use super::share::{self, Share};
 use super::shortcuts::{self, Action, Bindings, Capture, Click, Combo, Shortcut};
@@ -284,6 +285,10 @@ pub struct PotifyApp {
     /// The sound outputs (id, name) and the one chosen, read when the output menu opens.
     outputs: Vec<(String, String)>,
     output: String,
+    /// The equalizer's changes sent so far: the page keeps the newest one, whatever their order.
+    eq_seq: u64,
+    /// The sound could not go through the equalizer: left alone until it is changed again.
+    eq_blocked: bool,
     /// The account's Spotify Connect devices, read when the output menu opens.
     devices: Vec<Device>,
     side: Side,
@@ -414,6 +419,8 @@ impl PotifyApp {
             hotkeys: None,
             outputs: Vec::new(),
             output: "default".into(),
+            eq_seq: 0,
+            eq_blocked: false,
             devices: Vec::new(),
             side: Side::NowPlaying,
             side_last: Side::NowPlaying,
@@ -1008,6 +1015,7 @@ impl PotifyApp {
                     "Ce navigateur ne peut pas lire la musique de Spotify (Widevine absent). \
                      Installe Google Chrome ou Microsoft Edge, puis relance MoodWave.",
                 ),
+                PageEvent::EqualizerBlocked => self.equalizer_blocked(),
                 PageEvent::Gone(why) => {
                     if self.status == Status::Ready {
                         self.status = Status::Starting;
@@ -1057,6 +1065,10 @@ impl PotifyApp {
                                 }
                                 Msg::Toast(String::new())
                             });
+                        }
+                        // A new page starts without the equalizer.
+                        if self.settings.equalizer != equalizer::Gains::default() && !self.eq_blocked {
+                            self.send_equalizer();
                         }
                         self.run(|s| {
                             Msg::Volume(s.command("volume.get", json!({})).ok().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32)
@@ -4748,6 +4760,8 @@ impl PotifyApp {
                 self.set_mini_player(mini);
             }
 
+            self.equalizer_settings(ui);
+
             self.shortcut_settings(ui);
 
             settings_section(ui, "Stockage");
@@ -4989,6 +5003,45 @@ impl PotifyApp {
         if changed {
             self.settings.save();
         }
+    }
+}
+
+impl PotifyApp {
+    /// Settings → Égaliseur: the presets and the bands.
+    fn equalizer_settings(&mut self, ui: &mut Ui) {
+        settings_section(ui, "Égaliseur");
+        let before = self.settings.equalizer;
+        let released = equalizer::view(ui, &mut self.settings.equalizer);
+        if self.settings.equalizer != before {
+            self.eq_blocked = false;
+            self.send_equalizer();
+        }
+        if released {
+            self.settings.save();
+        }
+    }
+
+    /// Gives the page the equalizer's bands. Not ready: it gets them when it is.
+    fn send_equalizer(&mut self) {
+        if self.status != Status::Ready {
+            return;
+        }
+        self.eq_seq += 1;
+        self.command("eq.set", json!({"gains": self.settings.equalizer, "seq": self.eq_seq}));
+    }
+
+    /// The sound does not get through the equalizer (nothing is heard): the page is loaded again
+    /// without it, and the song plays on.
+    fn equalizer_blocked(&mut self) {
+        if std::mem::replace(&mut self.eq_blocked, true) {
+            return;
+        }
+        self.toast("L'égaliseur ne marche pas avec ce titre : je recharge le lecteur sans lui.");
+        self.auto_resume = AutoResume::Armed;
+        let bridge = self.spotify.bridge.clone();
+        thread::spawn(move || {
+            let _ = bridge.reload();
+        });
     }
 }
 
