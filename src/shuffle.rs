@@ -235,6 +235,23 @@ pub fn enhanced_picks(v: &serde_json::Value) -> Vec<String> {
     picks.into_iter().map(|(_, _, u)| u).collect()
 }
 
+/// How many of today's songs give the mood of the day.
+const MOOD_SEEDS: usize = 5;
+
+/// The songs that give the mood of the day: the last ones heard among those played today
+/// (`recent`: the history, newest last), newest first.
+pub fn mood_seeds(recent: &[String], today: &HashSet<String>) -> Vec<String> {
+    recent.iter().rev().filter(|u| u.starts_with("spotify:track:") && today.contains(*u)).take(MOOD_SEEDS).cloned().collect()
+}
+
+/// The songs close to each seed as one list: taken in turn from each, so that all of the day
+/// counts; each once, without the ones heard lately.
+pub fn mood_picks(close: Vec<Vec<String>>, recent: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = recent.iter().rev().take(VERY_RECENT).map(String::as_str).collect();
+    let longest = close.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest).flat_map(|i| close.iter().filter_map(move |l| l.get(i))).filter(|u| seen.insert(u)).cloned().collect()
+}
+
 /// Spotify's picks put into the order as its smart shuffle does: one after every three songs of
 /// the list (never first, never two in a row). Picks already in the list are left out.
 pub fn interleave(own: Vec<String>, picks: &[String]) -> Vec<String> {
@@ -357,6 +374,18 @@ mod tests {
         assert_eq!(enhance_id("spotify:user:x:collection").as_deref(), Some(LIKED_MIRROR));
         assert_eq!(enhance_id("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M").as_deref(), Some("37i9dQZF1DXcBWIGoYBM5M"));
         assert_eq!(enhance_id("spotify:album:37i9dQZF1DXcBWIGoYBM5M"), None);
+    }
+
+    #[test]
+    fn mood_of_the_day() {
+        let l = |v: &[&str]| v.iter().map(|n| format!("spotify:track:{n}")).collect::<Vec<_>>();
+        let recent = l(&["yesterday", "a", "b", "c"]);
+        let today: HashSet<String> = l(&["a", "c", "gone"]).into_iter().collect();
+        assert_eq!(mood_seeds(&recent, &today), l(&["c", "a"]));
+        assert!(mood_seeds(&recent, &HashSet::new()).is_empty());
+        // In turn from each seed, each once, nothing heard lately.
+        assert_eq!(mood_picks(vec![l(&["x", "b", "z"]), l(&["y", "x"])], &recent), l(&["x", "y", "z"]));
+        assert!(mood_picks(vec![], &recent).is_empty());
     }
 
     #[test]

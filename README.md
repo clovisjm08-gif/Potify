@@ -88,6 +88,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   le début), comptés sur l'ordinateur (`stats.json`), sans rien envoyer.
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.
+- **Mood de la journée** (Réglages, désactivé au départ) : les titres ✦ ajoutés par l'aléatoire
+  intelligent suivent ce que tu as écouté aujourd'hui, au lieu de la playlist seule.
 - **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, reprise du dernier titre, mises à jour,
   vider le cache, se déconnecter.
 - **Mini-lecteur** : petite fenêtre toujours au-dessus (pochette, titre, boutons, progression),

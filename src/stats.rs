@@ -268,6 +268,13 @@ impl Stats {
         out
     }
 
+    /// The songs that counted as played today.
+    pub fn played_today(&mut self, now: i64) -> HashSet<String> {
+        self.settle(now);
+        let today = self.days.get(&now.div_euclid(DAY_MS));
+        today.into_iter().flatten().filter(|(_, h)| h.plays > 0).map(|(u, _)| u.clone()).collect()
+    }
+
     fn from_json(v: &Value) -> Stats {
         let heard = |v: &Value| -> HashMap<String, Heard> {
             v.as_object()
@@ -367,6 +374,18 @@ mod tests {
         assert_eq!((r.songs, r.artists), (2, 2));
         assert_eq!((r.top_songs[0].name.as_str(), r.top_artists[0].name.as_str()), ("a", "x"));
         assert_eq!(r.top_artists[0].heard.ms, 45_000);
+    }
+
+    #[test]
+    fn played_today_only() {
+        let mut s = Stats::default();
+        s.observe(&state("old", &["x"], 0, false, T0), T0);
+        s.stop(T0 + 40_000);
+        let t = T0 + DAY_MS;
+        s.observe(&state("skipped", &["x"], 0, false, t), t);
+        s.observe(&state("heard", &["x"], 0, false, t + 5_000), t + 5_000);
+        assert_eq!(s.played_today(t + 60_000), HashSet::from(["spotify:track:heard".to_owned()]));
+        assert!(s.played_today(t + DAY_MS).is_empty());
     }
 
     #[test]
