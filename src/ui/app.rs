@@ -90,7 +90,8 @@ enum Msg {
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
     Shuffle(bool, bool),
     /// The songs Spotify's Smart Shuffle added to the list playing (marked with a sparkle).
-    SmartPicks(Vec<String>),
+    /// …and whether the mood of the day chose some.
+    SmartPicks(Vec<String>, bool),
     Toast(String),
     /// A player command failed: what the page last said is shown again, with this message.
     Undo(String),
@@ -532,8 +533,9 @@ impl PotifyApp {
         if self.settings.smart_shuffle && crate::shuffle::can_order(&context) {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent, false) {
-                Ok(picks) => Msg::SmartPicks(picks),
+            let day_mood = self.settings.day_mood;
+            self.run(move |s| match s.play_smart(&context, tracks, track.as_deref(), 0, &recent, false, day_mood) {
+                Ok((picks, day)) => Msg::SmartPicks(picks, day),
                 Err(e) => Msg::Toast(format!("Lecture impossible : {e}")),
             });
             return;
@@ -615,8 +617,9 @@ impl PotifyApp {
         if self.settings.smart_shuffle {
             let tracks = self.cached_tracks(&context);
             let recent = self.history.snapshot();
-            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent, true) {
-                Ok(picks) => Msg::SmartPicks(picks),
+            let day_mood = self.settings.day_mood;
+            self.run(move |s| match s.play_smart(&context, tracks, Some(&track), position, &recent, true, day_mood) {
+                Ok((picks, day)) => Msg::SmartPicks(picks, day),
                 Err(e) => Msg::Toast(format!("Aléatoire impossible : {e}")),
             });
         } else {
@@ -1115,9 +1118,10 @@ impl PotifyApp {
                     self.outputs = list;
                     self.output = current;
                 }
-                Msg::SmartPicks(picks) => {
+                Msg::SmartPicks(picks, day) => {
                     if !picks.is_empty() {
-                        self.toast(format!("Aléatoire intelligent : {} titres proposés par Spotify ajoutés", picks.len()));
+                        let why = if day { "ajoutés selon ta journée" } else { "proposés par Spotify ajoutés" };
+                        self.toast(format!("Aléatoire intelligent : {} titres {why}", picks.len()));
                     }
                     self.smart_picks = picks.into_iter().collect();
                 }
@@ -4531,6 +4535,17 @@ impl PotifyApp {
             ui.add_space(8.0);
 
             self.appearance_settings(ui);
+
+            settings_section(ui, "Recommandations intelligentes");
+            let mut mood = self.settings.day_mood;
+            if setting_row(ui, "Selon le mood de ta journée", TEXT, "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.", |ui| switch(ui, &mut mood, true).changed()) {
+                self.settings.day_mood = mood;
+                self.settings.save();
+                // Heard at once when the smart shuffle plays: the list goes on with other picks.
+                if self.settings.smart_shuffle {
+                    self.reorder_playing();
+                }
+            }
 
             settings_section(ui, "Démarrage");
             let mut on = self.autostart;
