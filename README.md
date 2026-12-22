@@ -161,7 +161,10 @@ sous GPL-3.0 avec son code source complet et garder ces crédits :
 - [Orpheon](https://github.com/kota-zo/Orpheon), [Revera](https://github.com/caruno-git/Revera) ;
 - [Potify](https://github.com/amorish/Potify) ;
 - police [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License 1.1,
-  `assets/fonts/OFL.txt`).
+  `assets/fonts/OFL.txt`) ;
+- police des titres [Unbounded](https://github.com/googlefonts/unbounded) (SIL Open Font License 1.1,
+  `assets/fonts/OFL-Unbounded.txt`) ;
+- mise en page inspirée de [Wyner](https://source.nightcord.st/nightcord/wyner), sans reprise de son code.
 
 MoodWave n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
 respecte les conditions d'utilisation de Spotify.
