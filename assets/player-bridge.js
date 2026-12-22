@@ -565,16 +565,26 @@
         HTMLMediaElement.prototype.play = function () {
           const id = window.__mspSink;
           const want = id === 'default' ? '' : id;
-          if (id && this.setSinkId && this.sinkId !== want) this.setSinkId(want).catch(() => {});
+          if (id && this.setSinkId && this.sinkId !== want && !(window.__mspEq && window.__mspEq.has(this))) this.setSinkId(want).catch(() => {});
           return play.apply(this, arguments);
         };
       }
       const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
       let n = 0;
+      // What goes through the equalizer has its own output (equalizer.js).
+      if (window.__mspEq) await window.__mspEq.setSink(window.__mspSink);
       for (const el of els) {
+        if (window.__mspEq && window.__mspEq.has(el)) { n++; continue; }
         if (el.setSinkId) { await el.setSinkId(window.__mspSink === 'default' ? '' : window.__mspSink); n++; }
       }
       return n;
+    },
+
+    // The equalizer (equalizer.js). {gains: [dB, ...], seq} -> number of elements through it.
+    // {type: "eq", error} is sent if the sound cannot go through it.
+    'eq.set': async a => {
+      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
+      return window.__mspEq.set(a, els, error => post({ type: 'eq', error }));
     },
 
     'volume.get': () => need().playback.getVolume(),

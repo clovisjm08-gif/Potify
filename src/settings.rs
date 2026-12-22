@@ -2,6 +2,7 @@
 // The choices of the Settings page, kept in settings.json next to the player's profile, and the
 // start with the computer (Windows: the Run key of the registry; Linux: ~/.config/autostart).
 
+use crate::ui::equalizer::Gains;
 use crate::ui::shortcuts::Bindings;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -33,6 +34,8 @@ pub struct Settings {
     pub media_keys: bool,
     /// The keys of each shortcut, and whether it works from any application.
     pub keys: Bindings,
+    /// The equalizer's bands, in dB (all 0: "Normal", the sound untouched).
+    pub equalizer: Gains,
 }
 
 impl Default for Settings {
@@ -50,6 +53,7 @@ impl Default for Settings {
             shortcuts: true,
             media_keys: true,
             keys: Bindings::default(),
+            equalizer: Gains::default(),
         }
     }
 }
@@ -79,6 +83,7 @@ impl Settings {
             shortcuts: v["shortcuts"].as_bool().unwrap_or(d.shortcuts),
             media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
             keys: Bindings::from_json(&v["keys"]),
+            equalizer: crate::ui::equalizer::from_json(&v["equalizer"]),
         }
     }
 
@@ -96,6 +101,7 @@ impl Settings {
             "shortcuts": self.shortcuts,
             "media_keys": self.media_keys,
             "keys": self.keys.to_json(),
+            "equalizer": self.equalizer,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

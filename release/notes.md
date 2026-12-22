@@ -1,6 +1,13 @@
-## MoodWave 0.4.9
+## MoodWave 0.5.0
 
-### Raccourcis clavier
+### Égaliseur
+- Dans les Réglages, choisis un préréglage (Basses +, Voix, Rock, Pop, Électro…) ou règle toi-même les six curseurs, des graves aux aigus. Ton réglage est gardé d'un lancement à l'autre.
+- **« Normal » par défaut** : le son de Spotify, sans aucun changement.
+- Il agit sur la musique jouée sur ce PC, pas sur celle envoyée à un autre appareil.
+
+### Déjà dans la 0.4.9
+
+#### Raccourcis clavier
 - **Dans MoodWave** : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→` titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 secondes, `Ctrl+↑` / `Ctrl+↓` volume, `M` couper le son, `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` rechercher.
 - **À ta façon** : dans les Réglages, un clic sur un raccourci change ses touches et sa croix l'enlève. Les raccourcis et les touches multimédia se désactivent aussi d'un seul coup, et un bouton remet les touches d'origine.
 - **Touches multimédia (Windows)** : lecture/pause, suivant et précédent du clavier marchent même quand la fenêtre est cachée, aussi après une longue pause. Le panneau multimédia de Windows montre le titre et sa pochette.

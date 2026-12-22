@@ -23,6 +23,8 @@ const PURGE_EVERY: Duration = Duration::from_secs(300);
 const PURGE_FIRST: Duration = Duration::from_secs(20);
 
 pub const BRIDGE_SCRIPT: &str = include_str!("../assets/player-bridge.js");
+/// The equalizer, which the bridge's "eq.set" drives.
+const EQUALIZER_SCRIPT: &str = include_str!("../assets/equalizer.js");
 const BINDING: &str = "__mspHostPost";
 
 /// A style that stops the page's animations and transitions (the page is not looked at).
@@ -63,6 +65,8 @@ pub enum PageEvent {
     Gone(String),
     /// The browser has no Widevine: Spotify cannot play any song in it.
     NoDrm,
+    /// The sound cannot go through the equalizer: nothing is heard until the page is reloaded.
+    EqualizerBlocked,
 }
 
 pub struct Bridge {
@@ -475,7 +479,7 @@ impl Bridge {
     fn inject(&self) -> Result<(), String> {
         let page = self.page.load(Ordering::Relaxed);
         let script = format!(
-            "window.__mspPage = {page}; window.__mspReannounce = {}; {BRIDGE_SCRIPT}",
+            "window.__mspPage = {page}; window.__mspReannounce = {}; {EQUALIZER_SCRIPT} {BRIDGE_SCRIPT}",
             !self.is_ready()
         );
         self.cdp()?.send("Runtime.evaluate", json!({"expression": script, "awaitPromise": false}))?;
@@ -544,6 +548,10 @@ impl Bridge {
             }
             "jserror" => crate::log::log(&format!("page : erreur {}", msg["error"].as_str().unwrap_or_default())),
             "drm" => crate::log::log(&format!("DRM : ok={} {}", msg["ok"], msg["error"].as_str().unwrap_or_default())),
+            "eq" => {
+                crate::log::log(&format!("égaliseur impossible : {}", msg["error"].as_str().unwrap_or_default()));
+                self.emit(PageEvent::EqualizerBlocked);
+            }
             "error" => {
                 self.ready.store(false, Ordering::Relaxed);
                 eprintln!("bridge: {}", msg["error"]);
