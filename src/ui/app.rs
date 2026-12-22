@@ -4544,8 +4544,6 @@ impl PotifyApp {
 
             self.appearance_settings(ui);
 
-            self.equalizer_settings(ui);
-
             settings_section(ui, "Démarrage");
             let mut on = self.autostart;
             let label = if cfg!(windows) { "Lancer MoodWave à l'ouverture de Windows" } else { "Lancer MoodWave à l'ouverture de la session" };
@@ -4620,6 +4618,8 @@ impl PotifyApp {
             if setting_row(ui, "Afficher le mini-lecteur", TEXT, "Une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre et les boutons. Aussi par le bouton à côté des paroles, en bas.", |ui| switch(ui, &mut mini, true).changed()) {
                 self.set_mini_player(mini);
             }
+
+            self.equalizer_settings(ui);
 
             self.shortcut_settings(ui);
 
