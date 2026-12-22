@@ -12,6 +12,8 @@
 
 use crate::models::PlayerState;
 use crate::spotify::Spotify;
+use crate::ui::shortcuts::{Action, Bindings, Combo};
+use eframe::egui::Key;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -28,7 +30,7 @@ use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 use windows::core::HSTRING;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_DOWN, VK_LEFT, VK_P, VK_RIGHT, VK_UP,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT};
 
@@ -47,6 +49,8 @@ static ORDERS: OnceLock<Sender<Order>> = OnceLock::new();
 static SESSION: OnceLock<SystemMediaTransportControls> = OnceLock::new();
 /// The song (its uri) the session shows.
 static SHOWN: Mutex<Option<String>> = Mutex::new(None);
+/// Settings → Raccourcis clavier: the media keys are MoodWave's too.
+static MEDIA_KEYS: AtomicBool = AtomicBool::new(true);
 
 fn order(o: Order) {
     if let Some(tx) = ORDERS.get() {
@@ -134,6 +138,12 @@ fn session(hwnd: isize) -> windows::core::Result<SystemMediaTransportControls> {
     Ok(s)
 }
 
+/// Turns the media keys (and the media panel) on or off; `state` is what plays now.
+pub fn set_media_keys(on: bool, state: Option<&PlayerState>) {
+    MEDIA_KEYS.store(on, Ordering::Relaxed);
+    show(state.unwrap_or(&PlayerState::default()));
+}
+
 /// Tells Windows what plays (from any thread).
 pub fn show(state: &PlayerState) {
     let Some(s) = SESSION.get() else { return };
@@ -147,7 +157,7 @@ pub fn show(state: &PlayerState) {
 
 fn show_in(s: &SystemMediaTransportControls, state: &PlayerState) -> windows::core::Result<()> {
     let mut shown = SHOWN.lock().unwrap();
-    let Some(item) = &state.item else {
+    let Some(item) = state.item.as_ref().filter(|_| MEDIA_KEYS.load(Ordering::Relaxed)) else {
         *shown = None;
         s.SetPlaybackStatus(MediaPlaybackStatus::Stopped)?;
         return s.SetIsEnabled(false);
@@ -179,37 +189,56 @@ fn show_in(s: &SystemMediaTransportControls, state: &PlayerState) -> windows::co
 
 // --- The shortcuts from any application ----------------------------------------------------------
 
-/// Their keys and what they do, for the Settings page.
-pub const LIST: [(&[&[&str]], &str); 3] = [
-    (&[&["Ctrl", "Alt", "P"]], "Lecture / Pause"),
-    (&[&["Ctrl", "Alt", "←"], &["Ctrl", "Alt", "→"]], "Titre précédent / suivant"),
-    (&[&["Ctrl", "Alt", "↓"], &["Ctrl", "Alt", "↑"]], "Baisser / monter le volume"),
-];
+fn order_of(action: Action) -> Option<Order> {
+    Some(match action {
+        Action::PlayPause => Order::PlayPause,
+        Action::Previous => Order::Previous,
+        Action::Next => Order::Next,
+        Action::VolumeDown => Order::Volume(-1),
+        Action::VolumeUp => Order::Volume(1),
+        _ => return None,
+    })
+}
 
-const HOTKEYS: [(u16, Order, &str); 5] = [
-    (VK_P, Order::PlayPause, "Ctrl+Alt+P"),
-    (VK_LEFT, Order::Previous, "Ctrl+Alt+←"),
-    (VK_RIGHT, Order::Next, "Ctrl+Alt+→"),
-    (VK_DOWN, Order::Volume(-1), "Ctrl+Alt+↓"),
-    (VK_UP, Order::Volume(1), "Ctrl+Alt+↑"),
-];
+/// Windows' code of a key (the ones `Combo` allows for these shortcuts).
+fn code(key: Key) -> Option<u32> {
+    let from = |first: Key, code: u32| code + (key as u32 - first as u32);
+    Some(match key {
+        k if (Key::Num0..=Key::Num9).contains(&k) => from(Key::Num0, 0x30),
+        k if (Key::A..=Key::Z).contains(&k) => from(Key::A, 0x41),
+        k if (Key::F1..=Key::F24).contains(&k) => from(Key::F1, 0x70),
+        Key::Space => 0x20,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::End => 0x23,
+        Key::Home => 0x24,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowUp => 0x26,
+        Key::ArrowRight => 0x27,
+        Key::ArrowDown => 0x28,
+        Key::Insert => 0x2D,
+        Key::Delete => 0x2E,
+        _ => return None,
+    })
+}
 
 /// The thread that holds the shortcuts, while they are on (its id for Windows).
 static HOLDER: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
 
-/// Turns the shortcuts on or off. Answers the ones another application already holds.
-pub fn set_global(on: bool) -> Vec<&'static str> {
+/// Holds these shortcuts instead of the ones before (None: no more). Answers the ones Windows
+/// refused: another application already holds them.
+pub fn set_global(keys: Option<&Bindings>) -> Vec<String> {
     let mut holder = HOLDER.lock().unwrap();
-    if on == holder.is_some() {
-        return Vec::new();
-    }
     if let Some((id, thread)) = holder.take() {
         unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
         let _ = thread.join();
+    }
+    let keys: Vec<(Combo, Order)> = keys.iter().flat_map(|b| &b.list).filter_map(|(a, k)| Some(((*k)?, order_of(*a)?))).collect();
+    if keys.is_empty() {
         return Vec::new();
     }
     let (tx, rx) = channel();
-    let thread = thread::spawn(move || hold(&tx));
+    let thread = thread::spawn(move || hold(&keys, &tx));
     let Ok((id, taken)) = rx.recv() else { return Vec::new() };
     *holder = Some((id, thread));
     if !taken.is_empty() {
@@ -219,28 +248,49 @@ pub fn set_global(on: bool) -> Vec<&'static str> {
 }
 
 /// Windows sends the shortcuts to the thread that registered them.
-fn hold(ready: &Sender<(u32, Vec<&'static str>)>) {
+fn hold(keys: &[(Combo, Order)], ready: &Sender<(u32, Vec<String>)>) {
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         // Makes this thread's message queue, for the WM_QUIT that ends it.
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let mut taken = Vec::new();
-        for (i, (key, what, name)) in HOTKEYS.iter().enumerate() {
-            let held = if matches!(what, Order::Volume(_)) { 0 } else { MOD_NOREPEAT };
-            if RegisterHotKey(std::ptr::null_mut(), i as i32 + 1, MOD_CONTROL | MOD_ALT | held, *key as u32) == 0 {
-                taken.push(*name);
+        for (i, (combo, what)) in keys.iter().enumerate() {
+            let mut with = if matches!(what, Order::Volume(_)) { 0 } else { MOD_NOREPEAT };
+            for (held, flag) in [(combo.ctrl, MOD_CONTROL), (combo.alt, MOD_ALT), (combo.shift, MOD_SHIFT)] {
+                if held {
+                    with |= flag;
+                }
+            }
+            if !code(combo.key).is_some_and(|c| RegisterHotKey(std::ptr::null_mut(), i as i32 + 1, with, c) != 0) {
+                taken.push(combo.text());
             }
         }
         let _ = ready.send((GetCurrentThreadId(), taken));
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY
-                && let Some((_, what, _)) = msg.wParam.checked_sub(1).and_then(|i| HOTKEYS.get(i))
+                && let Some((_, what)) = msg.wParam.checked_sub(1).and_then(|i| keys.get(i))
             {
                 order(*what);
             }
         }
-        for i in 0..HOTKEYS.len() {
+        for i in 0..keys.len() {
             UnregisterHotKey(std::ptr::null_mut(), i as i32 + 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The codes of Windows, for the ends of each range and the first shortcuts.
+    #[test]
+    fn codes() {
+        for (key, c) in [(Key::Num0, 0x30), (Key::Num9, 0x39), (Key::A, 0x41), (Key::P, 0x50), (Key::Z, 0x5A), (Key::F1, 0x70), (Key::F12, 0x7B), (Key::F24, 0x87)] {
+            assert_eq!(code(key), Some(c), "{key:?}");
+        }
+        for (action, keys) in Bindings::defaults(crate::ui::shortcuts::Scope::Global).list {
+            assert!(order_of(action).is_some() && code(keys.unwrap().key).is_some(), "{action:?}");
         }
     }
 }

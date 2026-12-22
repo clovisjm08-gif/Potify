@@ -1,7 +1,8 @@
 ## MoodWave 0.4.9
 
 ### Raccourcis clavier
-- **Dans MoodWave** : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→` titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 secondes, `Ctrl+↑` / `Ctrl+↓` volume, `M` couper le son, `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` rechercher. La liste complète est dans les Réglages.
+- **Dans MoodWave** : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→` titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 secondes, `Ctrl+↑` / `Ctrl+↓` volume, `M` couper le son, `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` rechercher.
+- **À ta façon** : dans les Réglages, un clic sur un raccourci change ses touches et sa croix l'enlève. Les raccourcis et les touches multimédia se désactivent aussi d'un seul coup, et un bouton remet les touches d'origine.
 - **Touches multimédia (Windows)** : lecture/pause, suivant et précédent du clavier marchent même quand la fenêtre est cachée, aussi après une longue pause. Le panneau multimédia de Windows montre le titre et sa pochette.
 - **Depuis toutes les applications (Windows)** : en option dans les Réglages, `Ctrl+Alt+P` lecture/pause, `Ctrl+Alt+←` / `→` titre précédent/suivant et `Ctrl+Alt+↑` / `↓` volume. Désactivé au départ.
 

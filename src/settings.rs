@@ -2,6 +2,7 @@
 // The choices of the Settings page, kept in settings.json next to the player's profile, and the
 // start with the computer (Windows: the Run key of the registry; Linux: ~/.config/autostart).
 
+use crate::ui::shortcuts::{Bindings, Scope};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -28,6 +29,13 @@ pub struct Settings {
     pub auto_resume: bool,
     /// The shortcuts that work from any application (Windows, see keys.rs).
     pub global_shortcuts: bool,
+    /// The shortcuts in MoodWave's window.
+    pub app_shortcuts: bool,
+    /// The keyboard's media keys, and the media panel of Windows.
+    pub media_keys: bool,
+    /// The keys of the shortcuts, in the window and from any application.
+    pub app_keys: Bindings,
+    pub global_keys: Bindings,
 }
 
 impl Default for Settings {
@@ -43,6 +51,10 @@ impl Default for Settings {
             compact: false,
             auto_resume: false,
             global_shortcuts: false,
+            app_shortcuts: true,
+            media_keys: true,
+            app_keys: Bindings::defaults(Scope::App),
+            global_keys: Bindings::defaults(Scope::Global),
         }
     }
 }
@@ -70,6 +82,10 @@ impl Settings {
             compact: v["compact"].as_bool().unwrap_or(d.compact),
             auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
             global_shortcuts: v["global_shortcuts"].as_bool().unwrap_or(d.global_shortcuts),
+            app_shortcuts: v["app_shortcuts"].as_bool().unwrap_or(d.app_shortcuts),
+            media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
+            app_keys: Bindings::from_json(Scope::App, &v["app_keys"]),
+            global_keys: Bindings::from_json(Scope::Global, &v["global_keys"]),
         }
     }
 
@@ -85,6 +101,10 @@ impl Settings {
             "compact": self.compact,
             "auto_resume": self.auto_resume,
             "global_shortcuts": self.global_shortcuts,
+            "app_shortcuts": self.app_shortcuts,
+            "media_keys": self.media_keys,
+            "app_keys": self.app_keys.to_json(),
+            "global_keys": self.global_keys.to_json(),
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

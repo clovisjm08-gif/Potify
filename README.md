@@ -91,7 +91,7 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   activable par le bouton à côté des paroles ou dans les Réglages.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et
   redémarre dessus (Windows et Linux).
-- **Raccourcis clavier** (liste complète dans les Réglages) : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→`
+- **Raccourcis clavier** (chacun modifiable ou désactivable dans les Réglages). Au départ : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→`
   titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 s, `Ctrl+↑` / `Ctrl+↓` volume, `M` muet,
   `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` ou `Ctrl+L`
   recherche, `Alt+←` / `Alt+→` navigation. Sous Windows : touches multimédia du clavier, même fenêtre
