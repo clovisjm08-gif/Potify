@@ -1,56 +1,19 @@
-# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip and
-# the installer as the run's artifact (no release).
 name: Test build
-
 on:
   push:
-    branches: ['test/**']
-
-permissions:
-  contents: write
-
+    branches: ['bench/**']
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test
-      - run: cargo build --release
-      - name: Zip
-        shell: pwsh
+      - run: cargo test --release --no-run
+      - shell: bash
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
-          Copy-Item LICENSE dist/LICENSE
-          Copy-Item THIRD-PARTY.md dist/THIRD-PARTY.md
-          Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows-test.zip
-      - name: Installer
-        shell: pwsh
-        run: |
-          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-          if (-not $nsis) { $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
-          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          # The icon build.rs made for MoodWave.exe.
-          $icon = Get-ChildItem -Path target -Recurse -Filter potify.ico -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          $opts = @("/V2", "/DVERSION=$version", "/DDIST=$PWD\dist", "/DOUT=$PWD\MoodWave-Setup.exe")
-          if ($icon) { $opts += "/DICON=$($icon.FullName)" } else { Write-Warning "potify.ico introuvable : icône NSIS par défaut" }
-          & $nsis @opts installer/moodwave.nsi
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v6
-        with:
-          name: MoodWave-Windows-test
-          path: |
-            MoodWave-Windows-test.zip
-            MoodWave-Setup.exe
-      # Also as a pre-release (never "latest"), so the zip can be fetched without signing in.
-      - name: Pre-release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="test-${GITHUB_REF_NAME//\//-}"
-          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" MoodWave-Windows-test.zip MoodWave-Setup.exe --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."
+          for i in 1 2; do for b in none openh264 windows; do BENCH=$b cargo test --release canvas::tests::bench -- --ignored --nocapture 2>/dev/null | grep live= ; done; done
+          for b in openh264 windows; do LIVE=1 BENCH=$b cargo test --release canvas::tests::bench -- --ignored --nocapture 2>/dev/null | grep live= ; done
+      - run: cargo test --release canvas

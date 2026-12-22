@@ -316,6 +316,40 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore]
+    fn bench() {
+        let file = include_bytes!("../assets/bench.mp4").to_vec();
+        let which = std::env::var("BENCH").unwrap();
+        let live = std::env::var("LIVE").is_ok();
+        let (tx, rx) = sync_channel(1);
+        let w = which.clone();
+        let t = thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            match w.as_str() {
+                "openh264" => play(file, &tx, &stop, &|| {}),
+                #[cfg(windows)]
+                "windows" => { let v = crate::canvas_mf::Video::open(&file)?; drop(file); play_windows(v, &tx, &stop, &|| {}) }
+                _ => Ok(()),
+            }
+        });
+        if which != "none" {
+            let t0 = Instant::now();
+            for _ in 0..480 { let f = rx.recv().unwrap(); if live { thread::sleep(Duration::from_millis(31)); } drop(f); }
+            println!("{which} live={live}: 480 images en {:?}", t0.elapsed());
+        }
+        #[cfg(windows)]
+        {
+            use std::io::Write;
+            std::io::stdout().flush().unwrap();
+            let pid = std::process::id();
+            let o = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p=Get-Process -Id {pid}; 'CPU s {{0:n2}}  prive Mo {{1:n1}}  WS Mo {{2:n1}} pic prive {{3:n1}} threads {{4}}' -f $p.TotalProcessorTime.TotalSeconds, ($p.PrivateMemorySize64/1MB), ($p.WorkingSet64/1MB), ($p.PeakPagedMemorySize64/1MB), $p.Threads.Count")]).output().unwrap();
+            println!("{which} live={live}: {}", String::from_utf8_lossy(&o.stdout));
+        }
+        drop(rx);
+        let _ = t.join().unwrap();
+    }
+
     /// Decodes a real MP4 (CANVAS_TEST_MP4=file.mp4 cargo test -- --ignored).
     #[test]
     #[ignore]
