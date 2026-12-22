@@ -91,7 +91,7 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
     // smart screen, PDF), no spare processes kept warm. No graphics card either: the page is never
     // looked at but to sign in, drawn by the processor then, and what is left of the GPU process
     // runs inside the browser process instead of a process of its own. The music's decryption
-    // (Widevine) does not use the GPU. The page's JavaScript favours memory over speed (V8's
+    // (Widevine) does not use the GPU. No media keys: MoodWave answers them itself (keys.rs). The page's JavaScript favours memory over speed (V8's
     // --optimize-for-size): the page only plays music, nothing in it needs to be fast.
     let args = format!(
         "--remote-debugging-port={port} --autoplay-policy=no-user-gesture-required \
@@ -100,7 +100,7 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
          --disable-spare-renderer-for-site-per-process --no-pings --disable-breakpad \
          --disable-gpu --disable-gpu-compositing --in-process-gpu --disable-site-isolation-trials \
          --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,\
-Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppingAssistant,msEdgeCollections,SpareRendererForSitePerProcess,\
+Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,msEdgeShoppingAssistant,msEdgeCollections,SpareRendererForSitePerProcess,HardwareMediaKeyHandling,\
 IsolateOrigins,site-per-process,BackForwardCache \
          --js-flags=--optimize-for-size"
     );

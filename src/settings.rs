@@ -2,6 +2,7 @@
 // The choices of the Settings page, kept in settings.json next to the player's profile, and the
 // start with the computer (Windows: the Run key of the registry; Linux: ~/.config/autostart).
 
+use crate::ui::shortcuts::Bindings;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -26,6 +27,12 @@ pub struct Settings {
     pub compact: bool,
     /// The song of last time plays on by itself when MoodWave opens.
     pub auto_resume: bool,
+    /// The keyboard shortcuts are on.
+    pub shortcuts: bool,
+    /// The keyboard's media keys, and the media panel of Windows.
+    pub media_keys: bool,
+    /// The keys of each shortcut, and whether it works from any application.
+    pub keys: Bindings,
 }
 
 impl Default for Settings {
@@ -40,6 +47,9 @@ impl Default for Settings {
             smart_shuffle: false,
             compact: false,
             auto_resume: false,
+            shortcuts: true,
+            media_keys: true,
+            keys: Bindings::default(),
         }
     }
 }
@@ -66,6 +76,9 @@ impl Settings {
             smart_shuffle: v["smart_shuffle"].as_bool().unwrap_or(d.smart_shuffle),
             compact: v["compact"].as_bool().unwrap_or(d.compact),
             auto_resume: v["auto_resume"].as_bool().unwrap_or(d.auto_resume),
+            shortcuts: v["shortcuts"].as_bool().unwrap_or(d.shortcuts),
+            media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
+            keys: Bindings::from_json(&v["keys"]),
         }
     }
 
@@ -80,6 +93,9 @@ impl Settings {
             "smart_shuffle": self.smart_shuffle,
             "compact": self.compact,
             "auto_resume": self.auto_resume,
+            "shortcuts": self.shortcuts,
+            "media_keys": self.media_keys,
+            "keys": self.keys.to_json(),
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

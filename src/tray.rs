@@ -46,6 +46,12 @@ pub fn window_away() -> bool {
     h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h as _) == 0 || IsIconic(h as _) != 0 }
 }
 
+/// True while the window is the one in front.
+pub fn window_in_front() -> bool {
+    let h = HWND.load(Ordering::Relaxed);
+    h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize == h
+}
+
 pub fn show_window() {
     let h = HWND.load(Ordering::Relaxed);
     if h != 0 {
