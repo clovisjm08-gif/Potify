@@ -78,6 +78,9 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Paroles façon Apple Music** (bouton micro de la barre de lecture) : grandes lignes qui défilent
   avec la chanson, la ligne chantée en avant, fond dégradé aux couleurs de la pochette. Cliquer une
   ligne pour s'y rendre, molette pour parcourir, bouton (ou F11) pour le plein écran, Échap pour sortir.
+- **Paroles traduites en français** : le bouton « FR » des paroles affiche la traduction sous chaque ligne.
+  Le texte des paroles est alors envoyé à Google Traduction (adresse gratuite, sans clé, non officielle) ;
+  chaque chanson traduite est gardée sur l'ordinateur (dossier `translations`).
 - **Aperçu des paroles** dans le panneau « En cours de lecture » : la ligne chantée et les suivantes,
   sur la couleur de la pochette. Un clic ouvre les paroles en grand.
 - **Carte de paroles** : jusqu'à six lignes en image avec la pochette, à copier ou à enregistrer.
@@ -129,6 +132,7 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
 | `src/stats.rs` | statistiques d'écoute | |
 | `src/ui/share.rs` | carte de paroles en image | |
+| `src/translate.rs` | traduction française des paroles, et son cache | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
 | `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |

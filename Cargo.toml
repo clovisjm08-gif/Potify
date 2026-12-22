@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.4.9"
+version = "0.4.10"
 edition = "2024"
 description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
