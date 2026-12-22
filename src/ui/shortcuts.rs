@@ -1,11 +1,11 @@
 // MoodWave — GPL-3.0-only.
 // The keyboard shortcuts: what they do, their keys (each can be changed or taken off in the
-// Settings page, and is kept in settings.json), and their lines on that page. The ones that work
-// from any application are carried out by keys.rs (Windows).
+// Settings page, and is kept in settings.json), and their lines on that page. On Windows each one
+// can also work everywhere, whatever application is in front: keys.rs then asks Windows for it.
 
 use super::widgets::*;
 use eframe::egui::{self, Align2, Event, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// What a shortcut does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,12 @@ impl Action {
     /// Asks something of the player: only once it is ready.
     pub fn needs_player(self) -> bool {
         !matches!(self, Action::Search | Action::Back | Action::Forward)
+    }
+
+    /// Shows something in MoodWave's window: it comes to the front for it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn needs_window(self) -> bool {
+        matches!(self, Action::Lyrics | Action::Queue | Action::Search | Action::Back | Action::Forward)
     }
 
     pub fn label(self) -> &'static str {
@@ -148,19 +154,28 @@ impl Combo {
         self.caps().join("+")
     }
 
-    /// Why it can not be a shortcut, if so.
-    fn refused(self, scope: Scope) -> Option<&'static str> {
+    /// Whether another application would miss these keys: anything but Ctrl+Alt+… and F1 to F24.
+    pub fn common(self) -> bool {
+        !(self.ctrl && self.alt || self.function())
+    }
+
+    fn function(self) -> bool {
+        (Key::F1..=Key::F24).contains(&self.key) && self.key != Key::F11
+    }
+
+    /// Why it can not be a shortcut (or not one that works everywhere), if so.
+    fn refused(self, everywhere: bool) -> Option<&'static str> {
         use Key::*;
         let key = self.key;
         let letter_or_digit = key.name().len() == 1 && key.name().as_bytes()[0].is_ascii_alphanumeric();
-        let function = (F1..=F24).contains(&key) && key != F11;
+        let function = self.function();
         let moves = matches!(key, Space | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Insert | Delete | Home | End | PageUp | PageDown);
         let sign = matches!(
             key,
             Backspace | Colon | Comma | Backslash | Slash | Pipe | Questionmark | Exclamationmark | OpenBracket | CloseBracket
                 | OpenCurlyBracket | CloseCurlyBracket | Backtick | Minus | Period | Plus | Equals | Semicolon | Quote
         );
-        if !(letter_or_digit || function || moves || sign && scope == Scope::App) {
+        if !(letter_or_digit || function || moves || sign && !everywhere) {
             return Some("Cette touche ne peut pas servir de raccourci");
         }
         // Windows' own, and the window's zoom.
@@ -168,80 +183,69 @@ impl Combo {
             return Some("Ce raccourci est déjà utilisé par Windows ou par la fenêtre");
         }
         // Else the key could not be typed any more, anywhere.
-        if scope == Scope::Global && !(self.ctrl || self.alt || function) {
-            return Some("Ajoute Ctrl ou Alt : ce raccourci marche dans toutes les applications");
+        if everywhere && !(self.ctrl || self.alt || function) {
+            return Some("Ajoute Ctrl ou Alt : ce raccourci marche partout");
         }
         None
     }
 }
 
-/// Where a shortcut works.
+/// A shortcut: what it does, its keys (None: taken off), and whether it works everywhere
+/// (Windows), not only in MoodWave's window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    /// In MoodWave's window.
-    App,
-    /// From any application.
-    Global,
+pub struct Shortcut {
+    pub action: Action,
+    pub keys: Option<Combo>,
+    pub everywhere: bool,
 }
 
-/// Shortcuts and their keys (None: taken off), in the order of the Settings page.
+/// The shortcuts, in the order of the Settings page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bindings {
-    scope: Scope,
-    pub list: Vec<(Action, Option<Combo>)>,
+    pub list: Vec<Shortcut>,
+}
+
+impl Default for Bindings {
+    fn default() -> Self {
+        let keys = |ctrl, alt, shift, key| Combo { ctrl, alt, shift, key };
+        let (plain, ctrl) = (|k| keys(false, false, false, k), |k| keys(true, false, false, k));
+        let (alt, shift) = (|k| keys(false, true, false, k), |k| keys(false, false, true, k));
+        let list = [
+            (Action::PlayPause, plain(Key::Space)),
+            (Action::Previous, ctrl(Key::ArrowLeft)),
+            (Action::Next, ctrl(Key::ArrowRight)),
+            (Action::SeekBack, shift(Key::ArrowLeft)),
+            (Action::SeekForward, shift(Key::ArrowRight)),
+            (Action::VolumeDown, ctrl(Key::ArrowDown)),
+            (Action::VolumeUp, ctrl(Key::ArrowUp)),
+            (Action::Mute, plain(Key::M)),
+            (Action::Shuffle, ctrl(Key::S)),
+            (Action::Repeat, ctrl(Key::R)),
+            (Action::Like, plain(Key::L)),
+            (Action::Lyrics, plain(Key::P)),
+            (Action::Queue, plain(Key::F)),
+            (Action::Search, ctrl(Key::F)),
+            (Action::Back, alt(Key::ArrowLeft)),
+            (Action::Forward, alt(Key::ArrowRight)),
+        ];
+        Bindings { list: list.map(|(action, keys)| Shortcut { action, keys: Some(keys), everywhere: false }).into() }
+    }
 }
 
 impl Bindings {
-    pub fn defaults(scope: Scope) -> Bindings {
-        let combo = |ctrl, alt, shift, key| Some(Combo { ctrl, alt, shift, key });
-        let list = match scope {
-            Scope::App => {
-                let (plain, ctrl) = (|k| combo(false, false, false, k), |k| combo(true, false, false, k));
-                let (alt, shift) = (|k| combo(false, true, false, k), |k| combo(false, false, true, k));
-                vec![
-                    (Action::PlayPause, plain(Key::Space)),
-                    (Action::Previous, ctrl(Key::ArrowLeft)),
-                    (Action::Next, ctrl(Key::ArrowRight)),
-                    (Action::SeekBack, shift(Key::ArrowLeft)),
-                    (Action::SeekForward, shift(Key::ArrowRight)),
-                    (Action::VolumeDown, ctrl(Key::ArrowDown)),
-                    (Action::VolumeUp, ctrl(Key::ArrowUp)),
-                    (Action::Mute, plain(Key::M)),
-                    (Action::Shuffle, ctrl(Key::S)),
-                    (Action::Repeat, ctrl(Key::R)),
-                    (Action::Like, plain(Key::L)),
-                    (Action::Lyrics, plain(Key::P)),
-                    (Action::Queue, plain(Key::F)),
-                    (Action::Search, ctrl(Key::F)),
-                    (Action::Back, alt(Key::ArrowLeft)),
-                    (Action::Forward, alt(Key::ArrowRight)),
-                ]
-            }
-            Scope::Global => {
-                let both = |k| combo(true, true, false, k);
-                vec![
-                    (Action::PlayPause, both(Key::P)),
-                    (Action::Previous, both(Key::ArrowLeft)),
-                    (Action::Next, both(Key::ArrowRight)),
-                    (Action::VolumeDown, both(Key::ArrowDown)),
-                    (Action::VolumeUp, both(Key::ArrowUp)),
-                ]
-            }
-        };
-        Bindings { scope, list }
-    }
-
-    /// The saved keys; a shortcut not saved, or saved wrong, has its first keys.
-    pub fn from_json(scope: Scope, v: &Value) -> Bindings {
-        let mut b = Bindings::defaults(scope);
-        for (action, keys) in &mut b.list {
-            match &v[action.id()] {
-                Value::String(s) => {
-                    if let Some(c) = Combo::read(s).filter(|c| c.refused(scope).is_none()) {
-                        *keys = Some(c);
+    /// The saved shortcuts; one not saved, or saved wrong, is as at first.
+    pub fn from_json(v: &Value) -> Bindings {
+        let mut b = Bindings::default();
+        for s in &mut b.list {
+            let v = &v[s.action.id()];
+            let everywhere = v["everywhere"] == true;
+            match &v["keys"] {
+                Value::String(k) => {
+                    if let Some(c) = Combo::read(k).filter(|c| c.refused(everywhere).is_none()) {
+                        *s = Shortcut { keys: Some(c), everywhere, ..*s };
                     }
                 }
-                Value::Bool(false) => *keys = None,
+                Value::Bool(false) => s.keys = None,
                 _ => {}
             }
         }
@@ -249,33 +253,56 @@ impl Bindings {
     }
 
     pub fn to_json(&self) -> Value {
-        let map: Map<String, Value> = self.list.iter().map(|(a, k)| (a.id().to_owned(), k.map_or(Value::Bool(false), |c| c.write().into()))).collect();
+        let keys = |s: &Shortcut| s.keys.map_or(Value::Bool(false), |c| c.write().into());
+        let map: Map<String, Value> = self.list.iter().map(|s| (s.action.id().to_owned(), json!({"keys": keys(s), "everywhere": s.everywhere}))).collect();
         Value::Object(map)
     }
 
     /// Gives `action` these keys, or none. Another shortcut that had them loses them, and is
     /// answered; the error says why the keys are refused.
     pub fn set(&mut self, action: Action, keys: Option<Combo>) -> Result<Option<Action>, &'static str> {
-        if let Some(why) = keys.and_then(|c| c.refused(self.scope)) {
+        let everywhere = self.list.iter().any(|s| s.action == action && s.everywhere);
+        if let Some(why) = keys.and_then(|c| c.refused(everywhere)) {
             return Err(why);
         }
         let mut robbed = None;
-        for (a, k) in &mut self.list {
-            if *a == action {
-                *k = keys;
-            } else if keys.is_some() && *k == keys {
-                *k = None;
-                robbed = Some(*a);
+        for s in &mut self.list {
+            if s.action == action {
+                *s = Shortcut { keys, everywhere: everywhere && keys.is_some(), ..*s };
+            } else if keys.is_some() && s.keys == keys {
+                *s = Shortcut { keys: None, everywhere: false, ..*s };
+                robbed = Some(s.action);
             }
         }
         Ok(robbed)
     }
 
+    /// Makes a shortcut work everywhere, or only in MoodWave. Keys that write something (a letter,
+    /// Espace) get Ctrl+Alt too, else they could not be typed any more. Answers its keys.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_everywhere(&mut self, action: Action, on: bool) -> Result<Combo, &'static str> {
+        let i = self.list.iter().position(|s| s.action == action).ok_or("Raccourci inconnu")?;
+        let mut keys = self.list[i].keys.ok_or("Choisis d'abord une touche")?;
+        if on {
+            if !(keys.ctrl || keys.alt || keys.function()) {
+                keys = Combo { ctrl: true, alt: true, ..keys };
+            }
+            if let Some(why) = keys.refused(true) {
+                return Err(why);
+            }
+            if self.list.iter().any(|s| s.action != action && s.keys == Some(keys)) {
+                return Err("Avec Ctrl+Alt, ces touches servent déjà : choisis-en d'autres d'abord");
+            }
+        }
+        self.list[i] = Shortcut { action, keys: Some(keys), everywhere: on };
+        Ok(keys)
+    }
+
     fn find(&self, pressed: Combo) -> Option<Action> {
-        let found = self.list.iter().find(|(_, k)| *k == Some(pressed)).map(|(a, _)| *a);
+        let found = self.list.iter().find(|s| s.keys == Some(pressed)).map(|s| s.action);
         // Ctrl+L searches too, as it always did, until the search's keys are changed.
         let ctrl = |key| Some(Combo { ctrl: true, alt: false, shift: false, key });
-        found.or_else(|| (Some(pressed) == ctrl(Key::L) && self.list.contains(&(Action::Search, ctrl(Key::F)))).then_some(Action::Search))
+        found.or_else(|| (Some(pressed) == ctrl(Key::L) && self.list.iter().any(|s| s.action == Action::Search && s.keys == ctrl(Key::F))).then_some(Action::Search))
     }
 
     /// The shortcuts pressed in these events, and whether each is a key held down. While a text
@@ -323,11 +350,14 @@ pub enum Click {
     Change,
     /// No keys any more.
     Remove,
+    /// Works everywhere, or only in MoodWave.
+    Everywhere,
 }
 
 /// A line of the Settings page: what the shortcut does on the left; on the right its keys, which
-/// a click changes, and a cross that takes them off.
-pub fn row(ui: &mut Ui, id: egui::Id, label: &str, keys: Option<Combo>, choosing: bool, on: bool) -> Option<Click> {
+/// a click changes, « Partout » (Windows), and a cross that takes them off.
+pub fn row(ui: &mut Ui, s: &Shortcut, choosing: bool, on: bool) -> Option<Click> {
+    let (id, keys) = (egui::Id::unique(("shortcut", s.action.id())), s.keys);
     let visible = ui.clip_rect().right() - ui.cursor().left() - 32.0;
     let w = ui.available_width().min(visible).clamp(320.0, 720.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
@@ -345,7 +375,25 @@ pub fn row(ui: &mut Ui, id: egui::Id, label: &str, keys: Option<Combo>, choosing
     }
 
     let font = FontId::proportional(12.0);
-    let right = cross.left() - 8.0;
+    let mut right = cross.left() - 8.0;
+    if cfg!(windows) || cfg!(test) {
+        let chip = Rect::from_min_max(pos2(right - 62.0, y - 11.0), pos2(right, y + 11.0));
+        right = chip.left() - 12.0;
+        if keys.is_some() && !choosing {
+            let r = ui.interact(chip, id.with("everywhere"), Sense::click());
+            let (fill, ink) = match (s.everywhere, on) {
+                (true, true) => (accent(), on_accent()),
+                (true, false) => (elevated(), color),
+                _ => (egui::Color32::TRANSPARENT, if r.hovered() { TEXT } else { DIM }),
+            };
+            ui.painter().rect(chip, 11.0, fill, egui::Stroke::new(1.0, if s.everywhere { fill } else { ink }), egui::StrokeKind::Inside);
+            ui.painter().text(chip.center(), Align2::CENTER_CENTER, "Partout", font.clone(), ink);
+            let tip = if s.everywhere { "Marche dans toutes les applications (clic : seulement dans MoodWave)" } else { "Marche seulement dans MoodWave (clic : dans toutes les applications)" };
+            if r.on_hover_text(tip).clicked() {
+                click = Some(Click::Everywhere);
+            }
+        }
+    }
     let caps = keys.map(Combo::caps).unwrap_or_default();
     let galleys: Vec<_> = if choosing {
         vec![ui.painter().layout_no_wrap("Appuie sur les touches…".to_owned(), font, accent())]
@@ -369,7 +417,7 @@ pub fn row(ui: &mut Ui, id: egui::Id, label: &str, keys: Option<Combo>, choosing
     if r.on_hover_text(if choosing { "Échap pour annuler" } else { "Changer les touches" }).clicked() {
         click = Some(Click::Change);
     }
-    name(ui, rect, label, color, zone.left());
+    name(ui, rect, s.action.label(), color, zone.left());
     click
 }
 
@@ -405,7 +453,7 @@ mod tests {
 
     #[test]
     fn exact_modifiers() {
-        let b = Bindings::defaults(Scope::App);
+        let b = Bindings::default();
         assert_eq!(press(&b, Key::Space, NONE), Some(Action::PlayPause));
         assert_eq!(press(&b, Key::ArrowRight, CTRL), Some(Action::Next));
         assert_eq!(press(&b, Key::ArrowRight, Modifiers::SHIFT), Some(Action::SeekForward));
@@ -419,7 +467,7 @@ mod tests {
 
     #[test]
     fn held_keys_and_typing() {
-        let b = Bindings::defaults(Scope::App);
+        let b = Bindings::default();
         assert_eq!(b.pressed(&event(Key::Space, NONE, true), false), []);
         assert_eq!(b.pressed(&event(Key::ArrowUp, CTRL, true), false), [(Action::VolumeUp, true)]);
         assert_eq!(b.pressed(&event(Key::M, NONE, false), true), []);
@@ -435,49 +483,62 @@ mod tests {
     /// The first keys are allowed, used once, and saved as they are.
     #[test]
     fn defaults_are_sound() {
-        for scope in [Scope::App, Scope::Global] {
-            let b = Bindings::defaults(scope);
-            for (i, (a, k)) in b.list.iter().enumerate() {
-                let k = k.unwrap();
-                assert_eq!(k.refused(scope), None, "{a:?}");
-                assert_eq!(Combo::read(&k.write()), Some(k));
-                assert!(b.list[i + 1..].iter().all(|(_, o)| *o != Some(k)), "{a:?}");
-            }
-            assert_eq!(Bindings::from_json(scope, &Value::Null), b);
+        let b = Bindings::default();
+        for (i, s) in b.list.iter().enumerate() {
+            let k = s.keys.unwrap();
+            assert_eq!(k.refused(false), None, "{:?}", s.action);
+            assert_eq!(Combo::read(&k.write()), Some(k));
+            assert!(b.list[i + 1..].iter().all(|o| o.keys != Some(k)), "{:?}", s.action);
         }
+        assert_eq!(Bindings::from_json(&Value::Null), b);
     }
 
     #[test]
     fn changed_and_saved() {
-        let mut b = Bindings::defaults(Scope::App);
+        let mut b = Bindings::default();
         // M goes from the sound to the lyrics.
         assert_eq!(b.set(Action::Lyrics, Some(Combo::of(Key::M, NONE))), Ok(Some(Action::Mute)));
         assert_eq!(b.set(Action::Like, None), Ok(None));
+        b.set_everywhere(Action::Next, true).unwrap();
         assert_eq!(press(&b, Key::M, NONE), Some(Action::Lyrics));
         assert_eq!(press(&b, Key::P, NONE), None);
         assert_eq!(press(&b, Key::L, NONE), None);
-        assert_eq!(Bindings::from_json(Scope::App, &b.to_json()), b);
+        assert_eq!(Bindings::from_json(&b.to_json()), b);
         // A broken file: the first keys.
-        let broken = serde_json::json!({"mute": "Ctrl+Nothing", "like": 3, "queue": "Escape"});
-        assert_eq!(Bindings::from_json(Scope::App, &broken), Bindings::defaults(Scope::App));
+        let broken = json!({"mute": {"keys": "Ctrl+Nothing"}, "like": 3, "queue": {"keys": "Escape"}, "lyrics": {"keys": "P", "everywhere": true}});
+        assert_eq!(Bindings::from_json(&broken), Bindings::default());
+    }
+
+    /// Each shortcut can work everywhere; what is typed never is a shortcut there.
+    #[test]
+    fn everywhere() {
+        let mut b = Bindings::default();
+        for s in Bindings::default().list {
+            let first = s.keys.unwrap();
+            let k = b.set_everywhere(s.action, true).unwrap();
+            assert!(k.ctrl || k.alt, "{:?}", s.action);
+            assert_eq!(k == first, first.ctrl || first.alt, "{:?}", s.action);
+        }
+        assert_eq!(Bindings::from_json(&b.to_json()), b);
+        assert!(b.set(Action::Next, Some(Combo::of(Key::N, NONE))).is_err());
+        assert!(b.set(Action::Next, Some(Combo::of(Key::N, Modifiers::SHIFT))).is_err());
+        assert!(b.set(Action::Next, Some(Combo::of(Key::F9, NONE))).is_ok());
+        // Back in MoodWave only: any key again. Taken off: not everywhere any more.
+        b.set_everywhere(Action::Next, false).unwrap();
+        assert!(b.set(Action::Next, Some(Combo::of(Key::N, NONE))).is_ok());
+        b.set(Action::Mute, None).unwrap();
+        assert!(b.list.iter().all(|s| s.action != Action::Mute || !s.everywhere));
+        assert!(b.set_everywhere(Action::Mute, true).is_err());
     }
 
     #[test]
     fn refused_keys() {
-        let mut app = Bindings::defaults(Scope::App);
-        let mut global = Bindings::defaults(Scope::Global);
+        let mut b = Bindings::default();
         for k in [Key::Tab, Key::Enter, Key::F11, Key::MediaPlayPause] {
-            assert!(app.set(Action::Mute, Some(Combo::of(k, NONE))).is_err(), "{k:?}");
+            assert!(b.set(Action::Mute, Some(Combo::of(k, NONE))).is_err(), "{k:?}");
         }
-        assert!(app.set(Action::Mute, Some(Combo::of(Key::F4, Modifiers::ALT))).is_err());
-        assert!(global.set(Action::Next, Some(Combo::of(Key::N, NONE))).is_err());
-        assert!(global.set(Action::Next, Some(Combo::of(Key::N, Modifiers::SHIFT))).is_err());
-        assert!(global.set(Action::Next, Some(Combo::of(Key::F9, NONE))).is_ok());
-        assert_eq!((app, global), (Bindings::defaults(Scope::App), {
-            let mut g = Bindings::defaults(Scope::Global);
-            g.set(Action::Next, Some(Combo::of(Key::F9, NONE))).unwrap();
-            g
-        }));
+        assert!(b.set(Action::Mute, Some(Combo::of(Key::F4, Modifiers::ALT))).is_err());
+        assert_eq!(b, Bindings::default());
     }
 
     #[test]

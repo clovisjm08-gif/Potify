@@ -6,9 +6,8 @@
 //   (System Media Transport Controls). Windows gives the keys to the last application that
 //   played, so a video elsewhere keeps its own. The Web Player's session is turned off
 //   (webhost.rs): it stopped answering once the player was frozen, after a long pause.
-// - Shortcuts from any application (Settings → Raccourcis clavier), off until asked for.
-//
-// A hidden window gets no frames from eframe: as the clock's icon, this acts on its own.
+// - The shortcuts set to work everywhere (Settings → Raccourcis clavier, « Partout »): Windows
+//   sends them here, and the app carries them out as its own (its `logic` also runs while hidden).
 
 use crate::models::PlayerState;
 use crate::spotify::Spotify;
@@ -19,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use windows::Foundation::{TypedEventHandler, Uri};
 use windows::Media::{
     MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls, SystemMediaTransportControlsButton,
@@ -38,11 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE,
 enum Order {
     Play,
     Pause,
-    PlayPause,
     Next,
     Previous,
-    /// Notches of 5 %.
-    Volume(i32),
 }
 
 static ORDERS: OnceLock<Sender<Order>> = OnceLock::new();
@@ -58,14 +55,13 @@ fn order(o: Order) {
     }
 }
 
-/// Starts the media session of the window `hwnd` (on its thread). `on_volume` is told each volume
-/// set from here.
-pub fn install(hwnd: isize, spotify: Arc<Spotify>, on_volume: impl Fn(f32) + Send + 'static) {
+/// Starts the media session of the window `hwnd` (on its thread).
+pub fn install(hwnd: isize, spotify: Arc<Spotify>) {
     let (tx, rx) = channel();
     if ORDERS.set(tx).is_err() {
         return;
     }
-    thread::spawn(move || obey(&spotify, &rx, on_volume));
+    thread::spawn(move || obey(&spotify, &rx));
     match session(hwnd) {
         Ok(s) => {
             let _ = SESSION.set(s);
@@ -76,35 +72,14 @@ pub fn install(hwnd: isize, spotify: Arc<Spotify>, on_volume: impl Fn(f32) + Sen
 }
 
 /// Carries the orders out, one after the other.
-fn obey(spotify: &Arc<Spotify>, rx: &Receiver<Order>, on_volume: impl Fn(f32)) {
-    let mut waiting = None;
-    while let Some(o) = waiting.take().or_else(|| rx.recv().ok()) {
+fn obey(spotify: &Arc<Spotify>, rx: &Receiver<Order>) {
+    for o in rx {
         let command = |method: &str| spotify.command(method, json!({})).map(|_| ());
         let r = match o {
-            Order::PlayPause if !spotify.bridge.is_paused() => command("player.pause"),
-            Order::Play | Order::PlayPause => spotify.resume(),
+            Order::Play => spotify.resume(),
             Order::Pause => command("player.pause"),
             Order::Next => command("player.next"),
             Order::Previous => command("player.previous"),
-            Order::Volume(mut notches) => {
-                // A key held down: the notches that came meanwhile go in one change.
-                while let Ok(next) = rx.try_recv() {
-                    match next {
-                        Order::Volume(n) => notches += n,
-                        other => {
-                            waiting = Some(other);
-                            break;
-                        }
-                    }
-                }
-                spotify.command("volume.get", json!({})).and_then(|v| {
-                    let now = v.as_f64().ok_or("volume inconnu")? as f32;
-                    let level = (now + notches as f32 * 0.05).clamp(0.0, 1.0);
-                    spotify.command("volume.set", json!({"level": level}))?;
-                    on_volume(level);
-                    Ok(())
-                })
-            }
         };
         if let Err(e) = r {
             crate::log::log(&format!("touche {o:?} : {e}"));
@@ -189,15 +164,12 @@ fn show_in(s: &SystemMediaTransportControls, state: &PlayerState) -> windows::co
 
 // --- The shortcuts from any application ----------------------------------------------------------
 
-fn order_of(action: Action) -> Option<Order> {
-    Some(match action {
-        Action::PlayPause => Order::PlayPause,
-        Action::Previous => Order::Previous,
-        Action::Next => Order::Next,
-        Action::VolumeDown => Order::Volume(-1),
-        Action::VolumeUp => Order::Volume(1),
-        _ => return None,
-    })
+/// What a shortcut pressed does (set once, at the start).
+static ON_HOTKEY: OnceLock<Box<dyn Fn(Action) + Send + Sync>> = OnceLock::new();
+
+/// `f` is called for each shortcut pressed, from another thread.
+pub fn on_hotkey(f: impl Fn(Action) + Send + Sync + 'static) {
+    let _ = ON_HOTKEY.set(Box::new(f));
 }
 
 /// Windows' code of a key (the ones `Combo` allows for these shortcuts).
@@ -225,7 +197,7 @@ fn code(key: Key) -> Option<u32> {
 /// The thread that holds the shortcuts, while they are on (its id for Windows).
 static HOLDER: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
 
-/// Holds these shortcuts instead of the ones before (None: no more). Answers the ones Windows
+/// Holds the shortcuts of these that work everywhere, instead of the ones before (None: no more). Answers the ones Windows
 /// refused: another application already holds them.
 pub fn set_global(keys: Option<&Bindings>) -> Vec<String> {
     let mut holder = HOLDER.lock().unwrap();
@@ -233,7 +205,7 @@ pub fn set_global(keys: Option<&Bindings>) -> Vec<String> {
         unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
         let _ = thread.join();
     }
-    let keys: Vec<(Combo, Order)> = keys.iter().flat_map(|b| &b.list).filter_map(|(a, k)| Some(((*k)?, order_of(*a)?))).collect();
+    let keys: Vec<(Combo, Action)> = keys.iter().flat_map(|b| &b.list).filter(|s| s.everywhere).filter_map(|s| Some((s.keys?, s.action))).collect();
     if keys.is_empty() {
         return Vec::new();
     }
@@ -248,14 +220,14 @@ pub fn set_global(keys: Option<&Bindings>) -> Vec<String> {
 }
 
 /// Windows sends the shortcuts to the thread that registered them.
-fn hold(keys: &[(Combo, Order)], ready: &Sender<(u32, Vec<String>)>) {
+fn hold(keys: &[(Combo, Action)], ready: &Sender<(u32, Vec<String>)>) {
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         // Makes this thread's message queue, for the WM_QUIT that ends it.
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let mut taken = Vec::new();
         for (i, (combo, what)) in keys.iter().enumerate() {
-            let mut with = if matches!(what, Order::Volume(_)) { 0 } else { MOD_NOREPEAT };
+            let mut with = if what.repeats() { 0 } else { MOD_NOREPEAT };
             for (held, flag) in [(combo.ctrl, MOD_CONTROL), (combo.alt, MOD_ALT), (combo.shift, MOD_SHIFT)] {
                 if held {
                     with |= flag;
@@ -266,11 +238,19 @@ fn hold(keys: &[(Combo, Order)], ready: &Sender<(u32, Vec<String>)>) {
             }
         }
         let _ = ready.send((GetCurrentThreadId(), taken));
+        // A key held down: ten times a second at most.
+        let mut last: Option<Instant> = None;
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY
                 && let Some((_, what)) = msg.wParam.checked_sub(1).and_then(|i| keys.get(i))
             {
-                order(*what);
+                if what.repeats() && last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+                    continue;
+                }
+                last = Some(Instant::now());
+                if let Some(f) = ON_HOTKEY.get() {
+                    f(*what);
+                }
             }
         }
         for i in 0..keys.len() {
@@ -289,8 +269,8 @@ mod tests {
         for (key, c) in [(Key::Num0, 0x30), (Key::Num9, 0x39), (Key::A, 0x41), (Key::P, 0x50), (Key::Z, 0x5A), (Key::F1, 0x70), (Key::F12, 0x7B), (Key::F24, 0x87)] {
             assert_eq!(code(key), Some(c), "{key:?}");
         }
-        for (action, keys) in Bindings::defaults(crate::ui::shortcuts::Scope::Global).list {
-            assert!(order_of(action).is_some() && code(keys.unwrap().key).is_some(), "{action:?}");
+        for s in Bindings::default().list {
+            assert!(code(s.keys.unwrap().key).is_some(), "{:?}", s.action);
         }
     }
 }

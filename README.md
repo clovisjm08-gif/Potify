@@ -95,7 +95,7 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 s, `Ctrl+↑` / `Ctrl+↓` volume, `M` muet,
   `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` ou `Ctrl+L`
   recherche, `Alt+←` / `Alt+→` navigation. Sous Windows : touches multimédia du clavier, même fenêtre
-  cachée, et en option `Ctrl+Alt+P`, `Ctrl+Alt+flèches` depuis toutes les applications.
+  cachée, et un bouton « Partout » sur chaque raccourci pour qu'il marche dans toutes les applications.
 
 ## Prérequis
 

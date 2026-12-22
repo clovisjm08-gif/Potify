@@ -4,7 +4,7 @@
 
 use super::lyrics_card::{has_words, lyrics_card};
 use super::share::{self, Share};
-use super::shortcuts::{self, Action, Bindings, Capture, Click, Combo, Scope};
+use super::shortcuts::{self, Action, Bindings, Capture, Click, Combo, Shortcut};
 use super::widgets::*;
 use crate::bridge::{Bridge, PageEvent};
 use crate::models::*;
@@ -268,7 +268,10 @@ pub struct PotifyApp {
     /// When a key held down last moved the volume or the song.
     held_at: Option<Instant>,
     /// The shortcut whose new keys are being chosen (Settings page).
-    choosing: Option<(Scope, Action)>,
+    choosing: Option<Action>,
+    /// The shortcuts that work everywhere, pressed.
+    #[cfg(windows)]
+    hotkeys: Option<Receiver<Action>>,
     /// The sound outputs (id, name) and the one chosen, read when the output menu opens.
     outputs: Vec<(String, String)>,
     output: String,
@@ -396,6 +399,8 @@ impl PotifyApp {
             volume_before_mute: 1.0,
             held_at: None,
             choosing: None,
+            #[cfg(windows)]
+            hotkeys: None,
             outputs: Vec::new(),
             output: "default".into(),
             devices: Vec::new(),
@@ -460,11 +465,14 @@ impl PotifyApp {
                     wake.request_repaint();
                 });
                 app.thumbs = Some(rx);
-                let (tx, wake) = (app.tx.clone(), app.ctx.clone());
-                crate::keys::install(w.hwnd.get(), spotify.clone(), move |v| {
-                    let _ = tx.send(Msg::Volume(v));
+                crate::keys::install(w.hwnd.get(), spotify.clone());
+                let (tx, rx) = channel();
+                let wake = app.ctx.clone();
+                crate::keys::on_hotkey(move |a| {
+                    let _ = tx.send(a);
                     wake.request_repaint();
                 });
+                app.hotkeys = Some(rx);
                 crate::keys::set_media_keys(app.settings.media_keys, None);
                 app.hold_global();
             }
@@ -1493,8 +1501,8 @@ impl PotifyApp {
     fn keyboard(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
         self.choose_shortcut(ctx);
-        let on = self.settings.app_shortcuts;
-        let pressed = if on { ctx.input(|i| self.settings.app_keys.pressed(&i.events, typing)) } else { Vec::new() };
+        let on = self.settings.shortcuts;
+        let pressed = if on { ctx.input(|i| self.settings.keys.pressed(&i.events, typing)) } else { Vec::new() };
         for (action, held) in pressed {
             if self.dialog.is_some() || self.share.is_some() || action.needs_player() && self.status != Status::Ready {
                 continue;
@@ -1517,6 +1525,26 @@ impl PotifyApp {
         }
         if self.lyrics_full && !typing && ctx.input(|i| i.key_pressed(Key::F11)) {
             self.set_lyrics_fullscreen(ctx, !self.lyrics_fullscreen);
+        }
+    }
+
+    /// The shortcuts that work everywhere: also while the window is hidden by the clock.
+    #[cfg(windows)]
+    fn hotkeys_pressed(&mut self, ctx: &egui::Context) {
+        let pressed: Vec<Action> = self.hotkeys.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
+        for action in pressed {
+            if action.needs_player() && self.status != Status::Ready {
+                continue;
+            }
+            // Already open and in front, they close; else they open.
+            let front = crate::tray::window_in_front();
+            if action.needs_window() && !front {
+                crate::tray::show_window();
+                if action == Action::Lyrics && self.lyrics_full || action == Action::Queue && self.side == Side::Queue {
+                    continue;
+                }
+            }
+            self.act(ctx, action);
         }
     }
 
@@ -1642,6 +1670,7 @@ impl eframe::App for PotifyApp {
                     crate::thumbbar::Thumb::Next => self.skip(true),
                 }
             }
+            self.hotkeys_pressed(_ctx);
             crate::thumbbar::set_playing(self.is_playing());
         }
     }
@@ -4604,72 +4633,57 @@ impl PotifyApp {
 }
 
 impl PotifyApp {
-    /// Settings → Raccourcis clavier: each one's keys, changed by a click, and what turns them off.
+    /// Settings → Raccourcis clavier: each one's keys and where it works, and what turns them off.
     fn shortcut_settings(&mut self, ui: &mut Ui) {
         settings_section(ui, "Raccourcis clavier");
-        let mut on = self.settings.app_shortcuts;
-        if setting_row(ui, "Raccourcis dans MoodWave", TEXT, "Clique sur les touches d'un raccourci pour les changer, ou sur sa croix pour l'enlever.", |ui| switch(ui, &mut on, true).changed()) {
-            self.settings.app_shortcuts = on;
+        let mut on = self.settings.shortcuts;
+        let hint = if cfg!(windows) {
+            "Clique sur les touches d'un raccourci pour les changer, ou sur sa croix pour l'enlever. «\u{a0}Partout\u{a0}» le fait marcher par-dessus toutes les applications, même quand MoodWave est caché."
+        } else {
+            "Clique sur les touches d'un raccourci pour les changer, ou sur sa croix pour l'enlever."
+        };
+        if setting_row(ui, "Activer les raccourcis", TEXT, hint, |ui| switch(ui, &mut on, true).changed()) {
+            self.settings.shortcuts = on;
             self.settings.save();
+            self.hold_global();
         }
-        self.shortcut_list(ui, Scope::App, on);
+        for s in self.settings.keys.list.clone() {
+            let choosing = self.choosing == Some(s.action);
+            match shortcuts::row(ui, &s, choosing, on) {
+                Some(Click::Change) => {
+                    self.choosing = (!choosing).then_some(s.action);
+                    self.hold_global();
+                }
+                Some(Click::Remove) => self.set_shortcut(s.action, None),
+                Some(Click::Everywhere) => self.set_everywhere(&s),
+                None => {}
+            }
+        }
         shortcuts::fixed_row(ui, "Paroles en plein écran (paroles ouvertes)", "F11");
         shortcuts::fixed_row(ui, "Fermer les paroles", "Échap");
+        ui.add_space(12.0);
+        if setting_row(ui, "Rétablir les touches d'origine", TEXT, "", |ui| {
+            ui.add(egui::Button::new(RichText::new("Rétablir").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
+        }) {
+            self.choosing = None;
+            self.settings.keys = Bindings::default();
+            self.settings.save();
+            self.hold_global();
+            self.toast("Raccourcis d'origine rétablis");
+        }
         #[cfg(windows)]
         {
-            ui.add_space(20.0);
             let mut media = self.settings.media_keys;
             if setting_row(ui, "Touches multimédia du clavier", TEXT, "Lecture, suivant et précédent, même quand MoodWave est caché. Montre aussi le titre dans le panneau multimédia de Windows.", |ui| switch(ui, &mut media, true).changed()) {
                 self.settings.media_keys = media;
                 self.settings.save();
                 crate::keys::set_media_keys(media, self.spotify.bridge.state().as_ref());
             }
-            ui.add_space(8.0);
-            let mut on = self.settings.global_shortcuts;
-            if setting_row(ui, "Raccourcis depuis toutes les applications", TEXT, "Ils marchent même quand MoodWave est caché, et prennent alors la place des mêmes raccourcis ailleurs.", |ui| switch(ui, &mut on, true).changed()) {
-                self.settings.global_shortcuts = on;
-                self.settings.save();
-                self.hold_global();
-            }
-            self.shortcut_list(ui, Scope::Global, on);
-        }
-        ui.add_space(12.0);
-        if setting_row(ui, "Rétablir les touches d'origine", TEXT, "", |ui| {
-            ui.add(egui::Button::new(RichText::new("Rétablir").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
-        }) {
-            self.choosing = None;
-            self.settings.app_keys = Bindings::defaults(Scope::App);
-            self.settings.global_keys = Bindings::defaults(Scope::Global);
-            self.settings.save();
-            self.hold_global();
-            self.toast("Raccourcis d'origine rétablis");
         }
     }
 
-    fn shortcut_list(&mut self, ui: &mut Ui, scope: Scope, on: bool) {
-        let list = self.bindings(scope).list.clone();
-        for (action, keys) in list {
-            let choosing = self.choosing == Some((scope, action));
-            match shortcuts::row(ui, egui::Id::unique(("shortcut", scope == Scope::Global, action.label())), action.label(), keys, choosing, on) {
-                Some(Click::Change) => {
-                    self.choosing = (!choosing).then_some((scope, action));
-                    self.hold_global();
-                }
-                Some(Click::Remove) => self.set_shortcut(scope, action, None),
-                None => {}
-            }
-        }
-    }
-
-    fn bindings(&mut self, scope: Scope) -> &mut Bindings {
-        match scope {
-            Scope::App => &mut self.settings.app_keys,
-            Scope::Global => &mut self.settings.global_keys,
-        }
-    }
-
-    fn set_shortcut(&mut self, scope: Scope, action: Action, keys: Option<Combo>) {
-        match self.bindings(scope).set(action, keys) {
+    fn set_shortcut(&mut self, action: Action, keys: Option<Combo>) {
+        match self.settings.keys.set(action, keys) {
             Ok(robbed) => {
                 self.choosing = None;
                 self.settings.save();
@@ -4683,9 +4697,25 @@ impl PotifyApp {
         }
     }
 
+    /// « Partout » clicked on a shortcut.
+    fn set_everywhere(&mut self, s: &Shortcut) {
+        match self.settings.keys.set_everywhere(s.action, !s.everywhere) {
+            Ok(keys) => {
+                self.settings.save();
+                if s.keys != Some(keys) {
+                    self.toast(format!("« {} » devient {}, pour que tu puisses toujours écrire ailleurs", s.action.label(), keys.text()));
+                } else if !s.everywhere && keys.common() {
+                    self.toast(format!("{} ne marchera plus dans les autres applications tant que « Partout » est activé", keys.text()));
+                }
+                self.hold_global();
+            }
+            Err(why) => self.toast(why),
+        }
+    }
+
     /// While new keys are chosen, a key press goes to them and nowhere else.
     fn choose_shortcut(&mut self, ctx: &egui::Context) {
-        let Some((scope, action)) = self.choosing else { return };
+        let Some(action) = self.choosing else { return };
         if self.route != Route::Settings || self.lyrics_full || self.dialog.is_some() || !ctx.input(|i| i.focused) {
             self.choosing = None;
             self.hold_global();
@@ -4698,7 +4728,7 @@ impl PotifyApp {
             keys
         });
         match shortcuts::capture(&events) {
-            Some(Capture::Keys(k)) => self.set_shortcut(scope, action, Some(k)),
+            Some(Capture::Keys(k)) => self.set_shortcut(action, Some(k)),
             Some(Capture::Cancelled) => {
                 self.choosing = None;
                 self.hold_global();
@@ -4707,13 +4737,13 @@ impl PotifyApp {
         }
     }
 
-    /// Asks Windows for the shortcuts from any application, as the settings say. None while new
+    /// Asks Windows for the shortcuts that work everywhere. None while new
     /// keys are chosen: Windows would keep them from the window.
     fn hold_global(&mut self) {
         #[cfg(windows)]
         {
-            let on = self.settings.global_shortcuts && self.choosing.is_none();
-            let taken = crate::keys::set_global(on.then_some(&self.settings.global_keys));
+            let on = self.settings.shortcuts && self.choosing.is_none();
+            let taken = crate::keys::set_global(on.then_some(&self.settings.keys));
             if !taken.is_empty() {
                 self.toast(format!("Déjà pris par une autre application : {}", taken.join(", ")));
             }
