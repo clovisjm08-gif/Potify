@@ -98,6 +98,7 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   activable par le bouton à côté des paroles ou dans les Réglages.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et
   redémarre dessus (Windows et Linux).
+- **Pochettes gardées sur l'ordinateur** (dossier `covers`, 120 Mo au maximum) : elles ne sont téléchargées qu'une fois.
 - **Raccourcis clavier** (chacun modifiable ou désactivable dans les Réglages). Au départ : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→`
   titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 s, `Ctrl+↑` / `Ctrl+↓` volume, `M` muet,
   `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` ou `Ctrl+L`
@@ -139,6 +140,8 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/translate.rs` | traduction française des paroles, et son cache | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
+| `src/covers.rs` | pochettes gardées sur le disque | adapté de Rustify |
+| `src/canvas.rs`, `src/canvas_mf.rs` | vidéo Canvas (décodée par Windows, sinon OpenH264) | adapté de Rustify |
 | `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |
 | `src/tray.rs` | icône de la zone de notification (Windows) | — |
 
@@ -160,6 +163,8 @@ sous GPL-3.0 avec son code source complet et garder ces crédits :
   code porté ;
 - [Orpheon](https://github.com/kota-zo/Orpheon), [Revera](https://github.com/caruno-git/Revera) ;
 - [Potify](https://github.com/amorish/Potify) ;
+- [Rustify](https://github.com/Davidonchik/rustify) (MIT) — décodage du Canvas par Windows, rangement des
+  pochettes sur le disque (voir `THIRD-PARTY.md`) ;
 - police [Figtree](https://github.com/erikdkennedy/figtree) (SIL Open Font License 1.1,
   `assets/fonts/OFL.txt`).
 

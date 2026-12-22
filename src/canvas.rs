@@ -310,7 +310,7 @@ mod tests {
         let ours = two_loops(|tx, stop| play(SMALL.to_vec(), tx, stop, &|| {}));
         let theirs = two_loops(|tx, stop| play_windows(crate::canvas_mf::Video::open(SMALL)?, tx, stop, &|| {}));
         for (n, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-            assert_eq!(a.image.size(), b.image.size());
+            assert_eq!(a.image.resolution(), b.image.resolution());
             let gap = a.image.pixels().iter().zip(b.image.pixels()).map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap()).max().unwrap();
             assert!(gap <= 2, "image {n} : écart {gap}");
         }

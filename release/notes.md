@@ -1,6 +1,14 @@
-## MoodWave 0.5.1
+## MoodWave 0.5.2
 
-### Plus rapide et plus léger
+### Plus natif
+- **Pochettes gardées sur l'ordinateur** : au démarrage, quand tu rouvres la fenêtre ou une page déjà vue, elles ne sont plus téléchargées à nouveau. 120 Mo au maximum, les moins récentes partent d'abord, et « Vider le cache » les efface.
+- **Vidéo Canvas décodée par Windows** au lieu d'un décodeur embarqué. L'image est la même.
+- **Mises à jour vérifiées** : le fichier téléchargé est contrôlé avant de remplacer MoodWave. S'il est abîmé, rien ne change.
+- Une partie de ce code vient de [Rustify](https://github.com/Davidonchik/rustify) (licence MIT).
+
+### Déjà dans la 0.5.1
+
+#### Plus rapide et plus léger
 - **Grandes playlists plus fluides** : seules les lignes visibles sont préparées. Sur une playlist de 2000 titres, chaque image demande environ sept fois moins de calcul, et deux fois moins sur l'accueil. L'affichage est le même.
 - **Démarrage** : le lecteur Spotify se lance avant la fenêtre, et MoodWave le détecte plus vite une fois prêt.
 - **Moins de processeur au repos** : la liaison avec le lecteur ne se réveille plus des dizaines de fois par seconde pour rien, et les commandes (lecture, pause, suivant) partent sans attendre.

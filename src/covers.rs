@@ -136,19 +136,23 @@ struct Loader {
 
 /// To be called after `egui_extras::install_image_loaders` (egui asks the last one added first).
 pub fn install(ctx: &egui::Context) {
+    install_with(ctx, store());
+}
+
+fn install_with(ctx: &egui::Context, store: Store) {
     let entries = Entries::default();
     let (asks, rx) = channel();
     let shared = entries.clone();
-    let started = std::thread::Builder::new().name("covers".into()).spawn(move || serve(&rx, &shared));
+    let started = std::thread::Builder::new().name("covers".into()).spawn(move || serve(store, &rx, &shared));
     if started.is_ok() {
         ctx.add_bytes_loader(Arc::new(Loader { entries, asks }));
     }
 }
 
 /// One thread reads the disk; what it lacks is downloaded without holding it up.
-fn serve(asks: &Receiver<(String, egui::Context)>, entries: &Entries) {
-    store().prune();
-    let store = Arc::new(store());
+fn serve(store: Store, asks: &Receiver<(String, egui::Context)>, entries: &Entries) {
+    store.prune();
+    let store = Arc::new(store);
     for (url, ctx) in asks {
         // Scrolled past and forgotten meanwhile.
         if !entries.lock().unwrap().contains_key(&url) {
@@ -249,6 +253,30 @@ mod tests {
         // No half-written file left behind.
         assert_eq!(std::fs::read_dir(&s.dir).unwrap().count(), 1);
         remove(&s.dir);
+    }
+
+    /// A cover on the disk reaches the screen without the network.
+    #[test]
+    fn shown_from_the_disk() {
+        let s = temp("show", 1_000_000);
+        let url = "https://i.scdn.co/image/moodwave-test";
+        let mut png = Vec::new();
+        image::RgbImage::new(8, 4).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        s.put(url, &png);
+        let dir = s.dir.clone();
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        install_with(&ctx, s);
+        let start = std::time::Instant::now();
+        let image = loop {
+            match ctx.try_load_image(url, egui::SizeHint::default()).unwrap() {
+                egui::load::ImagePoll::Ready { image } => break image,
+                egui::load::ImagePoll::Pending { .. } => assert!(start.elapsed() < Duration::from_secs(20)),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(image.resolution(), [8, 4]);
+        remove(&dir);
     }
 
     #[test]
