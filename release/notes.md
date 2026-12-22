@@ -1,6 +1,12 @@
-## MoodWave 0.4.9
+## MoodWave 0.4.10
 
-### Raccourcis clavier
+### Paroles traduites en français
+- **Un bouton « FR »** en haut des paroles affiche le français sous chaque ligne. Il se rallume ou s'éteint quand tu veux, et ton choix est gardé. Désactivé au départ.
+- **Google Traduction** : quand le bouton est allumé, le texte des paroles est envoyé à Google. Chaque chanson n'est demandée qu'une fois, puis gardée sur ton ordinateur (« Vider le cache » l'efface).
+
+### Déjà dans la 0.4.9
+
+#### Raccourcis clavier
 - **Dans MoodWave** : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→` titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 secondes, `Ctrl+↑` / `Ctrl+↓` volume, `M` couper le son, `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` rechercher.
 - **À ta façon** : dans les Réglages, un clic sur un raccourci change ses touches et sa croix l'enlève. Les raccourcis et les touches multimédia se désactivent aussi d'un seul coup, et un bouton remet les touches d'origine.
 - **Touches multimédia (Windows)** : lecture/pause, suivant et précédent du clavier marchent même quand la fenêtre est cachée, aussi après une longue pause. Le panneau multimédia de Windows montre le titre et sa pochette.
