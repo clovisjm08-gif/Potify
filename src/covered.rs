@@ -16,6 +16,11 @@ pub fn covered() -> bool {
     COVERED.load(Relaxed)
 }
 
+#[cfg(test)]
+pub fn set_for_test(covered: bool) {
+    COVERED.store(covered, Relaxed);
+}
+
 /// Draws again in `pace` for a small movement: slower while another window is in front, not at all
 /// while nothing can be seen (the window is drawn again once it shows).
 pub fn repaint_for_show(ctx: &egui::Context, pace: Duration) {

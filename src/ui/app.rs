@@ -5639,4 +5639,34 @@ mod frame_times {
             }
         }
     }
+
+    /// How many images a second MoodWave asks for by itself while a song plays: in front, behind
+    /// another window but seen, and covered (nothing but its look at the player every 2 s).
+    /// `cargo test --release images_a_second -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn images_a_second() {
+        let playlist = Route::Playlist("spotify:playlist:1".into());
+        for (name, route, big_lyrics) in [("accueil", Route::Home, false), ("playlist", playlist, false), ("paroles en grand", Route::Home, true)] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            (app.route, app.lyrics_full) = (route, big_lyrics);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut n = 0;
+            for (window, focused, covered) in [("devant", true, false), ("derrière mais visible", false, false), ("cachée", false, true)] {
+                crate::covered::set_for_test(covered);
+                let mut delay = Duration::ZERO;
+                for _ in 0..40 {
+                    n += 1;
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(n as f64 * 0.1), focused, ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                    out.textures_delta.clear();
+                    delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                }
+                println!("{name}, fenêtre {window} : une image toutes les {} ms", delay.as_millis());
+                assert!(!covered || delay >= Duration::from_secs(1), "{name} : {delay:?}");
+            }
+        }
+        crate::covered::set_for_test(false);
+    }
 }

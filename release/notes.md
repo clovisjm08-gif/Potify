@@ -3,7 +3,7 @@
 ### Plus léger pendant que tu fais autre chose
 - **Derrière une autre fenêtre** : quand un jeu ou le navigateur cache entièrement MoodWave, il ne se redessine plus de lui-même. La musique continue, et l'affichage reprend dès que la fenêtre se voit de nouveau.
 - **Fenêtre visible mais pas au premier plan** : les petites barres vertes du titre en cours bougent plus lentement.
-- **Accueil** : pendant la lecture, le halo et l'onde en points demandent un tiers d'images en moins, et leur calcul est plus court.
+- **Accueil** : pendant la lecture, le halo et l'onde en points demandent un tiers d'images en moins.
 - **Changement de chanson** : la pochette est ouverte une seule fois pour le fond flou, les couleurs du thème et celles des paroles, au lieu d'une fois pour chacun.
 - **Démarrage** : le ménage des pochettes gardées sur le disque attend que les premières pages soient affichées.
 
