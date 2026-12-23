@@ -1980,7 +1980,7 @@ impl eframe::App for PotifyApp {
                 self.player_bar(ui);
             });
         });
-        // The side bar, straight on the window's background: navigation, library, account.
+        // The side bar, straight on the window's background: navigation, library.
         let lib_frame = Frame::new().fill(bg()).inner_margin(Margin { left: 8, right: 4, top: 0, bottom: 0 });
         if self.lib_collapsed {
             egui::Panel::left("library-mini").exact_size(76.0).resizable(false).show_separator_line(false).frame(lib_frame).show(ui, |ui| {
@@ -2059,7 +2059,7 @@ impl PotifyApp {
 
         // Then the search field.
         let x = left.min_rect().right() + 12.0;
-        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 170.0 } else { 48.0 };
+        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 220.0 } else { 98.0 };
         let pill = Rect::from_min_size(pos2(x, full.top()), vec2(room.clamp(160.0, 440.0), full.height()));
         let hovered = ui.rect_contains_pointer(pill);
         let focused = ui.memory(|m| m.has_focus(egui::Id::unique("search")));
@@ -2087,9 +2087,19 @@ impl PotifyApp {
             self.navigate(Route::Search(self.search_text.trim().to_owned()));
         }
 
-        // Right: the update, the player's window.
+        // Right: the update, the player's window, the account.
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)));
         right.add_space(6.0);
+        if let Some(name) = &self.user {
+            let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            let (r, resp) = right.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+            right.painter().circle_filled(r.center(), 20.0, if resp.hovered() { hover_bg() } else { surface() });
+            right.painter().circle_filled(r.center(), 15.0, accent());
+            right.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, bold(14.0), on_accent());
+            if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
+                self.navigate(Route::Settings);
+            }
+        }
         if icon_button(&mut right, Icon::Browser, 20.0, self.window_shown, "Afficher / masquer la fenêtre du lecteur web").clicked() {
             let v = !self.window_shown;
             self.show_browser(v);
@@ -2142,29 +2152,6 @@ impl PotifyApp {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(line.shrink2(vec2(6.0, 0.0)), 0.0, elevated());
         ui.add_space(6.0);
-    }
-
-    /// The height kept under the library for the account.
-    fn account_room(&self) -> f32 {
-        if self.user.is_some() { ACCOUNT_CARD + 6.0 } else { 0.0 }
-    }
-
-    /// The bottom of the side bar: the account, which opens the Settings page.
-    fn account_card(&mut self, ui: &mut Ui, small: bool) {
-        let Some(name) = self.user.clone() else { return };
-        let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ACCOUNT_CARD), Sense::click());
-        ui.painter().rect_filled(rect, 12.0, if resp.hovered() { elevated() } else { surface() });
-        let c = pos2(if small { rect.center().x } else { rect.left() + 26.0 }, rect.center().y);
-        ui.painter().circle_filled(c, 15.0, accent());
-        ui.painter().text(c, egui::Align2::CENTER_CENTER, initial, bold(14.0), on_accent());
-        if !small {
-            let g = galley_font(ui, &name, bold(14.0), TEXT, rect.width() - 62.0, 1);
-            ui.painter().galley(pos2(rect.left() + 50.0, rect.center().y - g.size().y / 2.0), g, TEXT);
-        }
-        if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
-            self.navigate(Route::Settings);
-        }
     }
 
     fn library_panel(&mut self, ui: &mut Ui) {
@@ -2225,8 +2212,7 @@ impl PotifyApp {
         let mut edit: Option<String> = None;
         let mut delete: Option<(String, String)> = None;
         let mut dropped: Option<(String, String, MediaKind, String)> = None;
-        let list_h = (ui.available_height() - self.account_room()).max(60.0);
-        ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             match &self.library {
                 None | Some(Load::Loading) => skeleton_library(ui, 8),
@@ -2325,7 +2311,6 @@ impl PotifyApp {
                 }
             }
         });
-        self.account_card(ui, false);
         if let Some((uri, kind)) = open {
             self.open_uri(&uri, kind);
         }
@@ -2355,8 +2340,7 @@ impl PotifyApp {
         let current_ctx = self.context_uri().map(str::to_owned);
         let mut open: Option<(String, MediaKind)> = None;
         let mut play: Option<String> = None;
-        let list_h = (ui.available_height() - self.account_room()).max(60.0);
-        ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let Some(Load::Ready(items)) = &self.library else { return };
             let liked = LibraryItem {
                 uri: "spotify:collection".into(),
@@ -2405,7 +2389,6 @@ impl PotifyApp {
                 }
             }
         });
-        self.account_card(ui, true);
         if let Some((uri, kind)) = open {
             self.open_uri(&uri, kind);
         }
@@ -2699,8 +2682,6 @@ fn centered_message(ui: &mut Ui, head: &str, body: &str, spinner: bool) {
 
 /// The height of a row of the library.
 const LIBRARY_ROW: f32 = 54.0;
-/// The height of the account, under the library.
-const ACCOUNT_CARD: f32 = 48.0;
 
 fn library_row(ui: &mut Ui, it: &LibraryItem, active: bool, selected: bool) -> egui::Response {
     let w = ui.available_width();
