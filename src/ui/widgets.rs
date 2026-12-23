@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use eframe::epaint::text::{LayoutJob, TextFormat, TextWrapping};
 
-pub use super::theme::{accent, accent_hover, bg, elevated, hover_bg, on_accent, surface};
+pub use super::theme::{accent, accent_hover, bg, card_fill, elevated, panel, hover_bg, on_accent, surface};
 
 pub const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
 pub const SUBDUED: Color32 = Color32::from_rgb(179, 179, 179);
@@ -309,9 +309,9 @@ pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool, small: boo
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let t = ease(ui, resp.id, resp.hovered());
     if selected {
-        ui.painter().rect_filled(rect, 9.0, elevated());
+        ui.painter().rect_filled(rect, 9.0, card_fill());
     } else {
-        hover_fill(ui, rect, 9.0, surface(), t);
+        hover_fill(ui, rect, 9.0, card_fill().gamma_multiply(0.6), t);
     }
     let color = if selected { accent() } else { lerp_color(SUBDUED, TEXT, t) };
     let x = if small { rect.center().x } else { rect.left() + 21.0 };
@@ -748,25 +748,33 @@ pub fn paint_liked_cover(ui: &Ui, rect: Rect, radius: f32) {
 pub struct CardResponse {
     pub open: bool,
     pub play: bool,
+    pub hovered: bool,
 }
 
-/// A shelf card: cover, title, subtitle; a green play button shows on hover.
-pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> CardResponse {
+/// A shelf card: cover, title, subtitle; a green play button shows on hover. `glow`: under the
+/// pointer, the cover also grows a little over a soft shadow of that colour.
+pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool, glow: Option<Color32>) -> CardResponse {
     let pad = 10.0;
     let img = width - 2.0 * pad;
     let height = pad + img + 8.0 + 20.0 + 36.0 + pad;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if !ui.is_rect_visible(rect) {
-        return CardResponse { open: false, play: false };
+        return CardResponse { open: false, play: false, hovered: false };
     }
     let hovered = resp.hovered();
-    hover_fill(ui, rect, 12.0, elevated(), ease(ui, resp.id, hovered));
-    let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
+    let t = ease(ui, resp.id, hovered);
+    hover_fill(ui, rect, 12.0, card_fill(), t);
+    let mut img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
     let round = c.kind.round();
+    if let Some(glow) = glow.filter(|_| t > 0.0) {
+        let shadow = egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: glow.gamma_multiply(0.55 * t) };
+        ui.painter().add(shadow.as_shape(img_rect, if round { img / 2.0 } else { 10.0 }));
+        img_rect = img_rect.expand(img * 0.02 * t);
+    }
     if c.kind == crate::models::MediaKind::Collection {
         paint_liked_cover(ui, img_rect, 10.0);
     } else {
-        paint_cover(ui, img_rect, best_image(&c.images, 300).as_deref(), if round { img / 2.0 } else { 10.0 });
+        paint_cover(ui, img_rect, best_image(&c.images, 300).as_deref(), if round { img_rect.width() / 2.0 } else { 10.0 });
     }
     let mut play = false;
     let playable = !matches!(c.kind, crate::models::MediaKind::Genre | crate::models::MediaKind::User | crate::models::MediaKind::Folder);
@@ -786,13 +794,13 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
             play = true;
         }
     }
-    let ty = img_rect.bottom() + 8.0;
+    let ty = rect.top() + pad + img + 8.0;
     text_bold(ui, pos2(rect.left() + pad, ty), &c.title, 15.0, if playing { accent() } else { TEXT }, img);
     if let Some(sub) = &c.subtitle {
         let g = trunc_galley(ui, sub, 13.0, SUBDUED, img, 2);
         ui.painter().galley(pos2(rect.left() + pad, ty + 22.0), g, SUBDUED);
     }
-    CardResponse { open: resp.clicked() && !play, play }
+    CardResponse { open: resp.clicked() && !play, play, hovered }
 }
 
 /// A thin progress bar with a knob on hover; returns the fraction the user picked (while dragging / on release).
@@ -837,7 +845,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     } else if resp.hovered() {
         hover_bg()
     } else {
-        elevated()
+        card_fill()
     };
     ui.painter().rect_filled(rect, 9.0, fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);

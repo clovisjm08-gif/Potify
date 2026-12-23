@@ -24,6 +24,7 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
+          Copy-Item THIRD-PARTY.md dist/THIRD-PARTY.md
           Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows-test.zip
       - name: Installer
         shell: pwsh

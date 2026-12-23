@@ -7,6 +7,8 @@ license = "GPL-3.0-only"
 repository = "https://github.com/clovisjm08-gif/Potify"
 
 [dependencies]
+# SHA-256 (updates, covers on disk). Already built for ureq's TLS.
+aws-lc-rs = { version = "1", default-features = false }
 dirs = "7.0.0"
 # OpenGL (glow) rather than wgpu: the same window with far less memory (no Direct3D 12 device).
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }

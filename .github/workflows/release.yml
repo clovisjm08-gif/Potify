@@ -49,6 +49,7 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/potify-desktop.exe dist/MoodWave.exe
           Copy-Item LICENSE dist/LICENSE
+          Copy-Item THIRD-PARTY.md dist/THIRD-PARTY.md
           Compress-Archive -Path dist/* -DestinationPath MoodWave-Windows.zip
       - name: Installer
         shell: pwsh
@@ -86,6 +87,7 @@ jobs:
           cp target/release/potify-desktop dist/MoodWave/moodwave
           chmod +x dist/MoodWave/moodwave
           cp LICENSE dist/MoodWave/LICENSE
+          cp THIRD-PARTY.md dist/MoodWave/THIRD-PARTY.md
           tar -C dist -czf MoodWave-Linux.tar.gz MoodWave
       - uses: actions/upload-artifact@v6
         with:

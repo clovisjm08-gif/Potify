@@ -45,6 +45,26 @@ fn unpack(v: u32) -> [u8; 3] {
 static ACCENT: AtomicU32 = AtomicU32::new(pack(DEFAULT_ACCENT));
 static BACKGROUND: AtomicU32 = AtomicU32::new(pack(DEFAULT_BACKGROUND));
 
+/// How much of the blurred cover shows through the panels (0: opaque, 1000: full glass).
+static GLASS: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_glass(level: f32) {
+    GLASS.store((level.clamp(0.0, 1.0) * 1000.0) as u32, Relaxed);
+}
+pub fn glass() -> f32 {
+    GLASS.load(Relaxed) as f32 / 1000.0
+}
+/// The panels' fill: `surface`, see-through when they are of glass.
+pub fn panel() -> Color32 {
+    surface().gamma_multiply(1.0 - 0.42 * glass())
+}
+/// A card or a button on a panel: `elevated`; on glass, only a little light over what is behind.
+pub fn card_fill() -> Color32 {
+    let (a, b, t) = (elevated().to_array(), Color32::from_white_alpha(26).to_array(), glass());
+    let [r, g, b, a] = std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8);
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
 fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }

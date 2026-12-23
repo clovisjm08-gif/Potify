@@ -3701,6 +3701,7 @@ dependencies = [
 name = "potify-desktop"
 version = "0.5.2"
 dependencies = [
+ "aws-lc-rs",
  "dirs",
  "eframe",
  "egui_extras",

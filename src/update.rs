@@ -22,6 +22,8 @@ pub struct Release {
     /// The release's text (what is new), as written on GitHub.
     pub notes: String,
     url: String,
+    /// The file's SHA-256, as GitHub worked it out when it was put online.
+    sha256: Option<String>,
 }
 
 pub fn current() -> &'static str {
@@ -76,8 +78,28 @@ pub fn check() -> Result<Option<Release>, String> {
 
 fn release_from(v: &Value, asset: &str) -> Option<Release> {
     let version = v["tag_name"].as_str()?.trim_start_matches(['v', 'V']).to_owned();
-    let url = v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(asset))?["browser_download_url"].as_str()?.to_owned();
-    Some(Release { version, notes: v["body"].as_str().unwrap_or_default().to_owned(), url })
+    let file = v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(asset))?;
+    let url = file["browser_download_url"].as_str()?.to_owned();
+    let sha256 = file["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase);
+    Some(Release { version, notes: v["body"].as_str().unwrap_or_default().to_owned(), url, sha256 })
+}
+
+/// The SHA-256 of `bytes`, in lowercase hexadecimal.
+pub fn sha256(bytes: &[u8]) -> String {
+    use aws_lc_rs::digest::{SHA256, digest};
+    digest(&SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A damaged or replaced file never takes MoodWave's place (the idea is Rustify's updater's).
+fn verify(bytes: &[u8], expected: Option<&str>) -> Result<(), String> {
+    match expected {
+        Some(want) if sha256(bytes) != want => Err("fichier téléchargé abîmé, réessaie".into()),
+        Some(_) => Ok(()),
+        None => {
+            crate::log::log("mise à jour : GitHub n'a pas donné d'empreinte, fichier non vérifié");
+            Ok(())
+        }
+    }
 }
 
 /// Downloads `release` and puts its program in the place of this one. Answers the program to
@@ -92,6 +114,7 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         return Err(format!("téléchargement refusé ({})", r.status()));
     }
     let bytes = r.body_mut().with_config().limit(200 * 1024 * 1024).read_to_vec().map_err(|e| format!("téléchargement interrompu ({e})"))?;
+    verify(&bytes, release.sha256.as_deref())?;
     let new = extract(&bytes, &dir)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     replace(&exe, &new)?;
@@ -259,12 +282,22 @@ mod tests {
             "body": "Nouveautés",
             "assets": [
                 {"name": "MoodWave-Linux.tar.gz", "browser_download_url": "https://example.org/l"},
-                {"name": "MoodWave-Windows.zip", "browser_download_url": "https://example.org/w"},
+                {"name": "MoodWave-Windows.zip", "browser_download_url": "https://example.org/w", "digest": "sha256:BA7816"},
             ]
         });
         let r = release_from(&v, "MoodWave-Windows.zip").unwrap();
         assert_eq!((r.version.as_str(), r.url.as_str(), r.notes.as_str()), ("0.5.0", "https://example.org/w", "Nouveautés"));
+        assert_eq!(r.sha256.as_deref(), Some("ba7816"));
+        assert_eq!(release_from(&v, "MoodWave-Linux.tar.gz").unwrap().sha256, None);
         assert!(release_from(&v, "Potify-Android.apk").is_none());
+    }
+
+    #[test]
+    fn a_damaged_file_is_refused() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify(b"abc", Some(abc)).is_ok());
+        assert!(verify(b"abd", Some(abc)).is_err());
+        assert!(verify(b"abd", None).is_ok());
     }
 
     #[test]
