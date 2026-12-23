@@ -1,6 +1,15 @@
-## MoodWave 0.5.1
+## MoodWave 0.5.2
 
-### Plus rapide et plus léger
+### Nouvelle interface
+- **Barre de gauche** : Accueil, Rechercher, Statistiques et Réglages, puis ta bibliothèque. Elle se réduit aux icônes avec la flèche en haut.
+- **Accueil** : un grand message avec ton nom, un halo de couleur et une onde en points qui bougent avec la musique, et deux boutons pour lancer la lecture ou ouvrir tes Titres likés.
+- **Style** : une police large pour les titres, des titres en deux couleurs, des coins plus ronds, et la barre de lecture sur sa propre carte.
+- **Tes couleurs** : tout suit le thème choisi dans les Réglages, ou la pochette en cours.
+- Les Réglages et ton profil restent en haut à droite.
+
+### Déjà dans la 0.5.1
+
+#### Plus rapide et plus léger
 - **Grandes playlists plus fluides** : seules les lignes visibles sont préparées. Sur une playlist de 2000 titres, chaque image demande environ sept fois moins de calcul, et deux fois moins sur l'accueil. L'affichage est le même.
 - **Démarrage** : le lecteur Spotify se lance avant la fenêtre, et MoodWave le détecte plus vite une fois prêt.
 - **Moins de processeur au repos** : la liaison avec le lecteur ne se réveille plus des dizaines de fois par seconde pour rien, et les commandes (lecture, pause, suivant) partent sans attendre.
