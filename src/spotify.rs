@@ -50,7 +50,11 @@ pub struct Spotify {
     username: Mutex<Option<String>>,
     /// Counts the pauses asked: a resume that sees one go by does not start the song again.
     pauses: std::sync::atomic::AtomicU64,
+    /// The song's cover, small (see `small_cover`): its address, and the picture once read.
+    small: Mutex<Option<(String, SmallCover)>>,
 }
+
+type SmallCover = Arc<std::sync::OnceLock<Option<image::DynamicImage>>>;
 
 fn parse_ops(text: &str) -> Option<HashMap<String, String>> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -140,6 +144,7 @@ impl Spotify {
             language: sys_language(),
             username: Mutex::new(None),
             pauses: std::sync::atomic::AtomicU64::new(0),
+            small: Mutex::new(None),
         });
         let updater = me.clone();
         thread::spawn(move || updater.refresh_ops());
@@ -983,6 +988,28 @@ impl Spotify {
         crate::covers::read(url, || self.download(url, 10 * 1024 * 1024).ok())
     }
 
+    /// The cover of the song in 64 x 64, for what is made from it (the theme's colour, the blurred
+    /// background, the lyrics' colours): read and decoded once, whichever asks first. Only the last
+    /// one is kept (16 KB).
+    fn small_cover(&self, url: &str) -> Option<image::DynamicImage> {
+        let slot = {
+            let mut small = self.small.lock().unwrap();
+            match &*small {
+                Some((u, slot)) if u == url => slot.clone(),
+                _ => small.insert((url.to_owned(), Default::default())).1.clone(),
+            }
+        };
+        let read = slot.get_or_init(|| Some(image::load_from_memory(&self.cover(url)?).ok()?.thumbnail_exact(64, 64)));
+        if read.is_none() {
+            // Not read (no network): the next to ask tries again.
+            let mut small = self.small.lock().unwrap();
+            if small.as_ref().is_some_and(|(_, s)| Arc::ptr_eq(s, &slot)) {
+                *small = None;
+            }
+        }
+        read.clone()
+    }
+
     /// The cover's main colour: the average of its vivid pixels, made dark enough for white text
     /// (as the desktop app's header band).
     pub fn cover_color(&self, images: &[Image]) -> Option<[u8; 3]> {
@@ -995,20 +1022,18 @@ impl Spotify {
     /// The cover's own colour, for the theme that follows the cover: the average of its pixels,
     /// the vivid ones counting most (not darkened, unlike `cover_color`).
     pub fn cover_mean(&self, url: &str) -> Option<[u8; 3]> {
-        let bytes = self.cover(url)?;
-        let img = image::load_from_memory(&bytes).ok()?.thumbnail(32, 32).to_rgb8();
+        let img = self.small_cover(url)?.thumbnail(32, 32).to_rgb8();
         Some(vivid_mean(img.pixels().map(|p| p.0)))
     }
 
     /// The cover, blurred, to go behind the window.
     pub fn backdrop(&self, url: &str) -> Option<eframe::egui::ColorImage> {
-        Some(crate::ui::effects::soften(&image::load_from_memory(&self.cover(url)?).ok()?))
+        Some(crate::ui::effects::soften(&self.small_cover(url)?))
     }
 
     /// Four colours of the cover, one for each corner (as `main_color`), for the lyrics' background.
     pub fn cover_palette(&self, url: &str) -> Option<[[u8; 3]; 4]> {
-        let bytes = self.cover(url)?;
-        let img = image::load_from_memory(&bytes).ok()?.thumbnail_exact(32, 32).to_rgb8();
+        let img = self.small_cover(url)?.thumbnail_exact(32, 32).to_rgb8();
         Some(corner_colors(&img))
     }
 

@@ -1,19 +1,28 @@
-## MoodWave 0.5.2
+## MoodWave 0.5.3
 
-### Nouvelle interface
+### Plus léger pendant que tu fais autre chose
+- **Derrière une autre fenêtre** : quand un jeu ou le navigateur cache entièrement MoodWave, il ne se redessine plus de lui-même. La musique continue, et l'affichage reprend dès que la fenêtre se voit de nouveau.
+- **Fenêtre visible mais pas au premier plan** : les petites barres vertes du titre en cours bougent plus lentement.
+- **Accueil** : pendant la lecture, le halo et l'onde en points demandent un tiers d'images en moins, et leur calcul est plus court.
+- **Changement de chanson** : la pochette est ouverte une seule fois pour le fond flou, les couleurs du thème et celles des paroles, au lieu d'une fois pour chacun.
+- **Démarrage** : le ménage des pochettes gardées sur le disque attend que les premières pages soient affichées.
+
+### Déjà dans la 0.5.2
+
+#### Nouvelle interface
 - **Barre de gauche** : Accueil, Rechercher, Statistiques et Réglages, puis ta bibliothèque. Elle se réduit aux icônes avec la flèche en haut.
 - **Accueil** : un grand message avec ton nom, un halo de couleur et une onde en points qui bougent avec la musique, et deux boutons pour lancer la lecture ou ouvrir tes Titres likés.
 - **Style** : une police large pour les titres, des titres en deux couleurs, des coins plus ronds, et la barre de lecture sur sa propre carte.
 - **Tes couleurs** : tout suit le thème choisi dans les Réglages, ou la pochette en cours.
 - Les Réglages et ton profil restent en haut à droite.
 
-### De plus jolis effets, presque sans rien consommer
+#### De plus jolis effets, presque sans rien consommer
 - **Fond flou de la pochette** : la pochette du titre en cours, très floue, colore le fond de MoodWave. Elle est calculée une seule fois par chanson.
 - **Effet verre** : les panneaux laissent voir ce fond, avec un bord lumineux.
 - **Petites animations** : la pochette grossit sous la souris avec une ombre de sa couleur, glisse vers la suivante au changement de chanson, et un cœur s'envole quand tu likes un titre.
 - Chacun se désactive dans Réglages → Apparence → Effets.
 
-### Moins de téléchargements
+#### Moins de téléchargements
 - **Pochettes gardées sur l'ordinateur** : au démarrage, quand tu rouvres la fenêtre ou une page déjà vue, elles ne sont plus téléchargées à nouveau. 120 Mo au maximum, les moins récentes partent d'abord, et « Vider le cache » les efface.
 - **Mises à jour vérifiées** : le fichier téléchargé est contrôlé avant de remplacer MoodWave. S'il est abîmé, rien ne change.
 - Une partie de ce code vient de [Rustify](https://github.com/Davidonchik/rustify) (licence MIT).

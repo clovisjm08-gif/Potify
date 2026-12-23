@@ -133,8 +133,8 @@ pub fn hover_fill(ui: &Ui, rect: Rect, radius: f32, color: Color32, t: f32) {
 /// The three green bars of the song playing, moving while it plays (still when paused).
 pub fn paint_equalizer(ui: &Ui, rect: Rect, moving: bool) {
     let t = if moving && ui.is_rect_visible(rect) {
-        // About 12 images a second, and only while the bars are on screen.
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+        // About 12 images a second, and only while the bars are on screen; 4 behind another window.
+        crate::covered::repaint_for_show(ui.ctx(), std::time::Duration::from_millis(80));
         ui.input(|i| i.time) as f32
     } else {
         0.0
@@ -243,12 +243,19 @@ pub fn halo(ui: &Ui, rect: Rect, color: Color32, time: f32) {
         (x + 0.06 * t.sin(), y + 0.09 * (t * 0.8).cos(), rx, ry, a)
     };
     let blobs = [blob(0.0, 0.52, 0.12, 0.20, 0.30, 0.42), blob(1.0, 0.95, 0.10, 0.24, 0.55, 0.62), blob(2.0, 0.74, 0.52, 0.22, 0.26, 0.34)];
+    // A blob is a bell across times a bell down: worked out once a column and once a row.
+    let bell = |v: f32, centre: f32, reach: f32| (-((v - centre) / reach).powi(2)).exp();
+    let across: [[f32; 3]; COLS + 1] = std::array::from_fn(|i| blobs.map(|(bx, _, rx, _, a)| a * bell(i as f32 / COLS as f32, bx, rx)));
     let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices((COLS + 1) * (ROWS + 1));
+    mesh.reserve_triangles(COLS * ROWS * 2);
     for j in 0..=ROWS {
-        for i in 0..=COLS {
-            let (x, y) = (i as f32 / COLS as f32, j as f32 / ROWS as f32);
-            let light: f32 = blobs.iter().map(|&(bx, by, rx, ry, a)| a * (-((x - bx) / rx).powi(2) - ((y - by) / ry).powi(2)).exp()).sum();
-            let fade = (1.0 - y).powf(0.8);
+        let y = j as f32 / ROWS as f32;
+        let down = blobs.map(|(_, by, _, ry, _)| bell(y, by, ry));
+        let fade = (1.0 - y).powf(0.8);
+        for (i, a) in across.iter().enumerate() {
+            let x = i as f32 / COLS as f32;
+            let light = a[0] * down[0] + a[1] * down[1] + a[2] * down[2];
             mesh.colored_vertex(rect.min + vec2(x * rect.width(), y * rect.height()), color.gamma_multiply((light * fade + 0.07 * (1.0 - y)).min(0.8)));
         }
     }

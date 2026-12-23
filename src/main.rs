@@ -14,6 +14,7 @@
 mod bridge;
 mod canvas;
 mod cdp;
+mod covered;
 mod covers;
 mod icon;
 mod json;

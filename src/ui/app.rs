@@ -1936,8 +1936,11 @@ impl eframe::App for PotifyApp {
         #[cfg(not(windows))]
         let shown = true;
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if self.is_playing() && shown && !minimized {
-            ctx.request_repaint_after(Duration::from_millis(250));
+        // Nor behind another window (covered.rs).
+        let moving = self.is_playing() && shown && !minimized;
+        crate::covered::look(&ctx, moving);
+        if moving {
+            crate::covered::repaint_for_show(&ctx, Duration::from_millis(250));
         }
         // Less memory: images not seen for a while are let go, all of them once minimized.
         if minimized != self.was_minimized {
@@ -2829,11 +2832,12 @@ impl PotifyApp {
         let ch = |k: &str, v: u8| ui.ctx().animate_value_with_time(egui::Id::unique(k), v as f32, 0.4) as u8;
         let tint = Color32::from_rgb(ch("home-tint-r", target[0]), ch("home-tint-g", target[1]), ch("home-tint-b", target[2]));
         let glow = Rect::from_min_size(top.min, vec2(top.width(), 420.0));
-        // It drifts with the music, about 15 images a second and only on screen; still otherwise.
+        // It drifts with the music, slowly: 10 images a second are enough, and only on screen; still
+        // otherwise.
         if self.is_playing() && ui.is_rect_visible(glow) && ui.input(|i| i.focused) {
-            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let dt = ui.input(|i| i.stable_dt).min(0.15);
             self.wave_time += dt;
-            ui.ctx().request_repaint_after(Duration::from_millis(66));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         halo(ui, glow, tint, self.wave_time);
         let filter = self.home_filter;
@@ -3552,7 +3556,7 @@ impl PotifyApp {
                 let w = ui.available_width();
                 // The Canvas when the song has one (tall, as in the desktop app), else the cover.
                 let playing = self.is_playing();
-                let video = self.canvas.as_mut().and_then(|c| c.texture(ui.ctx(), playing)).map(|t| (t.id(), t.resolution_vec2()));
+                let video = self.canvas.as_mut().and_then(|c| c.texture(ui.ctx(), playing && !crate::covered::covered())).map(|t| (t.id(), t.resolution_vec2()));
                 let h = match video {
                     Some(_) => (w * 16.0 / 9.0).min((ui.clip_rect().height() - 80.0).max(w)),
                     None => w,
@@ -3737,7 +3741,7 @@ impl PotifyApp {
             painter.add(egui::Shape::mesh(mesh));
             painter.add(gradient(area, Color32::from_black_alpha(40), Color32::from_black_alpha(150)));
         }
-        if self.is_playing() {
+        if self.is_playing() && !crate::covered::covered() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
@@ -5620,6 +5624,19 @@ mod frame_times {
                 draw(vec![], None);
             }
             println!("{name} : {:.2} ms par image, empreinte {:016x}", t.elapsed().as_secs_f64() * 5.0, hash.finish());
+            if name == "accueil" {
+                // Its top: the glow and the wave, moving with the music.
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 900_000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+                draw(vec![egui::Event::PointerMoved(pos2(700.0, 500.0)), wheel], None);
+                for _ in 0..30 {
+                    draw(vec![], None);
+                }
+                let t = Instant::now();
+                for _ in 0..1000 {
+                    draw(vec![], None);
+                }
+                println!("accueil, en haut : {:.3} ms par image", t.elapsed().as_secs_f64());
+            }
         }
     }
 }

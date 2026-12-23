@@ -10,14 +10,17 @@ use eframe::egui;
 use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Around 3000 covers.
 const MAX_BYTES: u64 = 120 * 1024 * 1024;
 /// A picture read again is marked as used at most once a day.
 const TOUCH: Duration = Duration::from_secs(24 * 3600);
+
+/// How long after the launch the oldest pictures are deleted.
+const TIDY_AFTER: Duration = Duration::from_secs(30);
 
 /// The addresses whose picture never changes (its name is the picture's own hash).
 fn lasting(url: &str) -> bool {
@@ -151,9 +154,23 @@ fn install_with(ctx: &egui::Context, store: Store) {
 
 /// One thread reads the disk; what it lacks is downloaded without holding it up.
 fn serve(store: Store, asks: &Receiver<(String, egui::Context)>, entries: &Entries) {
-    store.prune();
     let store = Arc::new(store);
-    for (url, ctx) in asks {
+    // The disk is tidied up once the first pages have their covers, not before.
+    let mut tidy_at = Some(Instant::now() + TIDY_AFTER);
+    loop {
+        let ask = match tidy_at {
+            Some(at) => asks.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => asks.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let (url, ctx) = match ask {
+            Ok(ask) => ask,
+            Err(RecvTimeoutError::Timeout) => {
+                store.prune();
+                tidy_at = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         // Scrolled past and forgotten meanwhile.
         if !entries.lock().unwrap().contains_key(&url) {
             continue;

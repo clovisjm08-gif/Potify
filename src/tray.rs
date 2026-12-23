@@ -27,6 +27,11 @@ pub fn set_window(handle: raw_window_handle::RawWindowHandle) {
     }
 }
 
+/// The window's handle (0 before it is known).
+pub fn window() -> isize {
+    HWND.load(Ordering::Relaxed)
+}
+
 pub fn hide_window() {
     let h = HWND.load(Ordering::Relaxed);
     if h != 0 {
