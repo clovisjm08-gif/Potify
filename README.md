@@ -99,6 +99,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et
   redémarre dessus (Windows et Linux).
 - **Pochettes gardées sur l'ordinateur** (dossier `covers`, 120 Mo au maximum) : elles ne sont téléchargées qu'une fois.
+- **Effets légers** (Réglages → Apparence → Effets) : fond flou de la pochette, panneaux de verre, petites animations.
+  Le flou est calculé une fois par chanson, et rien ne bouge en continu.
 - **Raccourcis clavier** (chacun modifiable ou désactivable dans les Réglages). Au départ : `Espace` lecture/pause, `Ctrl+←` / `Ctrl+→`
   titre précédent/suivant, `Maj+←` / `Maj+→` reculer/avancer de 5 s, `Ctrl+↑` / `Ctrl+↓` volume, `M` muet,
   `Ctrl+S` aléatoire, `Ctrl+R` répéter, `L` liker, `P` paroles, `F` file d'attente, `Ctrl+F` ou `Ctrl+L`
@@ -140,6 +142,7 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/translate.rs` | traduction française des paroles, et son cache | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
+| `src/ui/effects.rs` | fond flou, verre, fondu des pochettes, cœur animé | |
 | `src/covers.rs` | pochettes gardées sur le disque | adapté de Rustify |
 | `src/icon.rs`, `build.rs` | logo de l'appli (dessiné en code), icône du `.exe` | — |
 | `src/tray.rs` | icône de la zone de notification (Windows) | — |

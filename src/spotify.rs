@@ -1000,6 +1000,11 @@ impl Spotify {
         Some(vivid_mean(img.pixels().map(|p| p.0)))
     }
 
+    /// The cover, blurred, to go behind the window.
+    pub fn backdrop(&self, url: &str) -> Option<eframe::egui::ColorImage> {
+        Some(crate::ui::effects::soften(&image::load_from_memory(&self.cover(url)?).ok()?))
+    }
+
     /// Four colours of the cover, one for each corner (as `main_color`), for the lyrics' background.
     pub fn cover_palette(&self, url: &str) -> Option<[[u8; 3]; 4]> {
         let bytes = self.cover(url)?;

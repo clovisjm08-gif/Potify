@@ -1,4 +1,5 @@
 pub mod app;
+pub mod effects;
 pub mod theme;
 pub mod widgets;
 pub mod lyrics_card;

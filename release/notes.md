@@ -1,6 +1,14 @@
-## MoodWave 0.5.2
+## MoodWave 0.5.4
 
-### Moins de téléchargements
+### De plus jolis effets, presque sans rien consommer
+- **Fond flou de la pochette** : la pochette du titre en cours, très floue, colore le fond de MoodWave. Elle est calculée une seule fois par chanson.
+- **Effet verre** : les panneaux laissent voir ce fond, avec un bord lumineux.
+- **Petites animations** : la pochette grossit sous la souris avec une ombre de sa couleur, glisse vers la suivante au changement de chanson, et un cœur s'envole quand tu likes un titre.
+- Chacun se désactive dans Réglages → Apparence → Effets.
+
+### Déjà dans la 0.5.3
+
+#### Moins de téléchargements
 - **Pochettes gardées sur l'ordinateur** : au démarrage, quand tu rouvres la fenêtre ou une page déjà vue, elles ne sont plus téléchargées à nouveau. 120 Mo au maximum, les moins récentes partent d'abord, et « Vider le cache » les efface.
 - **Mises à jour vérifiées** : le fichier téléchargé est contrôlé avant de remplacer MoodWave. S'il est abîmé, rien ne change.
 - Une partie de ce code vient de [Rustify](https://github.com/Davidonchik/rustify) (licence MIT).
