@@ -2073,7 +2073,7 @@ impl PotifyApp {
 
         // Then the search field.
         let x = left.min_rect().right() + 12.0;
-        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 220.0 } else { 98.0 };
+        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 256.0 } else { 134.0 };
         let pill = Rect::from_min_size(pos2(x, full.top()), vec2(room.clamp(160.0, 440.0), full.height()));
         let hovered = ui.rect_contains_pointer(pill);
         let focused = ui.memory(|m| m.has_focus(egui::Id::unique("search")));
@@ -2101,7 +2101,7 @@ impl PotifyApp {
             self.navigate(Route::Search(self.search_text.trim().to_owned()));
         }
 
-        // Right: the update, the player's window, the account.
+        // Right: the update, the player's window, the settings, the account.
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)));
         right.add_space(6.0);
         if let Some(name) = &self.user {
@@ -2113,6 +2113,9 @@ impl PotifyApp {
             if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
                 self.navigate(Route::Settings);
             }
+        }
+        if icon_button(&mut right, Icon::Gear, 20.0, self.route == Route::Settings, "Réglages").clicked() {
+            self.navigate(Route::Settings);
         }
         if icon_button(&mut right, Icon::Browser, 20.0, self.window_shown, "Afficher / masquer la fenêtre du lecteur web").clicked() {
             let v = !self.window_shown;
