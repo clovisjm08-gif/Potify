@@ -1,4 +1,11 @@
-## MoodWave 0.5.3
+## MoodWave 0.5.2
+
+### Nouvelle interface
+- **Barre de gauche** : Accueil, Rechercher, Statistiques et Réglages, puis ta bibliothèque. Elle se réduit aux icônes avec la flèche en haut.
+- **Accueil** : un grand message avec ton nom, un halo de couleur et une onde en points qui bougent avec la musique, et deux boutons pour lancer la lecture ou ouvrir tes Titres likés.
+- **Style** : une police large pour les titres, des titres en deux couleurs, des coins plus ronds, et la barre de lecture sur sa propre carte.
+- **Tes couleurs** : tout suit le thème choisi dans les Réglages, ou la pochette en cours.
+- Les Réglages et ton profil restent en haut à droite.
 
 ### De plus jolis effets, presque sans rien consommer
 - **Fond flou de la pochette** : la pochette du titre en cours, très floue, colore le fond de MoodWave. Elle est calculée une seule fois par chanson.
@@ -10,15 +17,6 @@
 - **Pochettes gardées sur l'ordinateur** : au démarrage, quand tu rouvres la fenêtre ou une page déjà vue, elles ne sont plus téléchargées à nouveau. 120 Mo au maximum, les moins récentes partent d'abord, et « Vider le cache » les efface.
 - **Mises à jour vérifiées** : le fichier téléchargé est contrôlé avant de remplacer MoodWave. S'il est abîmé, rien ne change.
 - Une partie de ce code vient de [Rustify](https://github.com/Davidonchik/rustify) (licence MIT).
-
-### Déjà dans la 0.5.2
-
-#### Nouvelle interface
-- **Barre de gauche** : Accueil, Rechercher, Statistiques et Réglages, puis ta bibliothèque. Elle se réduit aux icônes avec la flèche en haut.
-- **Accueil** : un grand message avec ton nom, un halo de couleur et une onde en points qui bougent avec la musique, et deux boutons pour lancer la lecture ou ouvrir tes Titres likés.
-- **Style** : une police large pour les titres, des titres en deux couleurs, des coins plus ronds, et la barre de lecture sur sa propre carte.
-- **Tes couleurs** : tout suit le thème choisi dans les Réglages, ou la pochette en cours.
-- Les Réglages et ton profil restent en haut à droite.
 
 ### Déjà dans la 0.5.1
 
