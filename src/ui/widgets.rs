@@ -14,7 +14,8 @@ pub const SUBDUED: Color32 = Color32::from_rgb(179, 179, 179);
 pub const DIM: Color32 = Color32::from_rgb(110, 110, 110);
 
 /// Figtree (SIL Open Font License, assets/fonts/OFL.txt) in three weights, egui's own fonts
-/// after it for the letters it lacks (Cyrillic, Greek, emoji…).
+/// after it for the letters it lacks (Cyrillic, Greek, emoji…). The titles are in Unbounded, a wide
+/// font (same licence, assets/fonts/OFL-Unbounded.txt; cut down to the Latin and Cyrillic letters).
 fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
     let mut fonts = FontDefinitions::default();
@@ -23,6 +24,8 @@ fn install_fonts(ctx: &egui::Context) {
         ("figtree", &include_bytes!("../../assets/fonts/Figtree-Regular.ttf")[..]),
         ("figtree-bold", &include_bytes!("../../assets/fonts/Figtree-Bold.ttf")[..]),
         ("figtree-black", &include_bytes!("../../assets/fonts/Figtree-ExtraBold.ttf")[..]),
+        ("unbounded", &include_bytes!("../../assets/fonts/Unbounded-Medium.ttf")[..]),
+        ("unbounded-black", &include_bytes!("../../assets/fonts/Unbounded-ExtraBold.ttf")[..]),
     ] {
         fonts.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_static(bytes)));
     }
@@ -30,6 +33,8 @@ fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, family("figtree"));
     fonts.families.insert(FontFamily::Name("bold".into()), family("figtree-bold"));
     fonts.families.insert(FontFamily::Name("black".into()), family("figtree-black"));
+    fonts.families.insert(FontFamily::Name("wide".into()), family("unbounded"));
+    fonts.families.insert(FontFamily::Name("wide-black".into()), family("unbounded-black"));
     ctx.set_fonts(fonts);
 }
 
@@ -41,6 +46,16 @@ pub fn bold(size: f32) -> FontId {
 /// The heaviest weight: page titles.
 pub fn black(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name("black".into()))
+}
+
+/// The wide font of the sections' titles.
+pub fn wide(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("wide".into()))
+}
+
+/// The wide font at its heaviest: the greeting, the pages' titles.
+pub fn wide_black(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("wide-black".into()))
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
@@ -163,18 +178,24 @@ pub fn text_bold(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, max_
 /// A big title (page headers): the largest size up to `size` at which it fits on one line,
 /// else on two lines at a smaller one.
 pub fn title(ui: &mut Ui, text: &str, size: f32) {
+    title_in(ui, text, size, TEXT);
+}
+
+pub fn title_in(ui: &mut Ui, text: &str, size: f32, color: Color32) {
+    // The wide font takes a third more room than the size says.
+    let size = size * 0.74;
     let w = ui.available_width();
     let mut chosen = None;
     for s in [size, size * 0.8, size * 0.65, size * 0.5] {
-        let g = galley_font(ui, text, black(s), TEXT, f32::INFINITY, 1);
+        let g = galley_font(ui, text, wide_black(s), color, f32::INFINITY, 1);
         if g.size().x <= w {
             chosen = Some(g);
             break;
         }
     }
-    let galley = chosen.unwrap_or_else(|| galley_font(ui, text, black((size * 0.45).max(24.0)), TEXT, w, 2));
+    let galley = chosen.unwrap_or_else(|| galley_font(ui, text, wide_black((size * 0.45).max(18.0)), color, w, 2));
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    ui.painter().galley(rect.min, galley, TEXT);
+    ui.painter().galley(rect.min, galley, color);
 }
 
 /// A vertical gradient filling `rect`, from `top` to `bottom`.
@@ -189,11 +210,133 @@ pub fn gradient(rect: Rect, top: Color32, bottom: Color32) -> Shape {
     Shape::mesh(mesh)
 }
 
+/// A section's title in the wide font, its second half in the accent ("Titres **tendance**").
 pub fn section_title(ui: &mut Ui, text: &str) -> Response {
-    let w = ui.available_width();
-    let galley = galley_font(ui, text, bold(24.0), TEXT, w, 1);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let white = words[..words.len().div_ceil(2)].join(" ");
+    let tinted = words[words.len().div_ceil(2)..].join(" ");
+    let mut job = LayoutJob::default();
+    job.append(&white, 0.0, TextFormat::simple(wide(19.0), TEXT));
+    if !tinted.is_empty() {
+        job.append(&format!(" {tinted}"), 0.0, TextFormat::simple(wide(19.0), accent()));
+    }
+    // Room for "Tout afficher" at the right.
+    let max_width = (ui.available_width() - 110.0).max(80.0);
+    job.wrap = TextWrapping { max_width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.painter().layout_job(job);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
     ui.painter().galley(rect.min, galley, TEXT);
+    resp
+}
+
+/// A soft glow, as light behind a curtain: three slow blobs of `color` that fade out towards the
+/// bottom and the left (where the words are). Drawn over the panel's own colour.
+pub fn halo(ui: &Ui, rect: Rect, color: Color32, time: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    const COLS: usize = 28;
+    const ROWS: usize = 14;
+    // Centre, reach (parts of the band) and strength of each blob, and how it wanders.
+    let blob = |k: f32, x: f32, y: f32, rx: f32, ry: f32, a: f32| {
+        let t = time * 0.21 + k * 2.1;
+        (x + 0.06 * t.sin(), y + 0.09 * (t * 0.8).cos(), rx, ry, a)
+    };
+    let blobs = [blob(0.0, 0.52, 0.12, 0.20, 0.30, 0.42), blob(1.0, 0.95, 0.10, 0.24, 0.55, 0.62), blob(2.0, 0.74, 0.52, 0.22, 0.26, 0.34)];
+    let mut mesh = egui::Mesh::default();
+    for j in 0..=ROWS {
+        for i in 0..=COLS {
+            let (x, y) = (i as f32 / COLS as f32, j as f32 / ROWS as f32);
+            let light: f32 = blobs.iter().map(|&(bx, by, rx, ry, a)| a * (-((x - bx) / rx).powi(2) - ((y - by) / ry).powi(2)).exp()).sum();
+            let fade = (1.0 - y).powf(0.8);
+            mesh.colored_vertex(rect.min + vec2(x * rect.width(), y * rect.height()), color.gamma_multiply((light * fade + 0.07 * (1.0 - y)).min(0.8)));
+        }
+    }
+    let row = COLS as u32 + 1;
+    for j in 0..ROWS as u32 {
+        for i in 0..COLS as u32 {
+            let k = j * row + i;
+            mesh.add_triangle(k, k + 1, k + row);
+            mesh.add_triangle(k + 1, k + row + 1, k + row);
+        }
+    }
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+/// MoodWave's wave in dots: a sound wave as a grid of points, large where it is loud.
+pub fn dot_wave(ui: &Ui, rect: Rect, color: Color32, time: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let step = 8.0;
+    let (cols, half) = ((rect.width() / step) as i32, (rect.height() / step / 2.0) as i32);
+    for i in 0..cols {
+        let x = i as f32 / (cols - 1).max(1) as f32;
+        // Quiet at both ends, two humps between.
+        let envelope = (std::f32::consts::PI * x).sin().powf(1.3);
+        let level = envelope * (0.55 + 0.30 * (x * 13.0 + time * 1.1).sin() + 0.15 * (x * 29.0 - time * 1.7).sin());
+        for j in -half..=half {
+            let d = j.abs() as f32 / half.max(1) as f32;
+            let inside = ((level - d) * 3.0).clamp(0.0, 1.0);
+            if inside > 0.04 {
+                let at = pos2(rect.left() + (i as f32 + 0.5) * step, rect.center().y + j as f32 * step);
+                let size = 1.2 + 3.6 * inside;
+                ui.painter().rect_filled(Rect::from_center_size(at, Vec2::splat(size)), size / 2.0, color.gamma_multiply(0.25 + 0.75 * inside));
+            }
+        }
+    }
+}
+
+/// Rounds the corners of a panel after its page has been drawn (bands of colour are square).
+pub fn round_corners(painter: &egui::Painter, rect: Rect, radius: f32, around: Color32) {
+    for (corner, sx, sy) in [(rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0), (rect.left_bottom(), 1.0, -1.0), (rect.right_bottom(), -1.0, -1.0)] {
+        let centre = corner + vec2(sx * radius, sy * radius);
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(corner, around);
+        for k in 0..=10 {
+            let (sin, cos) = (std::f32::consts::FRAC_PI_2 * k as f32 / 10.0).sin_cos();
+            mesh.colored_vertex(centre - vec2(sx * cos * radius, sy * sin * radius), around);
+        }
+        for k in 1..=10 {
+            mesh.add_triangle(0, k, k + 1);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
+/// A line of the side navigation: icon and name, on a lighter tile when its page is shown.
+pub fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool, small: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let t = ease(ui, resp.id, resp.hovered());
+    if selected {
+        ui.painter().rect_filled(rect, 9.0, elevated());
+    } else {
+        hover_fill(ui, rect, 9.0, surface(), t);
+    }
+    let color = if selected { accent() } else { lerp_color(SUBDUED, TEXT, t) };
+    let x = if small { rect.center().x } else { rect.left() + 21.0 };
+    paint_icon(ui.painter(), Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(19.0)), icon, color);
+    if small {
+        return resp.on_hover_text(label);
+    }
+    let g = galley_font(ui, label, bold(14.0), if selected { TEXT } else { color }, rect.width() - 52.0, 1);
+    ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    resp
+}
+
+/// A button with an icon and a word, in the accent or (`quiet`) see-through grey.
+pub fn action_button(ui: &mut Ui, icon: Icon, label: &str, quiet: bool) -> Response {
+    let fg = if quiet { TEXT } else { on_accent() };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), bold(14.5), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 58.0, 40.0), Sense::click());
+    let fill = match (quiet, resp.hovered()) {
+        (true, h) => Color32::from_white_alpha(if h { 40 } else { 24 }),
+        (false, true) => accent_hover(),
+        (false, false) => accent(),
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    paint_icon(ui.painter(), Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(16.0)), icon, fg);
+    ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, fg);
     resp
 }
 
@@ -577,16 +720,25 @@ pub fn paint_liked_cover(ui: &Ui, rect: Rect, radius: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
+    // The gradient's colour anywhere in the square, on a fan with rounded corners.
+    let [tl, tr, bl, br] = [(69, 13, 245), (120, 110, 240), (110, 100, 230), (196, 239, 217)].map(|(r, g, b)| Color32::from_rgb(r, g, b));
     let mut mesh = egui::Mesh::default();
-    let top = Color32::from_rgb(69, 13, 245);
-    let bottom = Color32::from_rgb(196, 239, 217);
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), Color32::from_rgb(120, 110, 240));
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), Color32::from_rgb(110, 100, 230));
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    let _ = radius;
+    let mut vertex = |p: Pos2| {
+        let (x, y) = ((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
+        mesh.colored_vertex(p, lerp_color(lerp_color(tl, tr, x), lerp_color(bl, br, x), y));
+    };
+    vertex(rect.center());
+    let r = radius.min(rect.width() / 2.0);
+    let corners = [(rect.right_bottom(), -1.0, -1.0), (rect.left_bottom(), 1.0, -1.0), (rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0)];
+    for (q, (corner, sx, sy)) in corners.into_iter().enumerate() {
+        for k in 0..=6 {
+            let (sin, cos) = (std::f32::consts::FRAC_PI_2 * (q as f32 + k as f32 / 6.0)).sin_cos();
+            vertex(corner + vec2(sx * r + cos * r, sy * r + sin * r));
+        }
+    }
+    for k in 1..=28 {
+        mesh.add_triangle(0, k, k % 28 + 1);
+    }
     ui.painter().add(Shape::mesh(mesh));
     paint_icon(ui.painter(), Rect::from_center_size(rect.center(), rect.size() * 0.42), Icon::HeartFilled, TEXT);
 }
@@ -608,13 +760,13 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         return CardResponse { open: false, play: false };
     }
     let hovered = resp.hovered();
-    hover_fill(ui, rect, 6.0, elevated(), ease(ui, resp.id, hovered));
+    hover_fill(ui, rect, 12.0, elevated(), ease(ui, resp.id, hovered));
     let img_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(img));
     let round = c.kind.round();
     if c.kind == crate::models::MediaKind::Collection {
-        paint_liked_cover(ui, img_rect, 6.0);
+        paint_liked_cover(ui, img_rect, 10.0);
     } else {
-        paint_cover(ui, img_rect, best_image(&c.images, 300).as_deref(), if round { img / 2.0 } else { 6.0 });
+        paint_cover(ui, img_rect, best_image(&c.images, 300).as_deref(), if round { img / 2.0 } else { 10.0 });
     }
     let mut play = false;
     let playable = !matches!(c.kind, crate::models::MediaKind::Genre | crate::models::MediaKind::User | crate::models::MediaKind::Folder);
@@ -635,9 +787,9 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool) -> Card
         }
     }
     let ty = img_rect.bottom() + 8.0;
-    text_trunc(ui, pos2(rect.left() + pad, ty), &c.title, 16.0, if playing { accent() } else { TEXT }, img);
+    text_bold(ui, pos2(rect.left() + pad, ty), &c.title, 15.0, if playing { accent() } else { TEXT }, img);
     if let Some(sub) = &c.subtitle {
-        let g = trunc_galley(ui, sub, 14.0, SUBDUED, img, 2);
+        let g = trunc_galley(ui, sub, 13.0, SUBDUED, img, 2);
         ui.painter().galley(pos2(rect.left() + pad, ty + 22.0), g, SUBDUED);
     }
     CardResponse { open: resp.clicked() && !play, play }
@@ -658,9 +810,9 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
     let knob = ease(ui, resp.id, active);
     let pick = resp.interact_pointer_pos().map(|p| ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0));
     let shown = if resp.dragged() { pick.unwrap_or(fraction) } else { fraction.clamp(0.0, 1.0) };
-    ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(77, 77, 77));
+    ui.painter().rect_filled(bar, 2.0, Color32::from_white_alpha(38));
     let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * shown, bar.bottom()));
-    ui.painter().rect_filled(fill, 2.0, if active { accent() } else { TEXT });
+    ui.painter().rect_filled(fill, 2.0, if active { accent_hover() } else { accent() });
     if knob > 0.0 {
         ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0 * knob, TEXT);
     }
@@ -676,18 +828,18 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
 
 /// A rounded "chip" (library filters).
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let font = FontId::proportional(14.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if selected { Color32::BLACK } else { TEXT });
-    let size = vec2(galley.size().x + 28.0, 32.0);
+    let font = bold(13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if selected { on_accent() } else { TEXT });
+    let size = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if selected {
-        TEXT
+        accent()
     } else if resp.hovered() {
         hover_bg()
     } else {
         elevated()
     };
-    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+    ui.painter().rect_filled(rect, 9.0, fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
     resp
 }
