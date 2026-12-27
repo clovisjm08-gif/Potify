@@ -75,10 +75,14 @@ jobs:
     needs: version
     # The oldest runner: its glibc is the lowest the binary asks for.
     runs-on: ubuntu-22.04
+    env:
+      MOODWAVE_BUNDLE_LIBS: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Goes into the program (build.rs), for the systems that come without it.
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0
       - run: cargo test
       - run: cargo build --release
       - name: Archive
@@ -88,6 +92,8 @@ jobs:
           chmod +x dist/MoodWave/moodwave
           cp LICENSE dist/MoodWave/LICENSE
           cp THIRD-PARTY.md dist/MoodWave/THIRD-PARTY.md
+          cp /usr/share/doc/libxkbcommon-x11-0/copyright dist/MoodWave/LICENSE-libxkbcommon
+          cp /usr/share/doc/libxcb-xkb1/copyright dist/MoodWave/LICENSE-libxcb
           tar -C dist -czf MoodWave-Linux.tar.gz MoodWave
       - uses: actions/upload-artifact@v6
         with:

@@ -3709,6 +3709,7 @@ dependencies = [
  "ehttp",
  "embed-resource",
  "image",
+ "libc",
  "mp4",
  "openh264",
  "raw-window-handle",

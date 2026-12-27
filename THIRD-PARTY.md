@@ -33,3 +33,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## libxkbcommon et libxcb-xkb (Linux seulement)
+
+<https://xkbcommon.org> et <https://xcb.freedesktop.org>, sans modification, tirées des paquets
+d'Ubuntu 22.04. Elles sont dans le programme (`src/linux.rs`) et ne servent que si le système n'a
+pas `libxkbcommon-x11`. Leurs licences (de type MIT) sont à côté de `moodwave` dans
+`MoodWave-Linux.tar.gz` : `LICENSE-libxkbcommon` et `LICENSE-libxcb`.

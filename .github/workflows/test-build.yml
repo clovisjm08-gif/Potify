@@ -1,5 +1,5 @@
-# Test builds: a push to a branch named test/... builds MoodWave for Windows and keeps the zip and
-# the installer as the run's artifact (no release).
+# Test builds: a push to a branch named test/... builds MoodWave for Windows and Linux and keeps the
+# zip, the installer and the Linux archive as the run's artifact (no release).
 name: Test build
 
 on:
@@ -45,7 +45,44 @@ jobs:
           path: |
             MoodWave-Windows-test.zip
             MoodWave-Setup.exe
-      # Also as a pre-release (never "latest"), so the zip can be fetched without signing in.
+
+  linux:
+    # The oldest runner: its glibc is the lowest the binary asks for.
+    runs-on: ubuntu-22.04
+    env:
+      MOODWAVE_BUNDLE_LIBS: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Goes into the program (build.rs), for the systems that come without it.
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0
+      - run: cargo test
+      - run: cargo build --release
+      - name: Archive
+        run: |
+          mkdir -p dist/MoodWave
+          cp target/release/potify-desktop dist/MoodWave/moodwave
+          chmod +x dist/MoodWave/moodwave
+          cp LICENSE dist/MoodWave/LICENSE
+          cp THIRD-PARTY.md dist/MoodWave/THIRD-PARTY.md
+          cp /usr/share/doc/libxkbcommon-x11-0/copyright dist/MoodWave/LICENSE-libxkbcommon
+          cp /usr/share/doc/libxcb-xkb1/copyright dist/MoodWave/LICENSE-libxcb
+          tar -C dist -czf MoodWave-Linux-test.tar.gz MoodWave
+      - uses: actions/upload-artifact@v6
+        with:
+          name: MoodWave-Linux-test
+          path: MoodWave-Linux-test.tar.gz
+
+  # Also as a pre-release (never "latest"), so the files can be fetched without signing in.
+  prerelease:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
       - name: Pre-release
         shell: bash
         env:
@@ -53,4 +90,4 @@ jobs:
         run: |
           tag="test-${GITHUB_REF_NAME//\//-}"
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" MoodWave-Windows-test.zip MoodWave-Setup.exe --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."
+          gh release create "$tag" MoodWave-Windows-test.zip MoodWave-Setup.exe MoodWave-Linux-test.tar.gz --prerelease --latest=false --target "$GITHUB_SHA" --title "Test : $GITHUB_REF_NAME" --notes "Version de test, pas une release."

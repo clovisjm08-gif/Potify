@@ -190,6 +190,16 @@ impl Drop for Browser {
         // The window plays the music: closing Potify closes it too, also a browser kept from an
         // earlier launch (it would go on playing, hidden, with no way to stop it).
         if let Some(c) = self.child.as_mut() {
+            // Asked first: killed at once, Chrome loses what it had not saved yet (it writes its
+            // cookies every 30 s or so), the Spotify sign-in among them.
+            #[cfg(not(windows))]
+            {
+                browser_command(self.port, "Browser.close");
+                let asked = Instant::now();
+                while matches!(c.try_wait(), Ok(None)) && asked.elapsed() < Duration::from_secs(3) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
             let _ = c.kill();
             let _ = c.wait();
         } else {
@@ -256,12 +266,12 @@ pub fn find_browser() -> Option<PathBuf> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        for dir in std::env::var("PATH").unwrap_or_default().split(':') {
-            for name in ["google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable", "brave-browser", "chromium", "chromium-browser"] {
-                candidates.push(Path::new(dir).join(name));
-            }
+        // Browser first, then the folders: a Chromium (often without Widevine) never wins over Chrome.
+        let path = std::env::var("PATH").unwrap_or_default();
+        for name in ["google-chrome", "google-chrome-stable", "/opt/google/chrome/chrome", "microsoft-edge", "microsoft-edge-stable", "brave-browser", "chromium", "chromium-browser"] {
+            // (An absolute name stands for itself, whatever the folder.)
+            candidates.extend(path.split(':').map(|dir| Path::new(dir).join(name)));
         }
-        candidates.push("/opt/google/chrome/chrome".into());
     }
     let found = candidates.iter().find(|p| p.is_file()).cloned();
     if found.is_none() {
