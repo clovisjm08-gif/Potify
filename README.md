@@ -1,11 +1,11 @@
 # MoodWave (Rust)
 
 <p align="center">
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Setup.exe"><img alt="Télécharger pour Windows" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows%20(installateur)-0078D6?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Setup.exe"><img alt="Télécharger pour Windows" src="screenshots/boutons/windows.svg"></a>
   &nbsp;
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Linux.tar.gz"><img alt="Télécharger pour Linux" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/MoodWave-Linux.tar.gz"><img alt="Télécharger pour Linux" src="screenshots/boutons/linux.svg"></a>
   &nbsp;
-  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Android%20(.apk)-3DDC84?style=for-the-badge&logo=android&logoColor=white"></a>
+  <a href="https://github.com/clovisjm08-gif/Potify/releases/latest/download/Potify-Android.apk"><img alt="Télécharger pour Android" src="screenshots/boutons/android.svg"></a>
 </p>
 <p align="center">Toujours la dernière version. Windows : lancer <code>MoodWave-Setup.exe</code> et suivre l'assistant. Linux : <code>tar xzf MoodWave-Linux.tar.gz</code> puis <code>./MoodWave/moodwave</code>.</p>
 
