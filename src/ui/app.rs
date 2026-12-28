@@ -68,6 +68,18 @@ enum Load<T> {
     Failed(String),
 }
 
+/// Reads a list's or an artist's page: from Spotify, else as it was kept on disk.
+fn read_page(s: &Spotify, route: Route) -> Msg {
+    let list = |uri: Option<&str>| s.list_or_kept(uri).map(|(l, kept)| (PageData::List(l.into()), kept));
+    let read = match &route {
+        Route::Album(u) | Route::Playlist(u) => list(Some(u)),
+        Route::Liked => list(None),
+        Route::Artist(u) => s.artist_or_kept(u).map(|(a, kept)| (PageData::Artist(a.into()), kept)),
+        _ => Err("page inconnue".into()),
+    };
+    Msg::Page(route, read)
+}
+
 /// A page as read. Shared, as Home, the search results, the lyrics and the queue: each image
 /// drawn reads them where they are, without copying them.
 enum PageData {
@@ -85,7 +97,12 @@ enum Msg {
     Name(Option<String>),
     Home(Result<HomeFeed, String>),
     Library(Result<Vec<LibraryItem>, String>),
-    Page(Route, Result<PageData, String>),
+    /// …and whether it is the copy kept on disk.
+    Page(Route, Result<(PageData, bool), String>),
+    /// The internet went (true) or came back (false).
+    Network(bool),
+    /// The page could not tell who is signed in, for want of internet.
+    Unknown,
     Search(String, Result<SearchResults, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
     /// The French of each line of a song's lyrics (its uri).
@@ -283,6 +300,16 @@ impl Early {
                 wake();
             });
         }
+        {
+            let (s, tx, wake) = (spotify.clone(), tx.clone(), waker(&window));
+            let _ = thread::Builder::new().name("network".into()).spawn(move || {
+                s.watch_network(|offline| {
+                    let _ = tx.send(Msg::Network(offline));
+                    wake();
+                });
+            });
+        }
+        thread::spawn(crate::offline::prune);
         let s = spotify.clone();
         let snapshot = thread::spawn(move || {
             let library = s.cached_library()?;
@@ -306,6 +333,12 @@ pub struct PotifyApp {
     ctx: egui::Context,
 
     status: Status,
+    /// No internet: what was kept on disk is shown, nothing is played.
+    offline: bool,
+    /// The song in `player` was opened to read its lyrics without the internet: the page does not play it.
+    reading: bool,
+    /// The pages shown as they were kept on disk: read again once they can be.
+    kept_pages: HashSet<Route>,
     user: Option<String>,
     window_shown: bool,
     /// The last play request, and when it was sent (to replay it once the player is reloaded).
@@ -466,6 +499,9 @@ impl PotifyApp {
             rx,
             ctx,
             status: Status::Starting,
+            offline: false,
+            reading: false,
+            kept_pages: HashSet::new(),
             user: None,
             window_shown: false,
             last_play: Default::default(),
@@ -632,6 +668,11 @@ impl PotifyApp {
         *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
         self.reorder_pending = false;
         self.auto_resume = AutoResume::Off;
+        if self.offline {
+            *self.last_play.borrow_mut() = None;
+            self.read_offline(track.as_deref().unwrap_or(&context));
+            return;
+        }
         // The player is still starting: it plays this as soon as it is ready.
         if self.status != Status::Ready {
             self.replay = true;
@@ -799,13 +840,7 @@ impl PotifyApp {
         if !self.pages.contains_key(&route) {
             return;
         }
-        self.run(move |s| {
-            let data = match &route {
-                Route::Playlist(u) => s.playlist(u).map(|l| PageData::List(l.into())),
-                _ => Err("page inconnue".into()),
-            };
-            Msg::Page(route, data)
-        });
+        self.run(move |s| read_page(s, route));
     }
 
     fn is_mine(&self, uri: &str) -> bool {
@@ -1022,8 +1057,103 @@ impl PotifyApp {
         }
     }
 
+    /// Without the internet, a song asked opens its lyrics, if nothing plays.
+    fn read_offline(&mut self, uri: &str) {
+        if !uri.starts_with("spotify:track:") || self.is_playing() {
+            self.toast("Hors ligne : la musique a besoin d'internet");
+            return;
+        }
+        let Some(item) = self.known_song(uri) else {
+            self.toast("Hors ligne : ce titre n'est pas gardé sur cet ordinateur");
+            return;
+        };
+        self.fetch_lyrics(&item);
+        self.expect = None;
+        self.player = Some(PlayerState { duration_ms: item.duration_ms, item: Some(item), is_paused: true, ..Default::default() });
+        self.reading = true;
+        self.lyrics_full = true;
+        self.lyrics_manual = None;
+        self.last_lyric_line = None;
+    }
+
+    /// A song of the pages in memory or of the statistics, with its largest cover on disk.
+    fn known_song(&self, uri: &str) -> Option<NowPlaying> {
+        let track = self
+            .pages
+            .values()
+            .find_map(|p| match p {
+                Load::Ready(PageData::List(l)) => l.tracks.iter().find(|t| t.uri == uri),
+                Load::Ready(PageData::Artist(a)) => a.top_tracks.iter().map(|(t, _)| t).find(|t| t.uri == uri),
+                _ => None,
+            })
+            .or_else(|| self.searches.values().find_map(|s| if let Load::Ready(r) = s { r.tracks.iter().find(|t| t.uri == uri) } else { None }));
+        let Some(t) = track else { return self.spotify.bridge.stats.lock().unwrap().song(uri) };
+        let mut images: Vec<&Image> = t.album.iter().flat_map(|a| &a.images).collect();
+        images.sort_by_key(|i| std::cmp::Reverse(i.width));
+        Some(NowPlaying {
+            uri: t.uri.clone(),
+            name: t.name.clone(),
+            artists: t.artists.clone(),
+            album: t.album.as_ref().map(|a| ArtistRef { uri: a.uri.clone(), name: a.name.clone() }),
+            image: images.iter().find(|i| crate::covers::kept(&i.url)).or(images.last()).map(|i| i.url.clone()),
+            duration_ms: t.duration_ms,
+            ..Default::default()
+        })
+    }
+
+    /// The song opened by `read_offline` gives way to the player's.
+    fn stop_reading(&mut self) {
+        if std::mem::take(&mut self.reading) {
+            self.player = self.spotify.bridge.state();
+            self.lyrics_full = false;
+        }
+    }
+
+    /// The internet went or came back.
+    fn network(&mut self, offline: bool) {
+        self.offline = offline;
+        if offline {
+            // What the disk has is shown, the player ready or not.
+            self.ensure_loaded();
+            return;
+        }
+        self.stop_reading();
+        // What failed is read again when it is looked at.
+        self.pages.retain(|_, p| !matches!(p, Load::Failed(_)));
+        self.searches.retain(|_, s| !matches!(s, Load::Failed(_)));
+        self.lyrics.retain(|_, l| !matches!(l, Load::Failed(_)));
+        self.translations.retain(|_, t| !matches!(t, Load::Failed(_)));
+        self.cover_colors.retain(|_, c| c.is_some());
+        if matches!(self.artist_card, Some((_, None))) {
+            self.artist_card = None;
+        }
+        self.ctx.forget_all_images();
+        match self.status {
+            Status::Ready => {
+                self.refresh_library();
+                self.run(|s| Msg::Home(s.home()));
+                self.ensure_loaded();
+            }
+            Status::Failed(_) => self.restart(),
+            // The Web Player showed the browser's "no internet" page: loaded again.
+            Status::Starting => {
+                let bridge = self.spotify.bridge.clone();
+                thread::spawn(move || {
+                    for _ in 0..20 {
+                        if bridge.is_ready() || bridge.navigate(crate::cdp::WEB_PLAYER).is_ok() {
+                            break;
+                        }
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                });
+            }
+            // Left as it is: someone may be typing there.
+            Status::Login => {}
+        }
+    }
+
     fn ensure_loaded(&mut self) {
-        if self.status != Status::Ready {
+        if self.status != Status::Ready && !self.offline {
             return;
         }
         match self.route.clone() {
@@ -1046,16 +1176,10 @@ impl PotifyApp {
                 self.forget_pages();
                 if matches!(self.pages.get(&r), None | Some(Load::Failed(_))) {
                     self.pages.insert(r.clone(), Load::Loading);
-                    self.run(move |s| {
-                        let data = match &r {
-                            Route::Album(u) => s.album(u).map(|l| PageData::List(l.into())),
-                            Route::Playlist(u) => s.playlist(u).map(|l| PageData::List(l.into())),
-                            Route::Liked => s.liked_songs().map(|l| PageData::List(l.into())),
-                            Route::Artist(u) => s.artist(u).map(|a| PageData::Artist(a.into())),
-                            _ => Err("page inconnue".into()),
-                        };
-                        Msg::Page(r, data)
-                    });
+                    self.run(move |s| read_page(s, r));
+                } else if !self.offline && self.kept_pages.remove(&r) {
+                    // Shown as it was kept, until it is read again.
+                    self.run(move |s| read_page(s, r));
                 }
             }
         }
@@ -1097,9 +1221,15 @@ impl PotifyApp {
                 PageEvent::Ready => {
                     self.run(|s| {
                         s.forget_account();
-                        let signed = s.is_signed_in() || std::env::var_os("POTIFY_GUEST").is_some();
+                        let signed = s.is_signed_in();
+                        let guest = std::env::var_os("POTIFY_GUEST").is_some();
+                        // Without the internet the page can not tell: nobody signed out.
+                        if signed.is_err() && !guest && !s.reachable() {
+                            s.doubt();
+                            return Msg::Unknown;
+                        }
                         // The name comes after: the rest does not wait for it.
-                        Msg::SignedIn(signed, None)
+                        Msg::SignedIn(guest || signed == Ok(true), None)
                     });
                 }
                 PageEvent::LoginRequired => {
@@ -1111,6 +1241,13 @@ impl PotifyApp {
                 PageEvent::State(st) => {
                     if self.stale(&st) {
                         continue;
+                    }
+                    // The lyrics being read stay, unless music starts.
+                    if self.reading {
+                        if st.is_paused {
+                            continue;
+                        }
+                        self.reading = false;
                     }
                     let new_uri = st.item.as_ref().map(|i| i.uri.clone());
                     let old_uri = self.player.as_ref().and_then(|p| p.item.as_ref()).map(|i| i.uri.clone());
@@ -1139,6 +1276,8 @@ impl PotifyApp {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Started(Ok(())) => {}
+                Msg::Network(offline) => self.network(offline),
+                Msg::Unknown => crate::log::log("compte inconnu : pas d'internet"),
                 Msg::Started(Err(e)) => self.status = Status::Failed(e),
                 Msg::SignedIn(true, name) => {
                     let first = self.status != Status::Ready;
@@ -1218,7 +1357,20 @@ impl PotifyApp {
                 Msg::Library(Err(e)) if matches!(self.library, Some(Load::Ready(_))) => crate::log::log(&format!("bibliothèque : {e}")),
                 Msg::Home(r) => self.home = Some(load(r.map(Arc::new))),
                 Msg::Library(r) => self.library = Some(load(r)),
+                // A failed reading keeps the page shown.
+                Msg::Page(route, Err(e)) if matches!(self.pages.get(&route), Some(Load::Ready(_))) => {
+                    crate::log::log(&format!("page : {e}"));
+                    self.kept_pages.insert(route);
+                }
                 Msg::Page(route, r) => {
+                    let r = r.map(|(page, kept)| {
+                        if kept {
+                            self.kept_pages.insert(route.clone());
+                        } else {
+                            self.kept_pages.remove(&route);
+                        }
+                        page
+                    });
                     // The Liked Songs are liked, without asking (a like just changed here wins).
                     if let (Route::Liked, Ok(PageData::List(l))) = (&route, &r) {
                         for t in &l.tracks {
@@ -1312,9 +1464,10 @@ impl PotifyApp {
                 }
                 Msg::Undo(t) => {
                     self.expect = None;
-                    if let Some(st) = self.spotify.bridge.state() {
+                    if let Some(st) = self.spotify.bridge.state().filter(|_| !self.reading) {
                         self.player = Some(st);
                     }
+                    self.spotify.doubt();
                     self.toast(t);
                 }
                 Msg::MyPlaylists(Ok(list)) => self.my_playlists = list,
@@ -1372,6 +1525,7 @@ impl PotifyApp {
                 Msg::Installed(Err(e)) => self.update = UpdateState::Failed(e),
                 Msg::PlaylistDeleted(uri) => {
                     self.refresh_library();
+                    crate::offline::forget(crate::offline::Kind::Page, &uri);
                     let route = Route::Playlist(uri);
                     self.pages.remove(&route);
                     self.back.retain(|r| *r != route);
@@ -1392,7 +1546,7 @@ impl PotifyApp {
 
     /// Reads whether these songs are liked, for those not known yet.
     fn ask_liked(&mut self, mut uris: Vec<String>) {
-        if self.status != Status::Ready {
+        if self.status != Status::Ready || self.offline {
             return;
         }
         uris.retain(|u| {
@@ -1479,7 +1633,7 @@ impl PotifyApp {
     /// Playing but nothing loads ("-:--" in the Web Player), or a play request that never
     /// started: after 12 s the Web Player is reloaded and the request sent again (once a minute).
     fn watch_stall(&mut self, ctx: &egui::Context) {
-        if self.status != Status::Ready {
+        if self.status != Status::Ready || self.offline {
             self.stuck_since = None;
             return;
         }
@@ -1496,6 +1650,9 @@ impl PotifyApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_secs(1));
+        if self.stuck_since.is_none() {
+            self.spotify.doubt();
+        }
         let since = *self.stuck_since.get_or_insert_with(Instant::now);
         if since.elapsed() < Duration::from_secs(12) {
             return;
@@ -1580,7 +1737,9 @@ impl PotifyApp {
     /// Pauses or resumes. The button changes at once; the page confirms a moment later.
     fn toggle_play(&mut self) {
         self.auto_resume = AutoResume::Off;
-        if self.is_playing() {
+        if self.offline && !self.is_playing() {
+            self.toast("Hors ligne : la musique a besoin d'internet");
+        } else if self.is_playing() {
             self.command("player.pause", json!({}));
             self.show_paused(true);
         } else if self.reorder_pending && self.player.as_ref().is_some_and(|p| p.item.is_some()) {
@@ -1624,6 +1783,9 @@ impl PotifyApp {
     /// will play (from its queue); the page confirms a moment later.
     fn skip(&mut self, forward: bool) {
         self.auto_resume = AutoResume::Off;
+        if self.reading {
+            return;
+        }
         self.command(if forward { "player.next" } else { "player.previous" }, json!({}));
         let Some(p) = self.player.clone() else { return };
         let Some(current) = p.item.clone().filter(|i| !i.is_ad) else { return };
@@ -1679,8 +1841,15 @@ impl PotifyApp {
         if let Some(item) = item.filter(|i| !i.is_ad).cloned() {
             if item.uri.starts_with("spotify:track:") {
                 self.history.push(&item.uri);
-            }
-            if self.lyrics_full {
+                // Read even if they are not shown: they are kept for when the internet is gone.
+                self.fetch_lyrics(&item);
+                if let Some(url) = item.image.clone() {
+                    self.run(move |s| {
+                        s.keep_cover(&url);
+                        Msg::Toast(String::new())
+                    });
+                }
+            } else if self.lyrics_full {
                 self.fetch_lyrics(&item);
             }
         }
@@ -1857,6 +2026,9 @@ fn load<T>(r: Result<T, String>) -> Load<T> {
     }
 }
 
+/// The width of the top bar's "Hors ligne".
+const OFFLINE_PILL: f32 = 104.0;
+
 /// How round the panels are.
 const PANEL_RADIUS: f32 = 14.0;
 
@@ -1952,7 +2124,7 @@ impl eframe::App for PotifyApp {
 
         self.paint_backdrop(ui, shown && !minimized);
         let has_item = self.player.as_ref().is_some_and(|p| p.item.is_some());
-        if self.lyrics_fullscreen && !(self.lyrics_full && has_item && self.status == Status::Ready) {
+        if self.lyrics_fullscreen && !(self.lyrics_full && has_item && (self.status == Status::Ready || self.offline)) {
             self.set_lyrics_fullscreen(&ctx, false);
         }
         // The Canvas lives only while it can be seen: anything else lets it go, memory and all.
@@ -1962,7 +2134,7 @@ impl eframe::App for PotifyApp {
             .and_then(|p| p.item.as_ref())
             .filter(|i| !i.is_ad && i.uri.starts_with("spotify:track:"))
             .map(|i| i.uri.clone())
-            .filter(|_| shown && !minimized && !self.canvas_off && !self.lyrics_fullscreen && self.side == Side::NowPlaying);
+            .filter(|_| shown && !minimized && !self.offline && !self.canvas_off && !self.lyrics_fullscreen && self.side == Side::NowPlaying);
         match canvas_for {
             None => self.canvas = None,
             Some(uri) if self.canvas.as_ref().is_none_or(|c| c.uri != uri) => {
@@ -2038,7 +2210,7 @@ impl eframe::App for PotifyApp {
             Frame::new().inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| {
                 round_frame(panel()).show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    if self.lyrics_full && has_item && self.status == Status::Ready {
+                    if self.lyrics_full && has_item && (self.status == Status::Ready || self.offline) {
                         self.lyrics_full_view(ui);
                     } else {
                         self.main_view(ui);
@@ -2073,7 +2245,7 @@ impl PotifyApp {
 
         // Then the search field.
         let x = left.min_rect().right() + 12.0;
-        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 256.0 } else { 134.0 };
+        let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 256.0 } else { 134.0 } - if self.offline { OFFLINE_PILL + 14.0 } else { 0.0 };
         let pill = Rect::from_min_size(pos2(x, full.top()), vec2(room.clamp(160.0, 440.0), full.height()));
         let hovered = ui.rect_contains_pointer(pill);
         let focused = ui.memory(|m| m.has_focus(egui::Id::unique("search")));
@@ -2120,6 +2292,15 @@ impl PotifyApp {
         if icon_button(&mut right, Icon::Browser, 20.0, self.window_shown, "Afficher / masquer la fenêtre du lecteur web").clicked() {
             let v = !self.window_shown;
             self.show_browser(v);
+        }
+        if self.offline {
+            right.add_space(6.0);
+            let g = right.painter().layout_no_wrap("Hors ligne".into(), bold(13.0), TEXT);
+            let (r, resp) = right.allocate_exact_size(vec2(OFFLINE_PILL, 32.0), Sense::hover());
+            right.painter().rect_filled(r, 10.0, elevated());
+            right.painter().circle_filled(pos2(r.left() + 14.0, r.center().y), 4.0, Color32::from_rgb(255, 176, 60));
+            right.painter().galley(pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, TEXT);
+            resp.on_hover_text("Pas d'internet : pages, paroles, pochettes et statistiques gardées sur cet ordinateur. Un double-clic sur un titre ouvre ses paroles. La musique revient avec internet.");
         }
         if let UpdateState::Available(rel) = &self.update {
             let tip = format!("MoodWave {} est disponible", rel.version);
@@ -2417,6 +2598,8 @@ impl PotifyApp {
 
     fn main_view(&mut self, ui: &mut Ui) {
         match &self.status {
+            // Kept on this computer, or nothing to do with the player.
+            Status::Starting | Status::Failed(_) if self.offline || matches!(self.route, Route::Stats | Route::Settings) => {}
             // Home and the library (of the last launch, or from before a restart of the player)
             // are there: shown while the player starts.
             Status::Starting if matches!(self.library, Some(Load::Ready(_))) => {}
@@ -2811,8 +2994,8 @@ impl PotifyApp {
             Some(Load::Ready(f)) => f.clone(),
             Some(Load::Failed(e)) => {
                 let e = e.clone();
-                centered_message(ui, "L'accueil n'a pas pu être chargé", &e, false);
-                if ui.button("Réessayer").clicked() {
+                self.page_failed(ui, "L'accueil n'a pas pu être chargé", &e);
+                if !self.offline && ui.button("Réessayer").clicked() {
                     self.home = None;
                     self.ensure_loaded();
                 }
@@ -3043,12 +3226,21 @@ impl PotifyApp {
         });
     }
 
+    /// A page that could not be read; without the internet, how to have it next time.
+    fn page_failed(&self, ui: &mut Ui, head: &str, error: &str) {
+        if self.offline {
+            centered_message(ui, "Page pas encore gardée", "Ouvre-la une fois avec internet, et tu pourras la revoir hors ligne.", false);
+        } else {
+            centered_message(ui, head, error, false);
+        }
+    }
+
     fn list_view(&mut self, ui: &mut Ui, route: &Route) {
         let list = match self.pages.get(route) {
             Some(Load::Ready(PageData::List(l))) => l.clone(),
             Some(Load::Failed(e)) => {
                 let e = e.clone();
-                centered_message(ui, "Cette page n'a pas pu être chargée", &e, false);
+                self.page_failed(ui, "Cette page n'a pas pu être chargée", &e);
                 return;
             }
             _ => {
@@ -3409,6 +3601,10 @@ impl PotifyApp {
     }
 
     fn set_liked(&mut self, uri: String, liked: bool) {
+        if self.offline {
+            self.toast("Hors ligne : les likes ont besoin d'internet");
+            return;
+        }
         self.just_liked = (liked && self.settings.motion).then(|| (uri.clone(), Instant::now()));
         self.liked.insert(uri.clone(), liked);
         self.toast(if liked { "Ajouté aux Titres likés" } else { "Retiré des Titres likés" });
@@ -3424,7 +3620,7 @@ impl PotifyApp {
             Some(Load::Ready(PageData::Artist(a))) => a.clone(),
             Some(Load::Failed(e)) => {
                 let e = e.clone();
-                centered_message(ui, "Cet artiste n'a pas pu être chargé", &e, false);
+                self.page_failed(ui, "Cet artiste n'a pas pu être chargé", &e);
                 return;
             }
             _ => {
@@ -3544,7 +3740,7 @@ impl PotifyApp {
             return;
         };
         let mut open = None;
-        if self.status == Status::Ready && !item.is_ad && item.uri.starts_with("spotify:track:") {
+        if (self.status == Status::Ready || self.offline) && !item.is_ad && item.uri.starts_with("spotify:track:") {
             self.fetch_lyrics(&item);
         }
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -3631,7 +3827,7 @@ impl PotifyApp {
                         let uri = artist.uri.clone();
                         self.artist_card = Some((uri.clone(), None));
                         self.run(move |s| {
-                            let brief = s.artist(&uri).ok().map(|p| ArtistBrief {
+                            let brief = s.artist_or_kept(&uri).ok().map(|(p, _)| ArtistBrief {
                                 uri: p.artist.uri.clone(),
                                 name: p.artist.name.clone(),
                                 image: best_image(&p.artist.images, 64),
@@ -3814,7 +4010,9 @@ impl PotifyApp {
         match self.lyrics.get(&item.uri) {
             Some(Load::Ready(Some(l))) => {
                 let l = l.clone();
-                let current = if l.synced { l.lines.iter().rposition(|x| x.start_ms <= position + 300) } else { None };
+                // Read without the music: all the lines are lit, and stay where they are scrolled.
+                let synced = l.synced && !self.reading;
+                let current = if synced { l.lines.iter().rposition(|x| x.start_ms <= position + 300) } else { None };
                 if current != self.last_lyric_line {
                     self.last_lyric_line = current;
                 }
@@ -3851,17 +4049,17 @@ impl PotifyApp {
                 let anchor = lyrics_rect.height() * 0.32;
                 let follow = match current {
                     Some(c) => tops[c] + heights[c] / 2.0 - anchor,
-                    None if l.synced => -anchor + 40.0,
+                    None if synced => -anchor + 40.0,
                     None => 0.0,
                 };
                 let hover = ui.rect_contains_pointer(lyrics_rect);
                 let wheel = if hover { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
                 let max_off = (total - lyrics_rect.height() * 0.5).max(0.0);
-                if wheel != 0.0 || !l.synced {
+                if wheel != 0.0 || !synced {
                     let base = self.lyrics_manual.map(|(o, _)| o).unwrap_or(follow);
                     self.lyrics_manual = Some(((base - wheel).clamp(-anchor, max_off), Instant::now()));
                 }
-                if l.synced && self.lyrics_manual.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(4)) {
+                if synced && self.lyrics_manual.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(4)) {
                     self.lyrics_manual = None;
                 }
                 let wanted = self.lyrics_manual.map(|(o, _)| o).unwrap_or(follow);
@@ -3878,11 +4076,11 @@ impl PotifyApp {
                     if rect.bottom() < lyrics_rect.top() - 10.0 || rect.top() > lyrics_rect.bottom() + 10.0 {
                         continue;
                     }
-                    let lit = !l.synced;
+                    let lit = !synced;
                     let resp = ui.interact(rect.intersect(lyrics_rect), egui::Id::unique(("lyrics-line", k)), Sense::click());
                     let sung = current == Some(k);
                     let mut alpha = ctx.animate_value_with_time(egui::Id::unique(("lyrics-alpha", k)), if lit { 1.0 } else if sung { 0.45 } else { 0.28 }, 0.3);
-                    if l.synced && resp.hovered() && !lit {
+                    if synced && resp.hovered() && !lit {
                         alpha = alpha.max(0.55);
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -3893,7 +4091,7 @@ impl PotifyApp {
                     let lift = ctx.animate_value_with_time(egui::Id::unique(("lyrics-lift", k)), if current == Some(k) { 1.0 } else { 0.0 }, 0.3);
                     let at = rect.min + vec2(lift * 6.0, 0.0);
                     let text = l.lines[k].text.trim();
-                    if sung && l.synced && !text.is_empty() {
+                    if sung && synced && !text.is_empty() {
                         // The sung line lights up word by word, with the voice.
                         let end = l.lines.get(k + 1).map(|n| n.start_ms).unwrap_or(l.lines[k].start_ms + 5_000);
                         let job = karaoke_job(&l.lines[k], text, position, end, black(size), alpha * (0.15 + 0.85 * edge), 0.15 + 0.85 * edge, width);
@@ -3906,7 +4104,7 @@ impl PotifyApp {
                         let a = (alpha * 0.85 + lift * 0.45).min(0.85) * (0.15 + 0.85 * edge);
                         clip.galley_with_override_text_color(at + vec2(0.0, g.size().y + 4.0), s.clone(), Color32::from_white_alpha((255.0 * a) as u8));
                     }
-                    if l.synced && resp.clicked() {
+                    if synced && resp.clicked() {
                         seek = Some(l.lines[k].start_ms);
                         self.lyrics_manual = None;
                     }
@@ -3918,7 +4116,7 @@ impl PotifyApp {
                 ui.allocate_rect(lyrics_rect, Sense::hover());
             }
             Some(Load::Ready(None)) | Some(Load::Failed(_)) => {
-                painter.text(lyrics_rect.left_top() + vec2(0.0, lyrics_rect.height() * 0.3), egui::Align2::LEFT_TOP, "Pas de paroles pour ce titre.", black(28.0), Color32::from_white_alpha(170));
+                painter.text(lyrics_rect.left_top() + vec2(0.0, lyrics_rect.height() * 0.3), egui::Align2::LEFT_TOP, if self.offline { "Pas de paroles gardées pour ce titre." } else { "Pas de paroles pour ce titre." }, black(28.0), Color32::from_white_alpha(170));
             }
             _ => {
                 ui.put(Rect::from_center_size(lyrics_rect.left_top() + vec2(20.0, lyrics_rect.height() * 0.3), vec2(28.0, 28.0)), egui::Spinner::new().color(TEXT));
@@ -4839,6 +5037,8 @@ impl PotifyApp {
         self.home = None;
         self.library = None;
         self.pages.clear();
+        self.kept_pages.clear();
+        self.reading = false;
         self.searches.clear();
         self.liked.clear();
         self.liked_asked.clear();
@@ -4864,6 +5064,8 @@ impl PotifyApp {
     fn clear_cache(&mut self, ctx: &egui::Context) {
         self.home = None;
         self.pages.clear();
+        self.kept_pages.clear();
+        crate::offline::clear();
         self.searches.clear();
         self.lyrics.clear();
         self.translations.clear();
@@ -4975,7 +5177,7 @@ impl PotifyApp {
             self.shortcut_settings(ui);
 
             settings_section(ui, "Stockage");
-            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.", |ui| {
+            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes, paroles et traductions gardées, aussi pour le mode hors ligne. Elles se rechargent quand tu les rouvres avec internet.", |ui| {
                 ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
             }) {
                 self.clear_cache(&ctx);
@@ -5467,6 +5669,82 @@ mod tests {
 }
 
 // --- Mini player -----------------------------------------------------------------------
+
+/// Without the internet: what is kept is shown, and all comes back with it.
+#[cfg(test)]
+mod offline {
+    use super::*;
+
+    /// MoodWave without its player nor its network watch.
+    fn app() -> (PotifyApp, Sender<PageEvent>) {
+        let (page_tx, page_rx) = channel();
+        let spotify = Spotify::new(Bridge::new(page_tx.clone(), || {}));
+        let (tx, rx) = channel();
+        let early = Early { spotify, page_rx, tx, rx, window: Arc::default(), snapshot: thread::spawn(|| None) };
+        (PotifyApp::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), early), page_tx)
+    }
+
+    fn song(n: usize) -> Track {
+        Track { uri: format!("spotify:track:horsligne{n}"), name: format!("Titre {n}"), duration_ms: 200_000, playable: true, ..Default::default() }
+    }
+
+    fn list() -> TrackList {
+        TrackList { uri: "spotify:playlist:horsligne".into(), title: "Playlist".into(), tracks: (0..3).map(song).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_song_opens_its_lyrics() {
+        let (mut app, page) = app();
+        let route = Route::Playlist(list().uri);
+        app.pages.insert(route.clone(), Load::Ready(PageData::List(list().into())));
+        app.pages.insert(Route::Liked, Load::Failed("réseau".into()));
+        app.network(true);
+        app.play(list().uri, Some(song(1).uri), Some(1));
+        assert!(app.reading && app.lyrics_full && !app.replay);
+        assert_eq!(app.current_uri(), Some(song(1).uri.as_str()));
+        // The page's own paused song does not take its place; music does.
+        let state = |paused| PlayerState { item: Some(NowPlaying { uri: song(2).uri, ..Default::default() }), is_paused: paused, ..Default::default() };
+        page.send(PageEvent::State(state(true))).unwrap();
+        app.pump();
+        assert_eq!(app.current_uri(), Some(song(1).uri.as_str()));
+        page.send(PageEvent::State(state(false))).unwrap();
+        app.pump();
+        assert!(!app.reading && app.current_uri() == Some(song(2).uri.as_str()));
+        // A song heard is not left for lyrics.
+        app.play(list().uri, Some(song(1).uri), Some(1));
+        assert_eq!(app.current_uri(), Some(song(2).uri.as_str()));
+        app.network(false);
+        assert!(app.pages.contains_key(&route) && !app.pages.contains_key(&Route::Liked));
+    }
+
+    #[test]
+    fn a_kept_page_is_read_again() {
+        let (mut app, _page) = app();
+        let route = Route::Playlist(list().uri);
+        let answer = |app: &mut PotifyApp, r| {
+            app.tx.send(Msg::Page(route.clone(), r)).unwrap();
+            app.pump();
+        };
+        answer(&mut app, Ok((PageData::List(list().into()), true)));
+        assert!(app.kept_pages.contains(&route));
+        // Still out of reach: the page stays.
+        answer(&mut app, Err("réseau".into()));
+        assert!(matches!(app.pages.get(&route), Some(Load::Ready(_))) && app.kept_pages.contains(&route));
+        answer(&mut app, Ok((PageData::List(list().into()), false)));
+        assert!(app.kept_pages.is_empty());
+    }
+
+    /// The page can not tell who is signed in: nobody signed out, nothing is forgotten.
+    #[test]
+    fn unknown_is_not_signed_out() {
+        let (mut app, _page) = app();
+        app.library = Some(Load::Ready(vec![]));
+        app.warm = true;
+        app.tx.send(Msg::Unknown).unwrap();
+        app.pump();
+        assert!(app.warm && app.library.is_some() && app.status == Status::Starting);
+    }
+}
 
 impl PotifyApp {
     /// Turns the mini player on or off, and remembers it for the next launch.

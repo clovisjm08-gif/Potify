@@ -20,6 +20,7 @@ mod json;
 mod log;
 mod lyrics;
 mod models;
+mod offline;
 mod settings;
 mod shuffle;
 mod single;

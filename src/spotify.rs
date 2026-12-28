@@ -8,9 +8,11 @@
 use crate::bridge::Bridge;
 use crate::json::JsonPath;
 use crate::models::*;
+use crate::offline::{self, Kind};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -50,7 +52,16 @@ pub struct Spotify {
     username: Mutex<Option<String>>,
     /// Counts the pauses asked: a resume that sees one go by does not start the song again.
     pauses: std::sync::atomic::AtomicU64,
+    /// Spotify can not be reached (see `watch_network`): nothing is asked of it.
+    offline: AtomicBool,
+    /// A request failed: whether Spotify can still be reached is to be checked.
+    doubt: AtomicBool,
 }
+
+/// What the requests answer without the internet.
+pub const OFFLINE: &str = "pas de connexion internet";
+/// How often Spotify is tried again while it can not be reached.
+const RETRY: Duration = Duration::from_secs(5);
 
 fn parse_ops(text: &str) -> Option<HashMap<String, String>> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -140,6 +151,9 @@ impl Spotify {
             language: sys_language(),
             username: Mutex::new(None),
             pauses: std::sync::atomic::AtomicU64::new(0),
+            offline: AtomicBool::new(false),
+            // Checked once at launch.
+            doubt: AtomicBool::new(true),
         });
         let updater = me.clone();
         thread::spawn(move || updater.refresh_ops());
@@ -150,6 +164,75 @@ impl Spotify {
     pub fn forget_account(&self) {
         *self.web.lock().unwrap() = None;
         *self.username.lock().unwrap() = None;
+    }
+
+    // --- The internet -----------------------------------------------------------
+
+    pub fn is_offline(&self) -> bool {
+        self.offline.load(Ordering::Relaxed)
+    }
+
+    /// Something that needs the internet failed: `watch_network` looks whether it is still there.
+    pub fn doubt(&self) {
+        self.doubt.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether Spotify's site answers, whatever it says. Asked twice: one lost request is not a cut.
+    pub fn reachable(&self) -> bool {
+        (0..2).any(|n| {
+            if n > 0 {
+                thread::sleep(Duration::from_secs(1));
+            }
+            self.agent.head(crate::cdp::WEB_PLAYER).config().timeout_global(Some(Duration::from_secs(8))).build().call().is_ok()
+        })
+    }
+
+    /// Tells `changed` when the internet goes (true) or comes back (false). Nothing is sent while
+    /// all goes well: Spotify is tried only after a failure, then every `RETRY` until it answers.
+    pub fn watch_network(&self, changed: impl Fn(bool)) {
+        loop {
+            if self.doubt.swap(false, Ordering::Relaxed) || self.is_offline() {
+                let offline = !self.reachable();
+                if self.offline.swap(offline, Ordering::Relaxed) != offline {
+                    crate::log::log(if offline { "internet coupé : mode hors ligne" } else { "internet est revenu" });
+                    changed(offline);
+                }
+                thread::sleep(RETRY);
+            } else {
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    /// `fresh`, kept for later; without it, what was kept of it (true). What Spotify says is gone
+    /// is forgotten.
+    fn or_kept<T: serde::Serialize + serde::de::DeserializeOwned>(&self, key: &str, fresh: Result<T, String>) -> Result<(T, bool), String> {
+        match fresh {
+            Ok(v) => {
+                offline::keep(Kind::Page, key, &v);
+                Ok((v, false))
+            }
+            Err(e) if e == GONE => {
+                offline::forget(Kind::Page, key);
+                Err(e)
+            }
+            Err(e) => offline::find(Kind::Page, key).map(|v| (v, true)).ok_or(e),
+        }
+    }
+
+    /// An album, a playlist or the Liked Songs (None), and whether it is the copy kept on disk.
+    pub fn list_or_kept(&self, uri: Option<&str>) -> Result<(TrackList, bool), String> {
+        let fresh = match uri {
+            None => self.liked_songs(),
+            Some(u) if u.starts_with("spotify:album:") => self.album(u),
+            Some(u) => self.playlist(u),
+        };
+        self.or_kept(uri.unwrap_or("liked"), fresh)
+    }
+
+    /// An artist's page, and whether it is the copy kept on disk.
+    pub fn artist_or_kept(&self, uri: &str) -> Result<(ArtistPage, bool), String> {
+        self.or_kept(uri, self.artist(uri))
     }
 
     // --- Credentials -----------------------------------------------------------
@@ -172,8 +255,9 @@ impl Spotify {
         Ok(w)
     }
 
-    pub fn is_signed_in(&self) -> bool {
-        self.web_token().is_ok_and(|w| !w.anonymous)
+    /// Whether an account is signed in; an error when the page could not tell.
+    pub fn is_signed_in(&self) -> Result<bool, String> {
+        self.web_token().map(|w| !w.anonymous)
     }
 
     fn client_token(&self, w: &WebToken) -> Result<String, String> {
@@ -196,6 +280,7 @@ impl Spotify {
             .header("accept", "application/json")
             .header("content-type", "application/json")
             .send(body.to_string())
+            .inspect_err(|_| self.doubt())
             .map_err(|e| format!("clienttoken : {e}"))?;
         let status = r.status().as_u16();
         let v: Value = r.body_mut().read_json().map_err(|e| format!("clienttoken HTTP {status} : {e}"))?;
@@ -211,6 +296,9 @@ impl Spotify {
 
     /// A request to `*.spotify.com` with the Web Player's credentials. Returns status and body.
     fn send(&self, method: &str, url: &str, body: Option<String>) -> Result<(u16, String), String> {
+        if self.is_offline() {
+            return Err(OFFLINE.into());
+        }
         for attempt in 0..2 {
             let w = self.web_token()?;
             let c = self.client_token(&w)?;
@@ -237,7 +325,7 @@ impl Spotify {
                 }
                 req.header("content-type", "application/json;charset=UTF-8").send(body.clone().unwrap_or_default())
             };
-            let mut r = result.map_err(|e| e.to_string())?;
+            let mut r = result.inspect_err(|_| self.doubt()).map_err(|e| e.to_string())?;
             let status = r.status().as_u16();
             let text = r.body_mut().read_to_string().unwrap_or_default();
             if status == 401 {
@@ -275,6 +363,9 @@ impl Spotify {
             "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}},
         });
         let mutation = is_mutation(name);
+        if self.is_offline() {
+            return Err(OFFLINE.into());
+        }
         let direct = self.send("POST", PATHFINDER, Some(body.to_string()));
         let response = match direct {
             Ok((200, text)) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?,
@@ -628,13 +719,28 @@ impl Spotify {
         Ok(out)
     }
 
-    /// The song's lyrics, the backing vocals in parentheses.
+    /// The song's lyrics, the backing vocals in parentheses. Kept on disk; the ones kept are
+    /// given when none can be had.
     pub fn lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
-        let mut found = self.find_lyrics(item)?;
-        for line in found.iter_mut().flat_map(|l| &mut l.lines) {
-            crate::lyrics::mark_backing(line);
+        let found = if self.is_offline() { Err(OFFLINE.into()) } else { self.find_lyrics(item) };
+        match found {
+            Ok(Some(mut l)) => {
+                l.lines.iter_mut().for_each(crate::lyrics::mark_backing);
+                offline::keep(Kind::Lyrics, &item.uri, &l);
+                Ok(Some(l))
+            }
+            none => match offline::find(Kind::Lyrics, &item.uri) {
+                Some(l) => Ok(Some(l)),
+                None => none,
+            },
         }
-        Ok(found)
+    }
+
+    /// Puts the cover on disk, if it is not there.
+    pub fn keep_cover(&self, url: &str) {
+        if !crate::covers::kept(url) {
+            self.cover(url);
+        }
     }
 
     /// The French of each of the song's lines (translate.rs).
@@ -865,7 +971,7 @@ impl Spotify {
         if position_ms > 0 {
             args["positionMs"] = json!(position_ms);
         }
-        self.bridge.call_timeout("player.play", args, Duration::from_secs(30)).map(|_| ())
+        self.bridge.call_timeout("player.play", args, Duration::from_secs(30)).inspect_err(|_| self.doubt()).map(|_| ())
     }
 
     /// Resumes the song shown. Just after the Web Player opened, the song it shows is the one
@@ -1125,10 +1231,13 @@ fn check_errors(name: &str, response: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The page asked does not exist (any more).
+const GONE: &str = "introuvable";
+
 fn entity<'a>(v: &'a Value, path: &str) -> Result<&'a Value, String> {
     let e = v.at(path).ok_or_else(|| format!("pas de {path}"))?;
     if e.typename().as_deref() == Some("NotFound") {
-        return Err("introuvable".into());
+        return Err(GONE.into());
     }
     Ok(e)
 }

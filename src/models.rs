@@ -4,9 +4,10 @@
 // GraphQL entities (search, catalog, playlists) and bridge player messages -> plain structs.
 
 use crate::json::JsonPath;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Image {
     pub url: String,
     pub width: Option<i64>,
@@ -23,20 +24,20 @@ pub fn best_image(images: &[Image], want: i64) -> Option<String> {
         .map(|i| i.url.clone())
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ArtistRef {
     pub uri: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AlbumRef {
     pub uri: String,
     pub name: String,
     pub images: Vec<Image>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Track {
     pub uri: String,
     /// The row's id in a playlist: what removing it from the playlist names.
@@ -70,7 +71,7 @@ pub struct Album {
     pub copyrights: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Artist {
     pub uri: String,
     pub name: String,
@@ -92,7 +93,7 @@ pub struct Playlist {
 }
 
 /// What a card on a shelf, in a search tab or in the library points to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
     Track,
     Album,
@@ -155,7 +156,7 @@ impl MediaKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaCard {
     pub uri: String,
     pub kind: MediaKind,
@@ -187,7 +188,7 @@ pub struct SearchResults {
     pub playlists: Vec<MediaCard>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ArtistPage {
     pub artist: Artist,
     pub header_image: Option<String>,
@@ -199,7 +200,7 @@ pub struct ArtistPage {
 }
 
 /// A page with a cover, a title and a list of songs: an album, a playlist or Liked Songs.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TrackList {
     pub uri: String,
     pub kind_label: String,
@@ -229,7 +230,7 @@ pub struct LibraryItem {
     pub pinned: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LyricsLine {
     pub start_ms: i64,
     pub text: String,
@@ -238,7 +239,7 @@ pub struct LyricsLine {
     pub words: Vec<(i64, usize)>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Lyrics {
     pub lines: Vec<LyricsLine>,
     pub synced: bool,

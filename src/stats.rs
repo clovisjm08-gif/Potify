@@ -5,7 +5,7 @@
 // The player's states tell it all: the time between two states counts for the song that played
 // between them. The bridge feeds it (not the interface), so a hidden window counts too.
 
-use crate::models::PlayerState;
+use crate::models::{ArtistRef, NowPlaying, PlayerState};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -268,6 +268,13 @@ impl Stats {
         out
     }
 
+    /// A song heard before, by its uri (without its length).
+    pub fn song(&self, uri: &str) -> Option<NowPlaying> {
+        let s = self.songs.get(uri)?;
+        let artist = |(uri, name): &(String, String)| ArtistRef { uri: uri.clone(), name: name.clone() };
+        Some(NowPlaying { uri: uri.to_owned(), name: s.name.clone(), artists: s.artists.iter().map(artist).collect(), image: s.image.clone(), ..Default::default() })
+    }
+
     /// The songs that counted as played today.
     pub fn played_today(&mut self, now: i64) -> HashSet<String> {
         self.settle(now);
@@ -338,8 +345,6 @@ pub fn long_time(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ArtistRef, NowPlaying};
-
     const T0: i64 = 20_000 * DAY_MS;
 
     fn state(song: &str, artists: &[&str], position: i64, paused: bool, now: i64) -> PlayerState {

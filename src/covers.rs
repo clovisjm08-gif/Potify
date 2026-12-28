@@ -29,19 +29,24 @@ fn is_picture(b: &[u8]) -> bool {
     b.starts_with(&[0xff, 0xd8, 0xff]) || b.starts_with(b"\x89PNG") || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
 }
 
-struct Store {
-    dir: PathBuf,
-    max: u64,
+/// A folder of files found by what they were kept under (an address, a uri).
+pub struct Store {
+    pub dir: PathBuf,
+    pub max: u64,
 }
 
 impl Store {
-    fn path(&self, url: &str) -> PathBuf {
+    pub fn path(&self, url: &str) -> PathBuf {
         self.dir.join(&crate::update::sha256(url.as_bytes())[..40])
     }
 
     fn get(&self, url: &str) -> Option<Vec<u8>> {
-        let path = self.path(url);
-        let bytes = std::fs::read(&path).ok().filter(|b| is_picture(b))?;
+        self.read(url).filter(|b| is_picture(b))
+    }
+
+    pub fn read(&self, key: &str) -> Option<Vec<u8>> {
+        let path = self.path(key);
+        let bytes = std::fs::read(&path).ok()?;
         let used = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if used.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > TOUCH)
             && let Ok(f) = std::fs::File::options().write(true).open(&path)
@@ -52,20 +57,23 @@ impl Store {
     }
 
     fn put(&self, url: &str, bytes: &[u8]) {
-        if !is_picture(bytes) {
-            return;
+        if is_picture(bytes) {
+            self.write(url, bytes);
         }
+    }
+
+    pub fn write(&self, key: &str, bytes: &[u8]) {
         let _ = std::fs::create_dir_all(&self.dir);
-        let path = self.path(url);
-        // Two threads may save the same picture: each writes its own file first.
+        let path = self.path(key);
+        // Two threads may save the same file: each writes its own file first.
         let tmp = path.with_extension(format!("{:?}.tmp", std::thread::current().id()).replace(['(', ')'], ""));
         if std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }
 
-    /// Past the limit: the pictures not used for the longest go.
-    fn prune(&self) {
+    /// Past the limit: the files not used for the longest go.
+    pub fn prune(&self) {
         let Ok(files) = std::fs::read_dir(&self.dir) else { return };
         let mut files: Vec<(SystemTime, u64, PathBuf)> = files
             .flatten()
@@ -109,6 +117,11 @@ pub fn read(url: &str, download: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec
         store.put(url, &bytes);
         Some(bytes)
     })
+}
+
+/// Whether the picture at `url` is on the disk.
+pub fn kept(url: &str) -> bool {
+    lasting(url) && store().path(url).exists()
 }
 
 /// Deletes the pictures kept (« Vider le cache », signed out).
