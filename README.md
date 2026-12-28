@@ -73,6 +73,9 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   panneau « En cours de lecture », comme dans l'appli Spotify. Elle ne prend de la mémoire que
   pendant qu'elle est à l'écran (rien fenêtre réduite ou cachée), s'arrête avec la musique, et se
   masque d'un clic droit sur la vidéo.
+- **Mode hors ligne** : sans internet, MoodWave montre l'accueil, la bibliothèque, les pages déjà ouvertes, les pochettes,
+  les statistiques et les paroles des titres écoutés, gardés sur l'ordinateur (double-clic sur un titre : ses paroles).
+  La musique, elle, a besoin d'internet : elle n'est jamais enregistrée.
 - Panneau droit : vue « En cours de lecture », file d'attente (double-clic pour sauter à un titre, glisser pour
   le déplacer, croix pour le retirer).
 - **Paroles façon Apple Music** (bouton micro de la barre de lecture) : grandes lignes qui défilent

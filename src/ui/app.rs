@@ -337,6 +337,8 @@ pub struct PotifyApp {
     offline: bool,
     /// The song in `player` was opened to read its lyrics without the internet: the page does not play it.
     reading: bool,
+    /// The last song asked to play, and when: its lyrics open if it turns out there is no internet.
+    asked: Option<(String, Instant)>,
     /// The pages shown as they were kept on disk: read again once they can be.
     kept_pages: HashSet<Route>,
     user: Option<String>,
@@ -501,6 +503,7 @@ impl PotifyApp {
             status: Status::Starting,
             offline: false,
             reading: false,
+            asked: None,
             kept_pages: HashSet::new(),
             user: None,
             window_shown: false,
@@ -673,6 +676,9 @@ impl PotifyApp {
             self.read_offline(track.as_deref().unwrap_or(&context));
             return;
         }
+        // The Web Player takes long to say that it has no internet.
+        self.spotify.doubt();
+        self.asked = Some((track.clone().unwrap_or_else(|| context.clone()), Instant::now()));
         // The player is still starting: it plays this as soon as it is ready.
         if self.status != Status::Ready {
             self.replay = true;
@@ -1115,6 +1121,11 @@ impl PotifyApp {
         if offline {
             // What the disk has is shown, the player ready or not.
             self.ensure_loaded();
+            if let Some((uri, _)) = self.asked.take().filter(|(_, at)| at.elapsed() < Duration::from_secs(30)) {
+                *self.last_play.borrow_mut() = None;
+                self.replay = false;
+                self.read_offline(&uri);
+            }
             return;
         }
         self.stop_reading();
@@ -1748,6 +1759,7 @@ impl PotifyApp {
             self.show_paused(false);
         } else {
             crate::log::log("clic lecture : reprise");
+            self.spotify.doubt();
             self.run(|s| match s.resume() {
                 Ok(()) => Msg::Toast(String::new()),
                 Err(e) => Msg::Undo(format!("Lecture impossible : {e}")),
@@ -5713,7 +5725,15 @@ mod offline {
         // A song heard is not left for lyrics.
         app.play(list().uri, Some(song(1).uri), Some(1));
         assert_eq!(app.current_uri(), Some(song(2).uri.as_str()));
+        // The cut found out just after a song was asked: the same.
         app.network(false);
+        app.player = None;
+        app.play(list().uri, Some(song(0).uri), Some(0));
+        assert!(!app.reading);
+        app.network(true);
+        assert!(app.reading && !app.replay && app.current_uri() == Some(song(0).uri.as_str()));
+        app.network(false);
+        assert!(app.player.is_none() && !app.lyrics_full);
         assert!(app.pages.contains_key(&route) && !app.pages.contains_key(&Route::Liked));
     }
 
