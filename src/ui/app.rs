@@ -97,7 +97,8 @@ enum Msg {
     Liked(String, bool),
     /// What Spotify says of the songs asked by `ask_liked`.
     LikedRead(Result<Vec<(String, bool)>, String>),
-    Volume(f32),
+    /// The volume the page says, and when it was asked.
+    Volume(super::volume::Reading, Instant),
     /// The Spotify Connect devices, the PC's sound outputs (id, name) and the one in use.
     Outputs(Vec<Device>, Vec<(String, String)>, String),
     /// The page took the shuffle setting (true) or could not yet (false: kept for the next play).
@@ -361,7 +362,7 @@ pub struct PotifyApp {
     seek_preview: Option<f32>,
     /// The shuffle the user chose that the page has not confirmed yet: applied at the next play.
     shuffle_choice: Option<bool>,
-    volume: f32,
+    volume: super::volume::Volume,
     volume_before_mute: f32,
     /// When a key held down last moved the volume or the song.
     held_at: Option<Instant>,
@@ -502,7 +503,7 @@ impl PotifyApp {
             just_liked: None,
             seek_preview: None,
             shuffle_choice: None,
-            volume: 1.0,
+            volume: super::volume::Volume::load(),
             volume_before_mute: 1.0,
             held_at: None,
             choosing: None,
@@ -1121,6 +1122,8 @@ impl PotifyApp {
                         self.shuffle_choice = None;
                     }
                     self.player = Some(st);
+                    // The song starting tells the real volume; it may also have changed elsewhere.
+                    self.volume.check_in(Duration::from_secs(1), Instant::now());
                 }
                 PageEvent::Queue(q) => self.queue = Some(q.into()),
                 PageEvent::NoDrm => self.toast(
@@ -1182,9 +1185,7 @@ impl PotifyApp {
                         if self.settings.equalizer != equalizer::Gains::default() && !self.eq_blocked {
                             self.send_equalizer();
                         }
-                        self.run(|s| {
-                            Msg::Volume(s.command("volume.get", json!({})).ok().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32)
-                        });
+                        self.volume.check_in(Duration::ZERO, Instant::now());
                         self.command("player.state", json!({}));
                     }
                     self.ensure_loaded();
@@ -1280,9 +1281,7 @@ impl PotifyApp {
                     }
                 }
                 Msg::LikedRead(Err(e)) => crate::log::log(&format!("titres likés : {e}")),
-                Msg::Volume(v) => {
-                    self.volume = v;
-                }
+                Msg::Volume(r, asked) => self.volume.read(r, asked),
                 Msg::Outputs(devices, list, current) => {
                     self.devices = devices;
                     self.outputs = list;
@@ -1768,8 +1767,8 @@ impl PotifyApp {
             Action::Previous => self.skip(false),
             Action::SeekForward => self.seek_by(5000),
             Action::SeekBack => self.seek_by(-5000),
-            Action::VolumeUp => self.set_volume(self.volume + 0.05),
-            Action::VolumeDown => self.set_volume(self.volume - 0.05),
+            Action::VolumeUp => self.set_volume(self.volume.level + 0.05),
+            Action::VolumeDown => self.set_volume(self.volume.level - 0.05),
             Action::Mute => self.toggle_mute(),
             Action::Shuffle => self.toggle_shuffle(),
             Action::Repeat => self.cycle_repeat(),
@@ -1805,19 +1804,45 @@ impl PotifyApp {
         self.seek_to(to);
     }
 
+    /// The volume bar shows the volume really heard: read from the page when it may have changed.
+    fn follow_volume(&mut self) {
+        let now = Instant::now();
+        self.volume.save(now, false);
+        // Back on the window.
+        if self.ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.volume.check_in(Duration::ZERO, now);
+        }
+        if self.status != Status::Ready {
+            return;
+        }
+        if self.volume.take_due(now) {
+            let (tx, ctx, spotify) = (self.tx.clone(), self.ctx.clone(), self.spotify.clone());
+            thread::spawn(move || {
+                // No answer: the bar keeps what it shows.
+                if let Some(r) = spotify.command("volume.now", json!({})).ok().and_then(|v| super::volume::Reading::from_json(&v)) {
+                    let _ = tx.send(Msg::Volume(r, now));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        if let Some(wait) = self.volume.next(now) {
+            self.ctx.request_repaint_after(wait);
+        }
+    }
+
     fn set_volume(&mut self, level: f32) {
         let v = level.clamp(0.0, 1.0);
-        if (v - self.volume).abs() > f32::EPSILON {
-            self.volume = v;
+        if (v - self.volume.level).abs() > f32::EPSILON {
+            self.volume.choose(v, Instant::now());
             self.command("volume.set", json!({"level": v}));
         }
     }
 
     fn toggle_mute(&mut self) {
-        if self.volume <= 0.001 {
+        if self.volume.level <= 0.001 {
             self.set_volume(self.volume_before_mute.max(0.1));
         } else {
-            self.volume_before_mute = self.volume;
+            self.volume_before_mute = self.volume.level;
             self.set_volume(0.0);
         }
     }
@@ -1866,12 +1891,14 @@ fn round_frame(fill: Color32) -> Frame {
 
 impl eframe::App for PotifyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.volume.save(Instant::now(), true);
         self.spotify.bridge.shutdown();
     }
 
     /// Also while the window is minimized or hidden: the player's news, and the taskbar's buttons.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump();
+        self.follow_volume();
         #[cfg(windows)]
         {
             let clicks: Vec<_> = self.thumbs.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
@@ -4419,9 +4446,9 @@ impl PotifyApp {
         let right = Rect::from_min_max(pos2(full.right() - third.min(340.0), full.top()), full.max);
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
         rui.add_space(12.0);
-        let vol = progress_bar(&mut rui, 96.0, self.volume);
+        let vol = progress_bar(&mut rui, 96.0, self.volume.level);
         if let Some(v) = vol.dragging.or(vol.released) {
-            self.volume = v;
+            self.volume.choose(v, Instant::now());
             if vol.released.is_some() || rui.input(|i| i.pointer.is_decidedly_dragging()) {
                 self.command("volume.set", json!({"level": v}));
             }
@@ -4440,9 +4467,9 @@ impl PotifyApp {
             }).sum()
         });
         if notches != 0.0 {
-            self.set_volume(self.volume + notches * 0.05);
+            self.set_volume(self.volume.level + notches * 0.05);
         }
-        let muted = self.volume <= 0.001;
+        let muted = self.volume.level <= 0.001;
         if icon_button(&mut rui, if muted { Icon::VolumeMute } else { Icon::Volume }, 18.0, false, if muted { "Réactiver le son" } else { "Couper le son" }).clicked() {
             self.toggle_mute();
         }

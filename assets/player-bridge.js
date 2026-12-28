@@ -588,6 +588,25 @@
     },
 
     'volume.get': () => need().playback.getVolume(),
+    // The volume really heard. Until the page's player has started, getVolume may answer 1 whatever
+    // the volume is: a full volume is believed only from a loaded song or from another active device.
+    // -> {level: 0..1 | null, sure}
+    'volume.now': async () => {
+      const said = await need().playback.getVolume();
+      const level = typeof said === 'number' ? said : null;
+      if (level !== null && level < 0.999) return { level, sure: true };
+      let elsewhere = false;
+      try {
+        elsewhere = (await need().resolve('ConnectDevicesAPI').getDevices()).some(d => d.isActive && !d.isLocal);
+      } catch (e) { /* unknown: as if it were here */ }
+      if (elsewhere) return { level, sure: level !== null };
+      const player = await localPlayer().catch(() => null);
+      const el = player && player._player;
+      if (el instanceof HTMLMediaElement && el.readyState > 0 && typeof player._playerVolume === 'number') {
+        return { level: player._playerVolume, sure: true };
+      }
+      return { level, sure: false };
+    },
     'volume.set': a => need().playback.setVolume(a.level),
 
     'library.contains': a => need().library.contains(...a.uris),
