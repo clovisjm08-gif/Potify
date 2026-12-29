@@ -414,16 +414,21 @@ pub enum Show {
     Playlists,
 }
 
-/// The buttons that choose what the results show, for the kinds found only.
+/// The buttons that choose what the results show, for the kinds found only (everything when the
+/// kind chosen before is not among them).
 pub fn filters(ui: &mut Ui, r: &SearchResults, show: &mut Show) {
+    let parts = [
+        (Show::All, "Tout", true),
+        (Show::Songs, "Titres", !r.tracks.is_empty()),
+        (Show::Artists, "Artistes", !r.artists.is_empty()),
+        (Show::Albums, "Albums", !r.albums.is_empty()),
+        (Show::Playlists, "Playlists", !r.playlists.is_empty()),
+    ];
+    if !parts.iter().any(|(part, _, found)| part == show && *found) {
+        *show = Show::All;
+    }
     ui.horizontal_wrapped(|ui| {
-        for (part, name, found) in [
-            (Show::All, "Tout", true),
-            (Show::Songs, "Titres", !r.tracks.is_empty()),
-            (Show::Artists, "Artistes", !r.artists.is_empty()),
-            (Show::Albums, "Albums", !r.albums.is_empty()),
-            (Show::Playlists, "Playlists", !r.playlists.is_empty()),
-        ] {
+        for (part, name, found) in parts {
             if found && chip(ui, name, *show == part).clicked() {
                 *show = part;
             }
