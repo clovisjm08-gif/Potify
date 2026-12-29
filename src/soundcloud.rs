@@ -19,6 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("../assets/soundcloud.html");
+/// What puts the player's sound in mono, in its own frame.
+const SOUND_SCRIPT: &str = include_str!("../assets/soundcloud-sound.js");
 const BINDING: &str = "__mwSoundCloud";
 /// A link that did not start by then is given up.
 const START_WITHIN: Duration = Duration::from_secs(25);
@@ -60,6 +62,10 @@ pub struct SoundCloud {
     /// Kept from one list to the next, as Spotify does.
     modes: Mutex<(bool, Repeat)>,
     volume: Mutex<Option<f32>>,
+    /// The same sound on both sides.
+    mono: AtomicBool,
+    /// One change of it told to the page at a time.
+    telling_mono: Mutex<()>,
     /// What to load for a song of the list, when its uri does not say it all.
     sources: Mutex<std::collections::HashMap<String, String>>,
     on_news: OnceLock<OnNews>,
@@ -122,6 +128,21 @@ impl SoundCloud {
 
     pub fn set_volume(&self, level: f32) {
         *self.volume.lock().unwrap() = Some(level);
+    }
+
+    /// Mono or stereo, from the next `tell_mono` or start of the player on.
+    pub fn set_mono(&self, on: bool) {
+        self.mono.store(on, Ordering::SeqCst);
+    }
+
+    /// Tells the page, when there is one. Two changes close together: both tell the newest.
+    pub fn tell_mono(&self) -> Result<(), String> {
+        let _one = self.telling_mono.lock().unwrap();
+        let cdp = self.page.lock().unwrap().as_ref().map(|p| p.cdp.clone());
+        match cdp {
+            Some(cdp) => evaluate(&cdp, &format!("window.MoodWave.mono({})", self.mono.load(Ordering::SeqCst))).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     /// Plays `songs` from the one at `first`, at `start_ms` in it. As `play`, returns once it plays.
@@ -317,7 +338,7 @@ impl SoundCloud {
         drop(old);
         let started = Instant::now();
         let url = serve_page()?;
-        let mut browser = Browser::start_page(&url, "soundcloud")?;
+        let mut browser = Browser::start_page(&url, crate::cdp::PLAYER)?;
         let target = browser.page_target(&url)?;
         let weak = Arc::downgrade(self);
         let cdp = Cdp::connect(
@@ -334,6 +355,10 @@ impl SoundCloud {
         )?;
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
+        // Without it the music plays all the same, in stereo.
+        if let Err(e) = cdp.send("Page.enable", json!({})).and_then(|_| cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": SOUND_SCRIPT}))) {
+            crate::log::log(&format!("SoundCloud : mono impossible : {e}"));
+        }
         // Hidden: not to be treated as a page nobody looks at.
         let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
         #[cfg(not(windows))]
@@ -351,6 +376,9 @@ impl SoundCloud {
         browser.set_mode(HostMode::Low);
         crate::log::log(&format!("SoundCloud : lecteur prêt en {} ms", started.elapsed().as_millis()));
         *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), browser });
+        if let Err(e) = self.tell_mono() {
+            crate::log::log(&format!("SoundCloud : mono : {e}"));
+        }
         // Spotify was asked while it started: nobody needs it any more.
         if !self.is_active() {
             self.close();
@@ -939,6 +967,61 @@ mod tests {
         assert_eq!((back.current.unwrap().name, back.next_up[0].uid.clone(), back.next_up[0].artists[0].name.clone()), ("T1".into(), Some("2".into()), "A".into()));
     }
 
+    /// Mono, then stereo again, while a song plays: what goes to the sound card is measured in the
+    /// Widget's own frame.
+    fn mono_for_real(sc: &SoundCloud) {
+        let target = sc.page.lock().unwrap().as_ref().unwrap().browser.page_target("http://127.0.0.1").unwrap();
+        let (tx, contexts) = std::sync::mpsc::channel();
+        let cdp = Cdp::connect(
+            &target,
+            Box::new(move |method, params| {
+                let c = &params["context"];
+                if method == "Runtime.executionContextCreated" && c["origin"] == "https://w.soundcloud.com" && c["auxData"]["isDefault"] == true {
+                    let _ = tx.send(c["id"].clone());
+                }
+            }),
+        )
+        .unwrap();
+        cdp.send("Runtime.enable", json!({})).unwrap();
+        let context = contexts.recv_timeout(Duration::from_secs(5)).expect("le cadre du Widget");
+        let run = |js: &str| {
+            let r = cdp.send("Runtime.evaluate", json!({"expression": js, "contextId": context, "returnByValue": true})).unwrap();
+            assert!(r.get("exceptionDetails").is_none(), "{r}");
+            r["result"]["value"].clone()
+        };
+        // What goes to the output is listened to as well, on two channels as it plays it.
+        let gates = run(r#"(() => {
+          window.__ears = [...window.__mwGates].map(([ctx, gate]) => {
+            const both = gate.connect(new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' }));
+            const split = both.connect(new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }));
+            return [0, 1].map(i => split.connect(new AnalyserNode(ctx, { fftSize: 32768 }), i));
+          });
+          return window.__ears.length;
+        })()"#);
+        assert!(gates.as_u64() > Some(0), "le lecteur n'a pas de moteur audio : {gates}");
+        let heard = || {
+            thread::sleep(Duration::from_millis(2500));
+            let v = run(r#"(() => {
+              let sound = 0, apart = 0;
+              for (const ears of window.__ears) {
+                const [l, r] = ears.map(e => { const b = new Float32Array(e.fftSize); e.getFloatTimeDomainData(b); return b; });
+                for (let i = 0; i < l.length; i++) { sound = Math.max(sound, Math.abs(l[i]), Math.abs(r[i])); apart = Math.max(apart, Math.abs(l[i] - r[i])); }
+              }
+              return [sound, apart];
+            })()"#);
+            (v[0].as_f64().unwrap_or(-1.0), v[1].as_f64().unwrap_or(-1.0))
+        };
+        sc.set_mono(true);
+        sc.tell_mono().unwrap();
+        let mono = heard();
+        sc.set_mono(false);
+        sc.tell_mono().unwrap();
+        let stereo = heard();
+        println!("(son, écart entre les côtés) : mono {mono:?}, stéréo {stereo:?}");
+        assert!(mono.0 > 0.001 && mono.1 == 0.0, "mono : {mono:?}");
+        assert!(stereo.0 > 0.001 && stereo.1 > 0.0001, "stéréo : {stereo:?}");
+    }
+
     /// The real thing: SoundCloud reached, a song heard, then a playlist. Needs the Internet and a
     /// browser: `cargo test plays_for_real -- --ignored --nocapture`
     #[test]
@@ -962,6 +1045,7 @@ mod tests {
         // On Windows, in MoodWave's own player, not in a browser instead of it.
         #[cfg(windows)]
         assert!(sc.page.lock().unwrap().as_mut().unwrap().browser.trim(), "WebView2 non utilisé");
+        mono_for_real(&sc);
         sc.call("player.pause", &Value::Null, &|_| None).unwrap();
         wait("pause", &|s| s.is_paused);
         sc.call("player.seek", &json!({"positionMs": 60_000}), &|_| None).unwrap();

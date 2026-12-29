@@ -664,6 +664,7 @@ impl PotifyApp {
                 app.hold_global();
             }
         }
+        app.spotify.bridge.soundcloud.set_mono(app.settings.mono);
         match app.settings.chosen_service() {
             Some(Service::Spotify) => {}
             Some(Service::SoundCloud) => app.enter_soundcloud(),
@@ -1325,8 +1326,8 @@ impl PotifyApp {
                                 Msg::Toast(String::new())
                             });
                         }
-                        // A new page starts without the equalizer.
-                        if self.settings.equalizer != equalizer::Gains::default() && !self.eq_blocked {
+                        // A new page starts without the equalizer, in stereo.
+                        if (self.settings.mono || self.settings.equalizer != equalizer::Gains::default()) && !self.eq_blocked {
                             self.send_equalizer();
                         }
                         self.volume.check_in(Duration::ZERO, Instant::now());
@@ -6103,6 +6104,12 @@ impl PotifyApp {
     }
 
     fn playback_settings(&mut self, ui: &mut Ui) {
+        group(ui, "Son", |ui| {
+            if Line::new(Icon::Speaker, "Son mono", "Le même son dans les deux oreilles. Utile quand un instrument ne sort que d'un côté, ou avec un seul écouteur. Agit sur la musique jouée sur ce PC.").toggle(ui, &mut self.settings.mono) {
+                self.settings.save();
+                self.change_mono();
+            }
+        });
         group(ui, "Recommandations intelligentes", |ui| {
             if Line::new(Icon::HeartFilled, "Selon le mood de ta journée", "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.").toggle(ui, &mut self.settings.day_mood) {
                 self.settings.save();
@@ -6481,13 +6488,26 @@ impl PotifyApp {
         }
     }
 
-    /// Gives the page the equalizer's bands. Not ready: it gets them when it is.
+    /// « Son mono » was switched: heard at once, on Spotify and on SoundCloud.
+    fn change_mono(&mut self) {
+        self.eq_blocked = false;
+        self.send_equalizer();
+        self.spotify.bridge.soundcloud.set_mono(self.settings.mono);
+        self.run(|s| {
+            if let Err(e) = s.bridge.soundcloud.tell_mono() {
+                crate::log::log(&format!("SoundCloud : mono : {e}"));
+            }
+            Msg::Toast(String::new())
+        });
+    }
+
+    /// Gives the page the equalizer's bands, and mono or stereo. Not ready: it gets them when it is.
     fn send_equalizer(&mut self) {
         if self.status != Status::Ready || self.with_sounds() {
             return;
         }
         self.eq_seq += 1;
-        self.command("eq.set", json!({"gains": self.settings.equalizer, "seq": self.eq_seq}));
+        self.command("eq.set", json!({"gains": self.settings.equalizer, "mono": self.settings.mono, "seq": self.eq_seq}));
     }
 
     /// The sound does not get through the equalizer (nothing is heard): the page is loaded again
@@ -6496,7 +6516,7 @@ impl PotifyApp {
         if std::mem::replace(&mut self.eq_blocked, true) {
             return;
         }
-        self.toast("L'égaliseur ne marche pas avec ce titre : je recharge le lecteur sans lui.");
+        self.toast(if self.settings.mono { "Le son mono ne marche pas avec ce titre : je recharge le lecteur sans lui." } else { "L'égaliseur ne marche pas avec ce titre : je recharge le lecteur sans lui." });
         self.auto_resume = AutoResume::Armed;
         let bridge = self.spotify.bridge.clone();
         thread::spawn(move || {
