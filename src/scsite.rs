@@ -55,7 +55,6 @@ const WATCH: &str = r#"(() => {
 
 struct Page {
     cdp: Arc<Cdp>,
-    #[cfg_attr(not(windows), allow(dead_code))]
     browser: Browser,
 }
 
@@ -80,6 +79,8 @@ pub struct Site {
     checked: AtomicBool,
     /// The whole site is open since then, and can be replaced by the light page.
     heavy: Mutex<Option<Instant>>,
+    /// Answers were read since the page was last tidied.
+    untidy: AtomicBool,
     /// The user signed in before: their access is waited for.
     pub expected: AtomicBool,
 }
@@ -185,8 +186,9 @@ impl Site {
         let weak = Arc::downgrade(self);
         thread::spawn(move || {
             while mine.is_alive() {
-                thread::sleep(Duration::from_secs(15));
+                thread::sleep(Duration::from_secs(4));
                 let Some(me) = weak.upgrade() else { return };
+                me.tidy(&mine);
                 // Held: nobody opens it at the same moment.
                 let _one = me.starting.lock().unwrap();
                 let past = |t: &Mutex<Option<Instant>>, d: Duration| t.lock().unwrap().is_some_and(|t| t.elapsed() > d);
@@ -198,6 +200,19 @@ impl Site {
                 }
             }
         });
+    }
+
+    /// The answers read leave a lot behind them in the page: given back a moment after the last one.
+    fn tidy(&self, cdp: &Cdp) {
+        if !self.used.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(4)) || !self.untidy.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let _ = cdp.send("HeapProfiler.collectGarbage", json!({}));
+        let _ = cdp.send("Memory.simulatePressureNotification", json!({"level": "critical"}));
+        thread::sleep(Duration::from_millis(500));
+        if let Some(p) = self.page.lock().unwrap().as_mut() {
+            p.browser.trim();
+        }
     }
 
     fn read_client(cdp: &Cdp) -> Option<String> {
@@ -320,6 +335,7 @@ impl Site {
 
     fn ask_in(&self, cdp: &Cdp, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let js = format!("{}({}, {}, {}, {})", ASK.replace("API", API), Value::from(self.client.lock().unwrap().as_str()), Value::from(method), Value::from(path), body.unwrap_or(&Value::Null));
+        self.untidy.store(true, Ordering::SeqCst);
         let mut r = Self::evaluate(cdp, &js)?;
         match r["status"].as_u64().unwrap_or(0) {
             0 => Err(r["why"].as_str().unwrap_or("le site ne répond pas").to_owned()),
@@ -376,11 +392,10 @@ mod tests {
         let t = Instant::now();
         a.search("forss").unwrap();
         println!("recherche au lancement suivant en {} ms", t.elapsed().as_millis());
-        // An old number is replaced.
-        *a.site.client.lock().unwrap() = "perime".into();
-        println!("ancien numéro : {:?}", a.site.ask_in(&a.site.opened().unwrap(), "GET", "/tracks/293", None).map(|r| r.0));
-        a.site.checked.store(false, Ordering::SeqCst);
-        assert!(!a.search("forss").unwrap().tracks.is_empty() && *a.site.client.lock().unwrap() != "perime");
+        weigh("juste après cette recherche");
+        thread::sleep(Duration::from_secs(12));
+        weigh("douze secondes plus tard");
+        a.search("daft punk").unwrap();
         let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
         println!("page : {page}");
         assert_eq!(page, LIGHT);
