@@ -7,9 +7,19 @@ use crate::ui::shortcuts::Bindings;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// Where the music comes from, chosen on the first screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Spotify,
+    /// No Spotify account: its player is not even started.
+    SoundCloud,
+}
+
 /// What the Settings page remembers between launches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// None: not chosen yet (the first screen asks).
+    pub service: Option<Service>,
     /// Looks for a new version at each launch.
     pub check_updates: bool,
     /// The mini player is open (kept between launches).
@@ -51,6 +61,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            service: None,
             check_updates: true,
             mini_player: false,
             accent: crate::ui::theme::DEFAULT_ACCENT,
@@ -83,9 +94,23 @@ impl Settings {
         Settings::from_json(&v)
     }
 
+    /// The service chosen. Whoever used MoodWave before there was a choice keeps Spotify.
+    pub fn chosen_service(&self) -> Option<Service> {
+        self.service.or_else(|| {
+            let mut dir = std::fs::read_dir(crate::cdp::data_dir()).ok()?;
+            let used = dir.any(|f| f.is_ok_and(|f| f.file_name().to_str().is_some_and(|n| n.ends_with("-profile") && !n.starts_with("soundcloud"))));
+            used.then_some(Service::Spotify)
+        })
+    }
+
     fn from_json(v: &Value) -> Settings {
         let d = Settings::default();
         Settings {
+            service: match v["service"].as_str() {
+                Some("spotify") => Some(Service::Spotify),
+                Some("soundcloud") => Some(Service::SoundCloud),
+                _ => None,
+            },
             check_updates: v["check_updates"].as_bool().unwrap_or(d.check_updates),
             mini_player: v["mini_player"].as_bool().unwrap_or(d.mini_player),
             accent: color(&v["accent"]).unwrap_or(d.accent),
@@ -109,6 +134,10 @@ impl Settings {
 
     pub fn save(&self) {
         let v = json!({
+            "service": self.service.map(|s| match s {
+                Service::Spotify => "spotify",
+                Service::SoundCloud => "soundcloud",
+            }),
             "check_updates": self.check_updates,
             "mini_player": self.mini_player,
             "accent": self.accent,
@@ -245,6 +274,7 @@ mod tests {
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
         let s = Settings::from_json(&json!({"check_updates": false, "mini_player": true}));
         assert_eq!(s, Settings { check_updates: false, mini_player: true, ..Settings::default() });
+        assert_eq!(Settings::from_json(&json!({"service": "soundcloud"})).service, Some(Service::SoundCloud));
         let s = Settings::from_json(&json!({"accent": [1, 2, 3], "background": [4, 5, 6], "cover_theme": true, "cover_background": false}));
         assert_eq!((s.accent, s.background, s.cover_theme, s.cover_background), ([1, 2, 3], [4, 5, 6], true, false));
         // A broken colour: the default.

@@ -1,6 +1,15 @@
-## MoodWave 0.5.6
+## MoodWave 0.6.0
 
-### De nouveaux Réglages
+### Spotify ou SoundCloud
+- **Au choix dès le départ** : à la première ouverture, MoodWave te demande avec quel compte tu veux écouter ta musique. Tu utilises déjà MoodWave ? Rien ne change, tu restes sur Spotify. Le choix se fait aussi dans Réglages → Général → Service de musique.
+- **Les mêmes pages avec ton compte SoundCloud, même gratuit** : accueil, recherche, artistes, tes playlists, tes titres likés, la file d'attente, l'aléatoire et les statistiques. Tu te connectes sur le site de SoundCloud, dans une fenêtre qui se cache ensuite.
+- **Un lien, sans compte** : colle le lien d'un titre, d'une playlist ou d'un artiste dans la page SoundCloud, et il se lit dans MoodWave.
+- **Ce qui est différent avec SoundCloud** : l'égaliseur et le choix de la sortie audio marchent seulement avec Spotify. Les titres réservés aux abonnés de SoundCloud se limitent à un extrait, et quelques titres refusent de se lire en dehors de leur site.
+- C'est la première version de cette partie : quelques défauts sont possibles.
+
+### Déjà dans la 0.5.6
+
+#### De nouveaux Réglages
 - **Cinq onglets** à la place de la longue page : Apparence, Lecture, Égaliseur, Raccourcis et Général.
 - **Un aperçu de ton thème** en haut d'Apparence : un petit MoodWave dessiné, qui montre tout de suite tes couleurs, le fond flou, l'effet verre et les listes compactes.
 - **Des cartes avec des icônes**, dans la couleur de ton thème. Un clic n'importe où sur une ligne active ou désactive l'option.
@@ -136,7 +145,7 @@
 
 ### 💻 Windows — `MoodWave-Setup.exe` (recommandé)
 1. Lancer `MoodWave-Setup.exe` (si Windows avertit : « Informations complémentaires » → « Exécuter quand même ») et suivre l'assistant.
-2. Au premier lancement, se connecter à Spotify dans la fenêtre qui s'ouvre.
+2. Au premier lancement, choisir Spotify ou SoundCloud, puis se connecter dans la fenêtre qui s'ouvre.
 
 Sans installation : `MoodWave-Windows.zip`, à extraire, puis lancer `MoodWave.exe`.
 
@@ -149,4 +158,4 @@ Sans installation : `MoodWave-Windows.zip`, à extraire, puis lancer `MoodWave.e
 L'application Android [Potify](https://github.com/amorish/Potify) d'origine, compilée depuis son code source (commit `447ac8f`), version de débogage.
 
 ---
-Licence GPL-3.0. MoodWave n'est ni affilié à Spotify ni approuvé par Spotify.
+Licence GPL-3.0. MoodWave n'est ni affilié à Spotify ou SoundCloud ni approuvé par eux.

@@ -108,6 +108,11 @@ pub enum MediaKind {
     Other,
 }
 
+/// A song (not a podcast's episode, nor an ad), of Spotify or of the SoundCloud account.
+pub fn is_song(uri: &str) -> bool {
+    uri.starts_with("spotify:track:") || uri.starts_with("soundcloud:tracks:")
+}
+
 impl MediaKind {
     pub fn of(uri: &str) -> MediaKind {
         let mut parts = uri.split(':');
@@ -115,10 +120,11 @@ impl MediaKind {
         let a = parts.next().unwrap_or("");
         let b = parts.nth(1).unwrap_or("");
         match a {
-            "track" => MediaKind::Track,
+            "track" | "tracks" => MediaKind::Track,
             "album" => MediaKind::Album,
-            "artist" => MediaKind::Artist,
-            "playlist" => MediaKind::Playlist,
+            "artist" | "users" => MediaKind::Artist,
+            "playlist" | "playlists" => MediaKind::Playlist,
+            "me" => MediaKind::Collection,
             "show" => MediaKind::Show,
             "episode" => MediaKind::Episode,
             "audiobook" => MediaKind::Audiobook,
