@@ -11,13 +11,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const HOME: &str = "https://soundcloud.com/";
+/// A page of the same site with nothing on it: the site itself takes some 200 MB.
+const LIGHT: &str = "https://soundcloud.com/robots.txt";
 const SIGN_IN: &str = "https://soundcloud.com/signin";
 const API: &str = "https://api-v2.soundcloud.com";
 
 /// What the page does for MoodWave: a request with the site's own identity.
-const ASK: &str = r#"(async (method, path, body) => {
+const ASK: &str = r#"(async (known, method, path, body) => {
   const h = window.__sc_hydration || [];
-  const id = (h.find(x => x.hydratable === 'apiClient') || { data: {} }).data.id;
+  const id = (h.find(x => x.hydratable === 'apiClient') || { data: {} }).data.id || known;
   if (!id) return { status: 0, why: 'le site ne se charge pas' };
   const token = (document.cookie.match(/(?:^|; )oauth_token=([^;]+)/) || [])[1];
   const auth = token ? 'OAuth ' + decodeURIComponent(token) : window.__mwAuth;
@@ -64,6 +66,8 @@ pub struct Site {
     page: Mutex<Option<Page>>,
     used: Mutex<Option<Instant>>,
     starting: Mutex<()>,
+    /// The site's own number for its requests, read when it opens.
+    client: Mutex<String>,
     /// The user signed in before: their access is waited for.
     pub expected: AtomicBool,
 }
@@ -89,7 +93,12 @@ impl Site {
         let _ = crate::cdp::set_window_visible(&cdp, false);
         // Hidden: not to be treated as a page nobody looks at.
         let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
-        while Self::evaluate(&cdp, "!!(window.__sc_hydration || []).find(x => x.hydratable === 'apiClient')") != Ok(Value::Bool(true)) {
+        loop {
+            let id = Self::evaluate(&cdp, "((window.__sc_hydration || []).find(x => x.hydratable === 'apiClient') || { data: {} }).data.id || ''");
+            if let Some(id) = id.ok().and_then(|v| v.as_str().map(str::to_owned)).filter(|i| !i.is_empty()) {
+                *self.client.lock().unwrap() = id;
+                break;
+            }
             if started.elapsed() > Duration::from_secs(30) || !cdp.is_alive() {
                 return Err("le site de SoundCloud ne s'ouvre pas".into());
             }
@@ -104,6 +113,7 @@ impl Site {
                 thread::sleep(Duration::from_millis(200));
             }
         }
+        self.lighten(&cdp);
         crate::log::log(&format!("site SoundCloud ouvert en {} ms", started.elapsed().as_millis()));
         *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), browser });
         let weak = Arc::downgrade(self);
@@ -122,6 +132,35 @@ impl Site {
             }
         });
         Ok(cdp)
+    }
+
+    /// Leaves the site for its empty page: MoodWave's requests go on from there. Not when the
+    /// access is only in the site's page itself.
+    fn lighten(&self, cdp: &Cdp) {
+        let cookie = Self::evaluate(cdp, "/(?:^|; )oauth_token=/.test(document.cookie)") == Ok(Value::Bool(true));
+        if !cookie && self.expected.load(Ordering::SeqCst) {
+            return;
+        }
+        let since = Instant::now();
+        if cdp.send("Page.navigate", json!({"url": LIGHT})).is_err() {
+            return;
+        }
+        let there = format!("location.href === '{LIGHT}' && document.readyState === 'complete'");
+        while since.elapsed() < Duration::from_secs(8) && Self::evaluate(cdp, &there) != Ok(Value::Bool(true)) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        // What the site held is given back at once.
+        let _ = cdp.send("HeapProfiler.collectGarbage", json!({}));
+        let _ = cdp.send("Memory.forciblyPurgeJavaScriptMemory", json!({}));
+    }
+
+    /// Once the user is in.
+    pub fn signed_in(&self) {
+        self.expected.store(true, Ordering::SeqCst);
+        self.hide();
+        if let Some(c) = self.opened() {
+            self.lighten(&c);
+        }
     }
 
     fn opened(&self) -> Option<Arc<Cdp>> {
@@ -205,7 +244,7 @@ impl Site {
     }
 
     fn ask_in(&self, cdp: &Cdp, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
-        let js = format!("{}({}, {}, {})", ASK.replace("API", API), Value::from(method), Value::from(path), body.unwrap_or(&Value::Null));
+        let js = format!("{}({}, {}, {}, {})", ASK.replace("API", API), Value::from(self.client.lock().unwrap().as_str()), Value::from(method), Value::from(path), body.unwrap_or(&Value::Null));
         let mut r = Self::evaluate(cdp, &js)?;
         match r["status"].as_u64().unwrap_or(0) {
             0 => Err(r["why"].as_str().unwrap_or("le site ne répond pas").to_owned()),
@@ -222,6 +261,21 @@ mod tests {
     #[test]
     #[ignore = "ouvre le vrai site"]
     fn site_for_real() {
+        // The memory before and after leaving the site for its empty page.
+        let weigh = |what: &str| {
+            let show = if cfg!(windows) {
+                std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -like '*soundcloud-site*' } | ForEach-Object { (Get-Process -Id $_.ProcessId).PrivateMemorySize64 / 1MB } | Measure-Object -Sum -Maximum | ForEach-Object { \"$([int]$_.Sum) Mo, dont $([int]$_.Maximum)\" }"]).output()
+            } else {
+                std::process::Command::new("sh").args(["-c", "ps -eo rss,args | grep '[s]oundcloud-site' | awk '{s+=$1} END {print int(s/1024) \" Mo\"}'"]).output()
+            };
+            println!("mémoire, {what} : {}", show.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default());
+        };
+        {
+            let b = Browser::start_page(HOME, "soundcloud-site").unwrap();
+            let _ = b.page_target(HOME);
+            thread::sleep(Duration::from_secs(12));
+            weigh("site entier");
+        }
         let a = crate::scaccount::Account::new();
         let t = Instant::now();
         let found = a.search("forss").unwrap();
@@ -238,6 +292,9 @@ mod tests {
         println!("longue playlist : {} titres lus sur {}", long.tracks.len(), long.total);
         assert!(long.tracks.len() > 5);
         assert!(a.context_tracks("soundcloud:tracks:293").unwrap().len() > 1);
+        thread::sleep(Duration::from_secs(5));
+        weigh("page vide, après une recherche");
+        println!("page : {:?}", Site::evaluate(&a.site.opened().unwrap(), "location.href"));
         // Public lists in the sizes the account's pages ask.
         for p in ["/users/183/track_likes?limit=200", "/users/183/followings?limit=200", "/users/183/playlists?limit=100"] {
             let (s, v) = a.site.ask("GET", p, None).unwrap();

@@ -126,7 +126,7 @@ impl Account {
                 None => return Err("la fenêtre de SoundCloud a été fermée".into()),
             }
         }
-        self.site.hide();
+        self.site.signed_in();
         self.forget();
         self.set_signed_in(true);
         Ok(true)
