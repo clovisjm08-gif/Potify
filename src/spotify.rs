@@ -750,33 +750,7 @@ impl Spotify {
         let from_day = day.iter().any(|p| picks.contains(p));
         let head = order[0].clone();
         crate::log::log(&format!("aléatoire intelligent : {} titres dont {} proposés par Spotify, premier {head}", order.len(), picks.len()));
-        // Before the first play the page has no device and refuses it: set again after.
-        let _ = self.bridge.call("player.setShuffle", json!({"on": false}));
-        let mut args = json!({"contextUri": context_uri, "order": order, "trackUri": head});
-        if position_ms > 0 {
-            args["positionMs"] = json!(position_ms);
-        }
-        let sent = std::time::Instant::now();
-        let took = match self.bridge.call_timeout("player.play", args, Duration::from_secs(30)) {
-            Ok(_) => {
-                if self.bridge.command_status_after(sent, Duration::from_millis(2500)) == Some(403) {
-                    false
-                } else {
-                    // The song asked first starts within a few seconds when the order was taken.
-                    (0..30).any(|_| {
-                        let ok = self.bridge.state().is_some_and(|s| s.item.as_ref().is_some_and(|i| i.uri == head));
-                        if !ok {
-                            thread::sleep(Duration::from_millis(200));
-                        }
-                        ok
-                    })
-                }
-            }
-            Err(e) => {
-                crate::log::log(&format!("aléatoire intelligent refusé : {e}"));
-                false
-            }
-        };
+        let took = self.play_order(context_uri, &order, &head, position_ms);
         if took {
             if self.bridge.state().is_some_and(|s| s.shuffle) {
                 let _ = self.set_shuffle(false);
@@ -786,6 +760,51 @@ impl Spotify {
         crate::log::log("aléatoire intelligent non pris par la page : aléatoire de Spotify à la place");
         self.play(context_uri, first, None)?;
         self.set_shuffle(true).map(|_| Default::default())
+    }
+
+    /// Plays the songs of a list in an order of ours, from `first`. False when the page did not
+    /// take it: that song did not start.
+    fn play_order(&self, context_uri: &str, order: &[String], first: &str, position_ms: i64) -> bool {
+        // Before the first play the page has no device and refuses it: set again after.
+        let _ = self.bridge.call("player.setShuffle", json!({"on": false}));
+        let mut args = json!({"contextUri": context_uri, "order": order, "trackUri": first});
+        if position_ms > 0 {
+            args["positionMs"] = json!(position_ms);
+        }
+        let sent = std::time::Instant::now();
+        match self.bridge.call_timeout("player.play", args, Duration::from_secs(30)) {
+            Ok(_) => {
+                if self.bridge.command_status_after(sent, Duration::from_millis(2500)) == Some(403) {
+                    false
+                } else {
+                    // The song asked first starts within a few seconds when the order was taken.
+                    (0..30).any(|_| {
+                        let ok = self.bridge.state().is_some_and(|s| s.item.as_ref().is_some_and(|i| i.uri == first));
+                        if !ok {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        ok
+                    })
+                }
+            }
+            Err(e) => {
+                crate::log::log(&format!("lecture dans un ordre choisi refusée : {e}"));
+                false
+            }
+        }
+    }
+
+    /// Plays a list as its page shows it, sorted, from the song clicked (`index`: its place in the
+    /// list's own order, in which it plays when the page does not take the other one).
+    pub fn play_sorted(&self, context_uri: &str, order: &[String], first: &str, index: usize) -> Result<(), String> {
+        if self.play_order(context_uri, order, first, 0) {
+            if self.bridge.state().is_some_and(|s| s.shuffle) {
+                let _ = self.set_shuffle(false);
+            }
+            return Ok(());
+        }
+        crate::log::log("ordre trié non pris par la page : la liste joue dans le sien");
+        self.play(context_uri, Some(first), Some(index))
     }
 
     /// The songs Spotify finds close to the last ones heard today: the mood of the day (none when

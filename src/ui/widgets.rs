@@ -75,7 +75,9 @@ pub fn apply_theme(ctx: &egui::Context) {
         v.widgets.hovered.corner_radius = CornerRadius::same(16);
         v.widgets.active.corner_radius = CornerRadius::same(16);
         v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(6);
+        v.menu_corner_radius = CornerRadius::same(12);
+        v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(16));
+        v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(130) };
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(12.0, 6.0);
         // A thin grey bar, seen only while the pointer is over the list (as the desktop app).
@@ -193,7 +195,12 @@ pub fn title_in(ui: &mut Ui, text: &str, size: f32, color: Color32) {
             break;
         }
     }
-    let galley = chosen.unwrap_or_else(|| galley_font(ui, text, wide_black((size * 0.45).max(18.0)), color, w, 2));
+    // Else on two lines, smaller if a word is too long for them.
+    let galley = chosen.unwrap_or_else(|| {
+        let two = |s: f32| galley_font(ui, text, wide_black(s), color, w, 2);
+        let big = two((size * 0.45).max(18.0));
+        if big.elided { two((size * 0.3).max(18.0)) } else { big }
+    });
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
 }
@@ -215,15 +222,22 @@ pub fn section_title(ui: &mut Ui, text: &str) -> Response {
     let words: Vec<&str> = text.split_whitespace().collect();
     let white = words[..words.len().div_ceil(2)].join(" ");
     let tinted = words[words.len().div_ceil(2)..].join(" ");
-    let mut job = LayoutJob::default();
-    job.append(&white, 0.0, TextFormat::simple(wide(19.0), TEXT));
-    if !tinted.is_empty() {
-        job.append(&format!(" {tinted}"), 0.0, TextFormat::simple(wide(19.0), accent()));
-    }
     // Room for "Tout afficher" at the right.
     let max_width = (ui.available_width() - 110.0).max(80.0);
-    job.wrap = TextWrapping { max_width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    let galley = ui.painter().layout_job(job);
+    let layout = |size: f32| {
+        let mut job = LayoutJob::default();
+        job.append(&white, 0.0, TextFormat::simple(wide(size), TEXT));
+        if !tinted.is_empty() {
+            job.append(&format!(" {tinted}"), 0.0, TextFormat::simple(wide(size), accent()));
+        }
+        job.wrap = TextWrapping { max_width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        ui.painter().layout_job(job)
+    };
+    let mut galley = layout(19.0);
+    if galley.elided {
+        // Smaller in a narrow page.
+        galley = layout(14.0);
+    }
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
     ui.painter().galley(rect.min, galley, TEXT);
     resp
@@ -402,6 +416,20 @@ pub enum Icon {
     Power,
     Refresh,
     Trash,
+    // The menus', the messages', the lists' and the timer's.
+    Moon,
+    Person,
+    Disc,
+    Link,
+    Note,
+    Bolt,
+    Tick,
+    /// Something went wrong, or could not be done.
+    Alert,
+    /// The order of a list: lines shorter and shorter.
+    Sort,
+    Up,
+    Down,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -651,6 +679,72 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 painter.line_segment([p(x, -0.06), p(x, 0.24)], stroke);
             }
         }
+        Icon::Moon => {
+            // A disc cut by another one: its outer edge, then the inner one back.
+            let arc = |from: f32, to: f32, x: f32, y: f32, r: f32| {
+                (0..=18).map(move |i| {
+                    let a = from + (to - from) * i as f32 / 18.0;
+                    p(x + r * a.cos(), y + r * a.sin())
+                })
+            };
+            painter.add(Shape::closed_line(arc(0.3, 4.58, -0.03, 0.02, 0.4).chain(arc(3.8, 1.07, 0.17, -0.15, 0.34)).collect(), stroke));
+        }
+        Icon::Person => {
+            painter.circle_stroke(p(0.0, -0.2), 0.18 * s, stroke);
+            let mut pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    p(0.34 * a.cos(), 0.4 + 0.3 * a.sin())
+                })
+                .collect();
+            pts.dedup();
+            painter.add(Shape::closed_line(pts, stroke));
+        }
+        Icon::Disc => {
+            painter.circle_stroke(c, 0.42 * s, stroke);
+            painter.circle_stroke(c, 0.12 * s, stroke);
+        }
+        Icon::Link => {
+            // Two links of a chain, one in the other, from the bottom left to the top right.
+            for k in [-0.16, 0.16] {
+                let pts = (0..=20)
+                    .map(|i| {
+                        let a = std::f32::consts::FRAC_PI_2 * (i as f32 / 5.0 - 1.0);
+                        // A long rounded box: half a turn at each end.
+                        let end = if i <= 10 { 0.12 } else { -0.12 };
+                        let (x, y) = (k + end + 0.14 * a.cos(), 0.14 * a.sin());
+                        p((x + y) * std::f32::consts::FRAC_1_SQRT_2, (y - x) * std::f32::consts::FRAC_1_SQRT_2)
+                    })
+                    .collect();
+                painter.add(Shape::closed_line(pts, stroke));
+            }
+        }
+        Icon::Note => {
+            painter.add(Shape::ellipse_filled(p(-0.12, 0.27), vec2(0.17 * s, 0.13 * s), color));
+            painter.line_segment([p(0.02, 0.27), p(0.02, -0.38)], stroke);
+            painter.add(Shape::convex_polygon(vec![p(0.0, -0.42), p(0.32, -0.28), p(0.32, -0.08), p(0.0, -0.22)], color, Stroke::NONE));
+        }
+        Icon::Bolt => {
+            painter.add(Shape::convex_polygon(vec![p(0.1, -0.46), p(-0.28, 0.07), p(0.06, 0.07)], color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![p(-0.1, 0.46), p(0.28, -0.07), p(-0.06, -0.07)], color, Stroke::NONE));
+        }
+        Icon::Tick => {
+            painter.add(Shape::line(vec![p(-0.32, 0.02), p(-0.08, 0.25), p(0.34, -0.22)], stroke));
+        }
+        Icon::Alert => {
+            painter.line_segment([p(0.0, -0.32), p(0.0, 0.1)], stroke);
+            painter.circle_filled(p(0.0, 0.32), 0.08 * s, color);
+        }
+        Icon::Sort => {
+            for (y, end) in [(-0.27, 0.38), (0.0, 0.14), (0.27, -0.1)] {
+                painter.line_segment([p(-0.38, y), p(end, y)], stroke);
+            }
+        }
+        Icon::Up | Icon::Down => {
+            let f = if icon == Icon::Up { 1.0 } else { -1.0 };
+            painter.add(Shape::line(vec![p(-0.26, -0.12 * f), p(0.0, -0.36 * f), p(0.26, -0.12 * f)], stroke));
+            painter.line_segment([p(0.0, -0.34 * f), p(0.0, 0.36 * f)], stroke);
+        }
         Icon::Clock => {
             painter.circle_stroke(c, 0.36 * s, stroke);
             painter.line_segment([c, p(0.0, -0.22)], stroke);
@@ -884,6 +978,8 @@ pub fn media_card(ui: &mut Ui, c: &MediaCard, width: f32, playing: bool, glow: O
 pub struct BarResult {
     /// Where the bar is.
     pub rect: Rect,
+    /// The place under the pointer (or dragged to), 0 to 1.
+    pub pointed: Option<f32>,
     pub dragging: Option<f32>,
     pub released: Option<f32>,
 }
@@ -901,14 +997,30 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) -> BarResult {
     if knob > 0.0 {
         ui.painter().circle_filled(pos2(fill.right(), bar.center().y), 6.0 * knob, TEXT);
     }
-    if resp.hovered() || resp.dragged() {
+    let mut pointed = None;
+    if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        pointed = pick.filter(|_| resp.dragged()).or_else(|| resp.hover_pos().map(|p| ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0)));
     }
     BarResult {
         rect,
+        pointed,
         dragging: if resp.dragged() { pick } else { None },
         released: if resp.drag_stopped() || resp.clicked() { pick } else { None },
     }
+}
+
+/// A few words in a small bubble above `at`, over everything: the time or the volume under the
+/// pointer on a bar.
+pub fn bubble(ui: &Ui, at: Pos2, text: &str) {
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("bubble")));
+    let g = painter.layout_no_wrap(text.to_owned(), bold(12.0), TEXT);
+    let size = g.size() + vec2(16.0, 9.0);
+    // Whole on the screen, near its edges too.
+    let screen = ui.ctx().content_rect().shrink(6.0 + size.x / 2.0);
+    let rect = Rect::from_center_size(pos2(at.x.clamp(screen.left(), screen.right().max(screen.left())), at.y - 22.0), size);
+    painter.rect(rect, 8.0, hover_bg(), Stroke::new(1.0, Color32::from_white_alpha(20)), StrokeKind::Inside);
+    painter.galley(rect.center() - g.size() / 2.0, g, TEXT);
 }
 
 /// A rounded "chip" (library filters).

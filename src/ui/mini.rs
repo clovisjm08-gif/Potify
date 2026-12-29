@@ -9,7 +9,7 @@
 use super::widgets::*;
 use crate::models::format_duration;
 use crate::spotify::{Spotify, now_ms};
-use eframe::egui::{self, Align2, Color32, Rect, Sense, ViewportBuilder, ViewportId, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, Sense, ViewportBuilder, ViewportId, pos2, vec2};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,13 +90,13 @@ fn draw(ui: &mut egui::Ui, spotify: &Arc<Spotify>) {
     let tw = full.right() - tx - 40.0;
     match &item {
         Some(it) => {
-            paint_cover(ui, cover, it.image.as_deref(), 4.0);
+            paint_cover(ui, cover, it.image.as_deref(), 12.0);
             text_bold(ui, pos2(tx, cover.top() + 2.0), &it.name, 14.0, TEXT, tw);
             let names = it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             text_trunc(ui, pos2(tx, cover.top() + 22.0), &names, 12.0, SUBDUED, tw);
         }
         None => {
-            ui.painter().rect_filled(cover, 4.0, elevated());
+            ui.painter().rect_filled(cover, 12.0, elevated());
             text_trunc(ui, pos2(tx, cover.top() + 12.0), "Rien en lecture", 14.0, SUBDUED, tw);
         }
     }
@@ -119,7 +119,7 @@ fn draw(ui: &mut egui::Ui, spotify: &Arc<Spotify>) {
     if icon_button(&mut row, Icon::Prev, 16.0, false, "Précédent").clicked() {
         command(spotify, "player.previous", json!({}));
     }
-    if disc_button(&mut row, if playing { Icon::Pause } else { Icon::Play }, 30.0, TEXT, Color32::BLACK, if playing { "Pause" } else { "Lecture" }).clicked() {
+    if disc_button(&mut row, if playing { Icon::Pause } else { Icon::Play }, 30.0, accent(), on_accent(), if playing { "Pause" } else { "Lecture" }).clicked() {
         if playing {
             command(spotify, "player.pause", json!({}));
         } else {

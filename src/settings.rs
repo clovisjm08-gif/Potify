@@ -46,6 +46,8 @@ pub struct Settings {
     pub keys: Bindings,
     /// The equalizer's bands, in dB (all 0: "Normal", the sound untouched).
     pub equalizer: Gains,
+    /// The player bar shows the time left of the song, not its length (a click on it).
+    pub time_left: bool,
 }
 
 impl Default for Settings {
@@ -69,6 +71,7 @@ impl Default for Settings {
             media_keys: true,
             keys: Bindings::default(),
             equalizer: Gains::default(),
+            time_left: false,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Settings {
             media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
             keys: Bindings::from_json(&v["keys"]),
             equalizer: crate::ui::equalizer::from_json(&v["equalizer"]),
+            time_left: v["time_left"].as_bool().unwrap_or(d.time_left),
         }
     }
 
@@ -127,6 +131,7 @@ impl Settings {
             "media_keys": self.media_keys,
             "keys": self.keys.to_json(),
             "equalizer": self.equalizer,
+            "time_left": self.time_left,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));

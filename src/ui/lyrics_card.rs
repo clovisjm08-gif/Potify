@@ -40,7 +40,7 @@ pub fn lyrics_card(ui: &mut Ui, song: &str, l: &Lyrics, position: i64, cover: Op
         Color32::from_rgb(r, g, b)
     };
     let (fill, words) = (glide("fill", fill), glide("words", words));
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
     let left = rect.left() + PAD;
     let width = rect.width() - PAD * 2.0;
     text_bold(ui, pos2(left, rect.top() + PAD - 2.0), "Aperçu des paroles", 14.0, TEXT, width);

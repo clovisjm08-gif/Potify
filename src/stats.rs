@@ -99,6 +99,9 @@ pub struct Summary {
     pub top_songs: Vec<Top>,
     pub top_artists: Vec<Top>,
     pub since: Option<i64>,
+    /// What was heard each day (since 1970, UTC) of the period, today last; the last 30 days when
+    /// it is everything. Empty when nothing was heard.
+    pub days: Vec<(i64, Heard)>,
 }
 
 impl Stats {
@@ -248,6 +251,14 @@ impl Stats {
                 }
             }
         }
+        let shown = if out.total.ms > 0 { days.unwrap_or(30) } else { 0 };
+        out.days = (today - shown + 1..=today)
+            .map(|d| {
+                let mut all = Heard::default();
+                self.days.get(&d).into_iter().flatten().for_each(|(_, h)| all.add(*h));
+                (d, all)
+            })
+            .collect();
         out.artists = artists.len();
         let mut artists: Vec<Top> = artists.into_values().map(|(a, _)| a).collect();
         artists.sort_by(|a, b| b.heard.ms.cmp(&a.heard.ms).then_with(|| a.name.cmp(&b.name)));
@@ -386,6 +397,22 @@ mod tests {
         s.observe(&state("heard", &["x"], 0, false, t + 5_000), t + 5_000);
         assert_eq!(s.played_today(t + 60_000), HashSet::from(["spotify:track:heard".to_owned()]));
         assert!(s.played_today(t + DAY_MS).is_empty());
+    }
+
+    #[test]
+    fn each_day_of_the_period_has_its_time() {
+        let mut s = Stats::default();
+        s.observe(&state("a", &["x"], 0, false, T0), T0);
+        s.stop(T0 + 40_000);
+        let t = T0 + 2 * DAY_MS;
+        s.observe(&state("b", &["x"], 0, false, t), t);
+        s.stop(t + 10_000);
+        let r = s.summary(Some(7), 10, t + 20_000);
+        assert_eq!(r.days.len(), 7);
+        assert_eq!(r.days[4], (20_000, Heard { ms: 40_000, plays: 1 }));
+        assert_eq!(r.days[5], (20_001, Heard::default()));
+        assert_eq!(r.days[6], (20_002, Heard { ms: 10_000, plays: 0 }));
+        assert_eq!(s.summary(None, 10, t + 20_000).days.len(), 30);
     }
 
     #[test]
