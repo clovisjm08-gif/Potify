@@ -21,10 +21,12 @@ jobs:
         shell: pwsh
         run: |
           $env:SITE_SHOT = "$PWD\site.b64"
+          $env:CHECK_SHOT = "$PWD\check.b64"
           $env:MOODWAVE_EXE = "$PWD\target\debug\potify-desktop.exe"
           cargo test for_real -- --ignored --nocapture
           $code = $LASTEXITCODE
           if (Test-Path site.b64) { "SHOT " + (Get-Content site.b64 -Raw) }
+          if (Test-Path check.b64) { "CHECK " + (Get-Content check.b64 -Raw) }
           Get-Content "$env:APPDATA\PotifyDesktop\*.log" -ErrorAction SilentlyContinue
           exit $code
 
@@ -34,6 +36,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: SITE_SHOT=/tmp/site.b64 xvfb-run -a cargo test for_real -- --ignored --nocapture
-      - run: echo SHOT $(cat /tmp/site.b64 | tr -d '\n')
+      - run: SITE_SHOT=/tmp/site.b64 CHECK_SHOT=/tmp/check.b64 xvfb-run -a cargo test for_real -- --ignored --nocapture
+      - run: |
+          echo SHOT $(cat /tmp/site.b64 | tr -d '\n')
+          echo CHECK $(cat /tmp/check.b64 | tr -d '\n')
         if: always()

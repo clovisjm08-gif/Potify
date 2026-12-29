@@ -3875,7 +3875,9 @@ impl PotifyApp {
         let is_playing = self.is_playing();
         // Where the button of each row adds its song (not on the page of that playlist itself).
         let target = self.playing_playlist().filter(|(u, _)| editable != Some(u.as_str()));
-        let room = if target.is_some() { 30.0 } else { 0.0 };
+        // A song found is one to put somewhere: its row also has a button for any playlist.
+        let pick = context.is_none();
+        let room = if target.is_some() { 30.0 } else { 0.0 } + if pick { 28.0 } else { 0.0 };
         let col_title = 48.0;
         let col_album = width * if show_added { 0.48 } else { 0.58 };
         let col_added = width * 0.74;
@@ -3952,7 +3954,10 @@ impl PotifyApp {
             }
             let selected = self.selected_row.as_ref().is_some_and(|(k, n)| k == key && *n == i);
             let is_current = current.as_deref() == Some(t.uri.as_str());
-            let hovered = resp.hovered();
+            // Its button "+" and the menu under it are the row's: still lit with the pointer on them.
+            let add_id = resp.id.with("add");
+            let adding = pick && egui::Popup::is_id_open(ui.ctx(), add_id.with("popup"));
+            let hovered = resp.hovered() || adding || (pick && resp.contains_pointer());
             if selected {
                 ui.painter().rect_filled(rect, 10.0, Color32::from_white_alpha(34));
             } else {
@@ -4025,8 +4030,22 @@ impl PotifyApp {
                     continue;
                 }
             }
+            if pick && hovered && can_add(&t.uri) {
+                let pr = Rect::from_center_size(pos2(rect.left() + col_dur - 50.0, rect.center().y), vec2(16.0, 16.0));
+                let plus = ui.interact(pr.expand(6.0), add_id, Sense::click());
+                plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ajouter à une playlist"));
+                paint_icon(ui.painter(), pr, Icon::Plus, if plus.hovered() || adding { TEXT } else { SUBDUED });
+                let plus = if adding { plus } else { plus.on_hover_text("Ajouter à une playlist") };
+                egui::Popup::menu(&plus).id(add_id.with("popup")).show(|ui| {
+                    menu::begin(ui);
+                    menu::head(ui, "Ajouter à la playlist");
+                    if let Some(a) = playlist_lines(ui, &self.my_playlists, editable, &t.uri) {
+                        actions.push(a);
+                    }
+                });
+            }
             if let Some((pl, name)) = target.as_ref().filter(|_| hovered && can_add(&t.uri)) {
-                let ar = Rect::from_center_size(pos2(rect.left() + col_dur - 50.0, rect.center().y), vec2(16.0, 16.0));
+                let ar = Rect::from_center_size(pos2(rect.left() + col_dur - if pick { 78.0 } else { 50.0 }, rect.center().y), vec2(16.0, 16.0));
                 let over = pointer.is_some_and(|p| ar.expand(6.0).contains(p));
                 paint_icon(ui.painter(), ar, Icon::ListAdd, if over { TEXT } else { SUBDUED });
                 if over {
@@ -5722,18 +5741,23 @@ impl PotifyApp {
 /// "Ajouter à la playlist" and the playlists beside it (all but `except`, the one shown).
 fn add_to_menu(ui: &mut Ui, playlists: &[(String, String)], except: Option<&str>, song: &str) -> Option<RowAction> {
     let mut action = None;
-    menu::more(ui, Icon::Plus, "Ajouter à la playlist", |ui| {
-        if menu::item(ui, Icon::Plus, "Nouvelle playlist") {
-            action = Some(RowAction::NewPlaylist(song.to_owned()));
-        }
-        menu::gap(ui);
-        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for (uri, name) in playlists.iter().filter(|(u, _)| Some(u.as_str()) != except) {
-                if menu::item(ui, Icon::Note, name) {
-                    action = Some(RowAction::AddTo(uri.clone(), name.clone(), song.to_owned()));
-                }
+    menu::more(ui, Icon::Plus, "Ajouter à la playlist", |ui| action = playlist_lines(ui, playlists, except, song));
+    action
+}
+
+/// A new playlist, then the own ones: the one chosen takes the song.
+fn playlist_lines(ui: &mut Ui, playlists: &[(String, String)], except: Option<&str>, song: &str) -> Option<RowAction> {
+    let mut action = None;
+    if menu::item(ui, Icon::Plus, "Nouvelle playlist") {
+        action = Some(RowAction::NewPlaylist(song.to_owned()));
+    }
+    menu::gap(ui);
+    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for (uri, name) in playlists.iter().filter(|(u, _)| Some(u.as_str()) != except) {
+            if menu::item(ui, Icon::Note, name) {
+                action = Some(RowAction::AddTo(uri.clone(), name.clone(), song.to_owned()));
             }
-        });
+        }
     });
     action
 }
@@ -6796,6 +6820,46 @@ mod frame_times {
         assert_eq!(added("spotify:playlist:1", "spotify:playlist:2"), Some(("spotify:playlist:1".into(), true)));
         assert_eq!(added("spotify:playlist:1", "spotify:playlist:1"), None);
         assert_eq!(added("spotify:album:1", "spotify:playlist:2"), None);
+    }
+
+    /// A song found has a "+" that opens the playlists, and stays there with the pointer on them.
+    #[test]
+    fn a_song_found_can_be_put_in_a_playlist() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let Some(Load::Ready(PageData::List(l))) = app.pages.get(&Route::Playlist("spotify:playlist:1".into())) else { panic!() };
+        let found = SearchResults { tracks: l.tracks[..20].to_vec(), ..Default::default() };
+        let route = Route::Search("titre".into());
+        app.searches.insert("titre".into(), Load::Ready(found.into()));
+        app.route = route.clone();
+        app.show = Show::Songs;
+        let mut n = 0;
+        let mut draw = |app: &mut PotifyApp, events: Vec<egui::Event>| {
+            n += 1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(n as f64 * 0.1), events, ..Default::default() };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        };
+        for _ in 0..5 {
+            draw(&mut app, vec![]);
+        }
+        let mut at = None;
+        for x in (1000..1300).step_by(8) {
+            let pos = pos2(x as f32, 483.0);
+            draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+            assert!(app.route == route, "le clic a ouvert une page");
+            if egui::Popup::is_any_open(&ctx) {
+                at = Some(pos);
+                break;
+            }
+        }
+        let at = at.expect("pas de bouton +");
+        for _ in 0..5 {
+            draw(&mut app, vec![egui::Event::PointerMoved(at + vec2(-20.0, 90.0))]);
+        }
+        assert!(egui::Popup::is_any_open(&ctx));
     }
 
     /// A song already there is said to be, not added again.

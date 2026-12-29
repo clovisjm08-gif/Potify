@@ -63,6 +63,10 @@ const KEPT_OPEN: Duration = Duration::from_secs(600);
 
 /// What the browser opens on ("about:blank" would be its own welcome page).
 const BLANK: &str = "data:text/html,MoodWave";
+/// How long the user has to answer the site's check.
+const CHECKED_WITHIN: Duration = Duration::from_secs(180);
+/// Told by the site's own check once the user answered it.
+const LISTEN: &str = "window.__mwPassed = false; window.addEventListener('dd_response_passed', () => { window.__mwPassed = true; }, { once: true }); true";
 /// The site was just signed in to: its page is kept this long, the time for the browser to write
 /// the account down (it does within 30 s), before a light one replaces it.
 const WRITTEN_WITHIN: Duration = Duration::from_secs(45);
@@ -72,6 +76,8 @@ pub struct Site {
     page: Mutex<Option<Page>>,
     used: Mutex<Option<Instant>>,
     starting: Mutex<()>,
+    /// One change at a time: one check for the user to answer, not several.
+    changing: Mutex<()>,
     /// The site's own number for its requests: read in the site, then kept (it is no secret, the
     /// same for everyone).
     client: Mutex<String>,
@@ -87,6 +93,11 @@ pub struct Site {
 
 fn client_file() -> std::path::PathBuf {
     crate::cdp::data_dir().join("soundcloud-client")
+}
+
+/// The site answers that it wants to check that a person asks.
+fn wants_check((status, body): &(u16, Value)) -> bool {
+    *status == 403 && body["url"].as_str().is_some_and(|u| u.starts_with("https://geo.captcha-delivery.com/"))
 }
 
 const HAS_COOKIE: &str = "/(?:^|; )oauth_token=/.test(document.cookie)";
@@ -309,8 +320,68 @@ impl Site {
         Ok(r["result"]["value"].take())
     }
 
+    /// The whole site, opened if only its empty page is.
+    fn open_whole(self: &Arc<Self>) -> Result<Arc<Cdp>, String> {
+        let _one = self.starting.lock().unwrap();
+        *self.used.lock().unwrap() = Some(Instant::now());
+        let cdp = match self.opened() {
+            Some(c) if Self::evaluate(&c, &format!("location.href !== '{LIGHT}'")) == Ok(Value::Bool(true)) => c,
+            _ => self.start(HOME)?,
+        };
+        // Its check is there once the page is loaded; the account with it.
+        let ready = format!("document.readyState === 'complete' && ({HAS_COOKIE} || !!window.__mwAuth || {})", !self.expected.load(Ordering::SeqCst));
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(15) && Self::evaluate(&cdp, &ready) != Ok(Value::Bool(true)) {
+            thread::sleep(Duration::from_millis(200));
+        }
+        // Left for the empty page a moment after the last change.
+        *self.heavy.lock().unwrap() = Some(Instant::now());
+        Ok(cdp)
+    }
+
+    /// A change (a like, a playlist): SoundCloud may first want to know that a person asks for it.
+    /// Only its whole site can show that check: its window is shown, the user answers there, and
+    /// the change is asked again.
+    fn change(self: &Arc<Self>, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        let _one = self.changing.lock().unwrap();
+        let cdp = self.open_whole()?;
+        Self::evaluate(&cdp, LISTEN)?;
+        let r = self.ask_in(&cdp, method, path, body)?;
+        *self.used.lock().unwrap() = Some(Instant::now());
+        if !wants_check(&r) {
+            return Ok(r);
+        }
+        crate::log::log("SoundCloud demande une vérification : sa fenêtre est montrée");
+        self.show(&cdp, true)?;
+        let since = Instant::now();
+        let passed = loop {
+            thread::sleep(Duration::from_millis(500));
+            *self.used.lock().unwrap() = Some(Instant::now());
+            *self.heavy.lock().unwrap() = Some(Instant::now());
+            if !cdp.is_alive() {
+                return Err("la fenêtre de vérification de SoundCloud a été fermée".into());
+            }
+            // Not read: the page is loading.
+            if Self::evaluate(&cdp, "window.__mwPassed === true") == Ok(Value::Bool(true)) {
+                break true;
+            }
+            if since.elapsed() > CHECKED_WITHIN {
+                break false;
+            }
+        };
+        self.hide();
+        if !passed {
+            return Err("la vérification de SoundCloud n'a pas été terminée".into());
+        }
+        crate::log::log("SoundCloud : vérification passée");
+        self.ask_in(&cdp, method, path, body)
+    }
+
     /// (status, answer) of a request the page makes.
     pub fn ask(self: &Arc<Self>, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        if method != "GET" {
+            return self.change(method, path, body);
+        }
         let cdp = self.open()?;
         let number = self.client.lock().unwrap().clone();
         let r = self.ask_in(&cdp, method, path, body);
@@ -326,8 +397,8 @@ impl Site {
                     return r;
                 }
             }
-            // The page was replaced meanwhile. (Only what changes nothing is asked twice.)
-            Err(_) if method == "GET" && !cdp.is_alive() => {}
+            // The page was replaced meanwhile.
+            Err(_) if !cdp.is_alive() => {}
             _ => {
                 if r.is_ok() {
                     self.checked.store(true, Ordering::SeqCst);
@@ -353,6 +424,34 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_is_told_from_a_refusal() {
+        assert!(wants_check(&(403, json!({"url": "https://geo.captcha-delivery.com/captcha/?initialCid=1"}))));
+        assert!(!wants_check(&(403, json!({"errors": []}))) && !wants_check(&(403, Value::Null)) && !wants_check(&(200, json!({"url": "https://geo.captcha-delivery.com/"}))));
+    }
+
+    /// A change on the real site, without an account: the check is shown to the user.
+    #[test]
+    #[ignore = "ouvre le vrai site"]
+    fn change_for_real() {
+        let site: Arc<Site> = Arc::default();
+        assert_eq!(site.ask("GET", "/playlists/18", None).unwrap().0, 200);
+        let s = site.clone();
+        let asked = thread::spawn(move || s.ask("PUT", "/users/183/track_likes/293", None));
+        thread::sleep(Duration::from_secs(30));
+        let cdp = site.opened().unwrap();
+        let seen = Site::evaluate(&cdp, "[location.href, innerWidth, innerHeight, document.visibilityState, window.__mwPassed, [...document.querySelectorAll('iframe')].filter(f => /captcha-delivery/.test(f.src)).map(f => { const r = f.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join('/'); })].join(' | ')");
+        println!("vérification : {seen:?}, demande finie : {}", asked.is_finished());
+        if let Ok(shot) = cdp.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 40}))
+            && let Some(to) = std::env::var_os("CHECK_SHOT")
+        {
+            let _ = std::fs::write(to, shot["data"].as_str().unwrap_or_default());
+        }
+        drop(cdp);
+        site.close();
+        println!("réponse : {:?}", asked.join().unwrap());
+    }
 
     /// SoundCloud's site for real, without an account: the public pages, in MoodWave's models.
     #[test]

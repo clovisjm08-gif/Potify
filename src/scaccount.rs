@@ -163,7 +163,6 @@ impl Account {
                 }
                 Err("SoundCloud demande de te reconnecter".into())
             }
-            // Also when the site wants to check that a person asks: only its own window can answer.
             403 => Err("SoundCloud ne le permet pas depuis MoodWave".into()),
             404 => Err("introuvable sur SoundCloud".into()),
             429 => Err("trop de demandes à SoundCloud, réessaie un peu plus tard".into()),
