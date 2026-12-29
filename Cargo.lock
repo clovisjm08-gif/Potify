@@ -3699,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "potify-desktop"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aws-lc-rs",
  "dirs",

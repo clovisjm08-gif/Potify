@@ -58,10 +58,13 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - Interface calquée sur Spotify desktop : police grasse (Figtree), grande barre de recherche
   centrée, en-têtes teintés de la couleur de la pochette, grille de raccourcis sur l'accueil.
 - Accueil avec les raccourcis récents et les étagères personnalisées (« Tout afficher »).
-- Recherche instantanée : titres, artistes, albums, playlists.
+- Recherche instantanée : une grande barre sur la page Rechercher, le meilleur résultat en grand, puis titres,
+  artistes, albums et playlists. Avant d'écrire : les dernières recherches et douze ambiances à explorer.
 - Pages album, playlist, Titres likés (tableau « # / Titre / Album / Ajouté le / durée »),
   page artiste (bannière, populaires, discographie, artistes similaires, « À propos »).
 - Bibliothèque avec filtres Playlists / Artistes / Albums et recherche intégrée.
+- **Trier et chercher dans une playlist** : par titre, artiste, album, date d'ajout ou durée (bouton « Trier » ou clic
+  sur une colonne). La musique suit l'ordre affiché.
 - **Playlists modifiables** : créer (bouton + de la bibliothèque), renommer, changer la
   description, supprimer ; clic droit sur un titre → « Ajouter à la playlist » / « Retirer
   de cette playlist ».
@@ -84,7 +87,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Aperçu des paroles** dans le panneau « En cours de lecture » : la ligne chantée et les suivantes,
   sur la couleur de la pochette. Un clic ouvre les paroles en grand.
 - **Carte de paroles** : jusqu'à six lignes en image avec la pochette, à copier ou à enregistrer.
-- **Statistiques d'écoute** : temps total, artistes et titres les plus écoutés (7 jours, 30 jours, depuis
+- **Minuterie** : la lune en bas à droite arrête la musique dans 15 minutes à 2 heures, ou à la fin du titre.
+- **Statistiques d'écoute** : temps total, écoute jour par jour, artistes et titres les plus écoutés (7 jours, 30 jours, depuis
   le début), comptés sur l'ordinateur (`stats.json`), sans rien envoyer.
 - Clic droit sur un titre : ajouter à la file d'attente, liker, aller à l'artiste / l'album,
   copier le lien.

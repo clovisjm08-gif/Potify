@@ -1,6 +1,31 @@
-## MoodWave 0.6.0
+## MoodWave 0.6.1
 
-### Spotify ou SoundCloud
+### Rechercher
+- **Une grande barre de recherche** en haut de la page. Une croix efface le texte, et `Entrée` cherche tout de suite. Quand tu descends dans les résultats, elle passe en haut de la fenêtre.
+- **Une vraie page avant même de chercher** : tes dernières recherches, et douze ambiances à explorer (Rap français, Chill, Sport, Soirée…).
+- **Le meilleur résultat en grand**, et des boutons pour ne voir que les titres, les artistes, les albums ou les playlists.
+
+### Playlists
+- **Chercher dans une playlist** : la loupe à côté de « Trier » trouve un titre, un artiste ou un album.
+- **Trier** par titre, artiste, album, date d'ajout ou durée, avec le bouton « Trier » ou un clic sur une colonne. La musique suit l'ordre affiché.
+- **Aller au titre en cours** : un bouton apparaît en haut quand tu descends dans la playlist qui joue.
+
+### Minuterie
+- **La lune, en bas à droite** : la musique s'arrête toute seule dans 15 minutes, 30 minutes, jusqu'à 2 heures, ou à la fin du titre. Elle marche aussi fenêtre cachée.
+
+### Statistiques
+- **Un graphique jour par jour**, le temps d'écoute, le nombre d'écoutes, de titres et d'artistes différents.
+
+### Interface
+- **Menus, messages et fenêtres redessinés**, avec des icônes, dans le style des Réglages.
+- **Barre de lecture** : le temps s'affiche au-dessus de la barre quand tu la survoles, et un clic sur la durée montre le temps restant. La file d'attente montre la durée des titres.
+- **Le titre en cours dans la barre des tâches** : la fenêtre porte le nom de la chanson.
+- **Vider le cache** : la ligne des Réglages dit combien de place elle libère.
+- Tout est dessiné par MoodWave, sans image gardée : il ne prend pas plus de mémoire.
+
+### Déjà dans la 0.6.0
+
+#### Spotify ou SoundCloud
 - **Au choix dès le départ** : à la première ouverture, MoodWave te demande avec quel compte tu veux écouter ta musique. Tu utilises déjà MoodWave ? Rien ne change, tu restes sur Spotify. Le choix se fait aussi dans Réglages → Général → Service de musique.
 - **Les mêmes pages avec ton compte SoundCloud, même gratuit** : accueil, recherche, artistes, tes playlists, tes titres likés, la file d'attente, l'aléatoire et les statistiques. Tu te connectes sur le site de SoundCloud, dans une fenêtre qui se cache ensuite.
 - **Un lien, sans compte** : colle le lien d'un titre, d'une playlist ou d'un artiste dans la page SoundCloud, et il se lit dans MoodWave.
