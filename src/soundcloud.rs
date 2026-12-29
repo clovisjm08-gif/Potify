@@ -34,7 +34,8 @@ type OnNews = Box<dyn Fn(News) + Send + Sync>;
 struct Page {
     cdp: Arc<Cdp>,
     /// Closes the player's process when dropped.
-    _browser: Browser,
+    #[allow(dead_code)]
+    browser: Browser,
 }
 
 #[derive(Default)]
@@ -163,7 +164,7 @@ impl SoundCloud {
         }
         browser.set_mode(HostMode::Low);
         crate::log::log(&format!("SoundCloud : lecteur prêt en {} ms", started.elapsed().as_millis()));
-        *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), _browser: browser });
+        *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), browser });
         // Spotify was asked while it started: nobody needs it any more.
         if !self.is_active() {
             self.close();
@@ -571,6 +572,9 @@ mod tests {
         sc.play(&track, 0.5).unwrap();
         wait("lecture", &|s| !s.is_paused && s.position_ms > 3_000 && s.duration_ms > 60_000);
         println!("{:?}", sc.state());
+        // On Windows, in MoodWave's own player, not in a browser instead of it.
+        #[cfg(windows)]
+        assert!(sc.page.lock().unwrap().as_mut().unwrap().browser.trim(), "WebView2 non utilisé");
         sc.call("player.pause", &Value::Null).unwrap();
         wait("pause", &|s| s.is_paused);
         sc.call("player.seek", &json!({"positionMs": 60_000})).unwrap();
