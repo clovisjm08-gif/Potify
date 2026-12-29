@@ -62,6 +62,8 @@ struct Page {
 /// Unused this long, the site is closed (it is heavy), and opened again when needed.
 const KEPT_OPEN: Duration = Duration::from_secs(600);
 
+/// What the browser opens on ("about:blank" would be its own welcome page).
+const BLANK: &str = "data:text/html,MoodWave";
 /// The site was just signed in to: its page is kept this long, the time for the browser to write
 /// the account down (it does within 30 s), before a light one replaces it.
 const WRITTEN_WITHIN: Duration = Duration::from_secs(45);
@@ -120,8 +122,8 @@ impl Site {
     fn start(self: &Arc<Self>, url: &str) -> Result<Arc<Cdp>, String> {
         self.close();
         let started = Instant::now();
-        let browser = Browser::start_page("about:blank", "soundcloud-site")?;
-        let target = browser.page_target("about:blank")?;
+        let browser = Browser::start_page(BLANK, "soundcloud-site")?;
+        let target = browser.page_target(BLANK)?;
         let me: Arc<OnceLock<Weak<Cdp>>> = Arc::default();
         let to = me.clone();
         let cdp = Cdp::connect(
@@ -292,7 +294,7 @@ impl Site {
         let number = self.client.lock().unwrap().clone();
         let r = self.ask_in(&cdp, method, path, body);
         match &r {
-            Ok((401, _)) => {
+            Ok((400 | 401 | 403, _)) if !self.checked.load(Ordering::SeqCst) || self.client.lock().unwrap().as_str() != number => {
                 // The number kept may be an old one: read again in the site, once.
                 let _one = self.starting.lock().unwrap();
                 if !self.checked.load(Ordering::SeqCst) {
@@ -337,7 +339,9 @@ mod tests {
         // The memory before and after leaving the site for its empty page.
         let weigh = |what: &str| {
             let show = if cfg!(windows) {
-                std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -like '*soundcloud-site*' } | ForEach-Object { (Get-Process -Id $_.ProcessId).PrivateMemorySize64 / 1MB } | Measure-Object -Sum -Maximum | ForEach-Object { \"$([int]$_.Sum) Mo, dont $([int]$_.Maximum)\" }"]).output()
+                // As the Task Manager counts it (private working set), by kind of process.
+                let ps = r#"$m=@{}; Get-CimInstance Win32_PerfRawData_PerfProc_Process | ForEach-Object { $m[[int]$_.IDProcess]=$_.WorkingSetPrivate/1MB }; $all=Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*soundcloud-site*' }; $s=0; $o=@(); foreach($p in $all){ $k='navigateur'; if($p.CommandLine -match '--type=([a-z-]+)'){$k=$Matches[1]}; $v=[int]$m[[int]$p.ProcessId]; $s+=$v; $o+="$k $v" }; "$s Mo : " + ($o -join ', ')"#;
+                std::process::Command::new("powershell").args(["-NoProfile", "-Command", ps]).output()
             } else {
                 std::process::Command::new("sh").args(["-c", "ps -eo rss,args | grep '[s]oundcloud-site' | awk '{s+=$1} END {print int(s/1024) \" Mo\"}'"]).output()
             };
@@ -374,6 +378,7 @@ mod tests {
         println!("recherche au lancement suivant en {} ms", t.elapsed().as_millis());
         // An old number is replaced.
         *a.site.client.lock().unwrap() = "perime".into();
+        println!("ancien numéro : {:?}", a.site.ask_in(&a.site.opened().unwrap(), "GET", "/tracks/293", None).map(|r| r.0));
         a.site.checked.store(false, Ordering::SeqCst);
         assert!(!a.search("forss").unwrap().tracks.is_empty() && *a.site.client.lock().unwrap() != "perime");
         let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
