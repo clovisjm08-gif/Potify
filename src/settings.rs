@@ -60,6 +60,8 @@ pub struct Settings {
     pub mono: bool,
     /// The player bar shows the time left of the song, not its length (a click on it).
     pub time_left: bool,
+    /// Discord shows the SoundCloud song playing (it shows Spotify's by itself).
+    pub discord: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             equalizer: Gains::default(),
             mono: false,
             time_left: false,
+            discord: true,
         }
     }
 }
@@ -137,6 +140,7 @@ impl Settings {
             equalizer: crate::ui::equalizer::from_json(&v["equalizer"]),
             mono: v["mono"].as_bool().unwrap_or(d.mono),
             time_left: v["time_left"].as_bool().unwrap_or(d.time_left),
+            discord: v["discord"].as_bool().unwrap_or(d.discord),
         }
     }
 
@@ -166,6 +170,7 @@ impl Settings {
             "equalizer": self.equalizer,
             "mono": self.mono,
             "time_left": self.time_left,
+            "discord": self.discord,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
             crate::log::log(&format!("réglages non enregistrés : {e}"));
@@ -285,6 +290,7 @@ mod tests {
         let s = Settings::from_json(&json!({"check_updates": false, "mini_player": true}));
         assert_eq!(s, Settings { check_updates: false, mini_player: true, ..Settings::default() });
         assert_eq!(Settings::from_json(&json!({"service": "soundcloud"})).service, Some(Service::SoundCloud));
+        assert!(Settings::default().discord && !Settings::from_json(&json!({"discord": false})).discord);
         assert!(!Settings::default().mono && Settings::from_json(&json!({"mono": true})).mono);
         let s = Settings::from_json(&json!({"accent": [1, 2, 3], "background": [4, 5, 6], "cover_theme": true, "cover_background": false}));
         assert_eq!((s.accent, s.background, s.cover_theme, s.cover_background), ([1, 2, 3], [4, 5, 6], true, false));

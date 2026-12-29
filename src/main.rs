@@ -15,6 +15,7 @@ mod bridge;
 mod canvas;
 mod cdp;
 mod covers;
+mod discord;
 mod icon;
 mod json;
 #[cfg(target_os = "linux")]

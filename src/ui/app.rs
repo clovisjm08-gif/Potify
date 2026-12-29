@@ -462,6 +462,8 @@ pub struct PotifyApp {
     sound_signing: bool,
     sound_refused: Option<String>,
     settings: crate::settings::Settings,
+    /// The Discord status's thread (SoundCloud's songs).
+    discord: crate::discord::Discord,
     /// The part of the Settings page that is open.
     settings_tab: Tab,
     /// What « Vider le cache » would free (None: not read yet), and when it was last asked.
@@ -516,6 +518,7 @@ impl PotifyApp {
         let ctx = cc.egui_ctx.clone();
         let Early { spotify, page_rx, tx, rx, window, snapshot } = early;
         let _ = window.set(ctx.clone());
+        let settings = crate::settings::Settings::load();
         #[allow(unused_mut)]
         let mut app = PotifyApp {
             spotify: spotify.clone(),
@@ -615,7 +618,8 @@ impl PotifyApp {
             sound_error: None,
             sound_signing: false,
             sound_refused: None,
-            settings: crate::settings::Settings::load(),
+            discord: crate::discord::Discord::start(&spotify, settings.discord),
+            settings,
             settings_tab: Tab::default(),
             cache_size: None,
             cache_asked: None,
@@ -6171,6 +6175,20 @@ impl PotifyApp {
         if let Some(s) = other {
             self.choose_service(s);
         }
+
+        group(ui, "Discord", |ui| {
+            use crate::discord::Link;
+            let hint = match self.discord.link() {
+                _ if !self.settings.discord => "Ton profil Discord ne dit rien de ta musique SoundCloud.",
+                Link::Refused => "Discord refuse l'appli MoodWave pour l'instant : rien ne s'affiche sur ton profil.",
+                Link::On => "Connecté à Discord. Tes amis voient le titre, l'artiste et la pochette. Spotify, lui, s'affiche depuis les réglages de Discord.",
+                Link::Off => "Tes amis voient le titre, l'artiste et la pochette quand l'appli Discord est ouverte sur ce PC. Spotify, lui, s'affiche depuis les réglages de Discord.",
+            };
+            if Line::new(Icon::Cloud, "Afficher SoundCloud sur mon profil Discord", hint).toggle(ui, &mut self.settings.discord) {
+                self.settings.save();
+                self.discord.set_enabled(self.settings.discord);
+            }
+        });
 
         if self.with_pages() {
             group(ui, "Compte", |ui| {
