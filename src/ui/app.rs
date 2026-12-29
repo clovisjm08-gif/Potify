@@ -4030,7 +4030,7 @@ impl PotifyApp {
                     continue;
                 }
             }
-            if pick && hovered && can_add(&t.uri) {
+            if pick && can_add(&t.uri) {
                 let pr = Rect::from_center_size(pos2(rect.left() + col_dur - 50.0, rect.center().y), vec2(16.0, 16.0));
                 let plus = ui.interact(pr.expand(6.0), add_id, Sense::click());
                 plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ajouter à une playlist"));

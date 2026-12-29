@@ -23,7 +23,7 @@ jobs:
           $env:SITE_SHOT = "$PWD\site.b64"
           $env:CHECK_SHOT = "$PWD\check.b64"
           $env:MOODWAVE_EXE = "$PWD\target\debug\potify-desktop.exe"
-          cargo test for_real -- --ignored --nocapture
+          cargo test for_real -- --ignored --nocapture --test-threads=1
           $code = $LASTEXITCODE
           if (Test-Path site.b64) { "SHOT " + (Get-Content site.b64 -Raw) }
           if (Test-Path check.b64) { "CHECK " + (Get-Content check.b64 -Raw) }
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: SITE_SHOT=/tmp/site.b64 CHECK_SHOT=/tmp/check.b64 xvfb-run -a cargo test for_real -- --ignored --nocapture
+      - run: SITE_SHOT=/tmp/site.b64 CHECK_SHOT=/tmp/check.b64 xvfb-run -a cargo test for_real -- --ignored --nocapture --test-threads=1
       - run: |
           echo SHOT $(cat /tmp/site.b64 | tr -d '\n')
           echo CHECK $(cat /tmp/check.b64 | tr -d '\n')
