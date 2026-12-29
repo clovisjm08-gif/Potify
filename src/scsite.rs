@@ -62,30 +62,66 @@ struct Page {
 /// Unused this long, the site is closed (it is heavy), and opened again when needed.
 const KEPT_OPEN: Duration = Duration::from_secs(600);
 
+/// The site was just signed in to: its page is kept this long, the time for the browser to write
+/// the account down (it does within 30 s), before a light one replaces it.
+const WRITTEN_WITHIN: Duration = Duration::from_secs(45);
+
 #[derive(Default)]
 pub struct Site {
     page: Mutex<Option<Page>>,
     used: Mutex<Option<Instant>>,
     starting: Mutex<()>,
-    /// The site's own number for its requests, read when it opens.
+    /// The site's own number for its requests: read in the site, then kept (it is no secret, the
+    /// same for everyone).
     client: Mutex<String>,
+    /// That number worked since MoodWave started.
+    checked: AtomicBool,
+    /// The whole site is open since then, and can be replaced by the light page.
+    heavy: Mutex<Option<Instant>>,
     /// The user signed in before: their access is waited for.
     pub expected: AtomicBool,
 }
 
+fn client_file() -> std::path::PathBuf {
+    crate::cdp::data_dir().join("soundcloud-client")
+}
+
+const HAS_COOKIE: &str = "/(?:^|; )oauth_token=/.test(document.cookie)";
+
 impl Site {
-    /// The site's page, opened if it is not there.
+    /// A page that can ask, opened if there is none: the empty one, once the site's number is known.
     fn open(self: &Arc<Self>) -> Result<Arc<Cdp>, String> {
         let _one = self.starting.lock().unwrap();
         *self.used.lock().unwrap() = Some(Instant::now());
         if let Some(c) = self.opened() {
             return Ok(c);
         }
-        // One that crashed.
+        if self.client.lock().unwrap().is_empty() {
+            *self.client.lock().unwrap() = std::fs::read_to_string(client_file()).unwrap_or_default().trim().to_owned();
+        }
+        if self.client.lock().unwrap().is_empty() {
+            self.start(HOME)?;
+        }
+        let light = self.start(LIGHT)?;
+        if self.expected.load(Ordering::SeqCst) && Self::evaluate(&light, HAS_COOKIE) != Ok(Value::Bool(true)) {
+            // The access is not where the light page can use it: the whole site, which has it.
+            crate::log::log("site SoundCloud : compte absent de la page vide, site entier");
+            let whole = self.start(HOME)?;
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(10) && Self::evaluate(&whole, &format!("{HAS_COOKIE} || !!window.__mwAuth")) != Ok(Value::Bool(true)) {
+                thread::sleep(Duration::from_millis(200));
+            }
+            return Ok(whole);
+        }
+        Ok(light)
+    }
+
+    /// Starts a page of the site, in place of the one there. Under `starting`.
+    fn start(self: &Arc<Self>, url: &str) -> Result<Arc<Cdp>, String> {
         self.close();
         let started = Instant::now();
-        let browser = Browser::start_page(HOME, "soundcloud-site")?;
-        let target = browser.page_target(HOME)?;
+        let browser = Browser::start_page("about:blank", "soundcloud-site")?;
+        let target = browser.page_target("about:blank")?;
         let me: Arc<OnceLock<Weak<Cdp>>> = Arc::default();
         let to = me.clone();
         let cdp = Cdp::connect(
@@ -108,15 +144,27 @@ impl Site {
         let _ = me.set(Arc::downgrade(&cdp));
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Page.enable", json!({}))?;
-        cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": WATCH}))?;
         #[cfg(not(windows))]
         let _ = crate::cdp::set_window_visible(&cdp, false);
         // Hidden: not to be treated as a page nobody looks at.
         let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
+        let light = url == LIGHT;
+        if light {
+            cdp.send("Fetch.enable", json!({"patterns": [{"urlPattern": LIGHT}]}))?;
+        } else {
+            cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": WATCH}))?;
+        }
+        cdp.send("Page.navigate", json!({"url": url}))?;
         loop {
-            let id = Self::evaluate(&cdp, "((window.__sc_hydration || []).find(x => x.hydratable === 'apiClient') || { data: {} }).data.id || ''");
-            if let Some(id) = id.ok().and_then(|v| v.as_str().map(str::to_owned)).filter(|i| !i.is_empty()) {
+            if light {
+                if Self::evaluate(&cdp, &format!("location.href === '{LIGHT}' && document.readyState === 'complete'")) == Ok(Value::Bool(true)) {
+                    let _ = cdp.send("Fetch.disable", json!({}));
+                    break;
+                }
+            } else if let Some(id) = Self::read_client(&cdp) {
+                let _ = std::fs::write(client_file(), &id);
                 *self.client.lock().unwrap() = id;
+                self.checked.store(true, Ordering::SeqCst);
                 break;
             }
             if started.elapsed() > Duration::from_secs(30) || !cdp.is_alive() {
@@ -124,71 +172,42 @@ impl Site {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        let known = "/(?:^|; )oauth_token=/.test(document.cookie) || !!window.__mwAuth";
-        if self.expected.load(Ordering::SeqCst) && Self::evaluate(&cdp, known) != Ok(Value::Bool(true)) {
-            // Its first requests left before they were watched: once more.
-            cdp.send("Page.reload", json!({}))?;
-            let since = Instant::now();
-            while since.elapsed() < Duration::from_secs(10) && Self::evaluate(&cdp, known) != Ok(Value::Bool(true)) {
-                thread::sleep(Duration::from_millis(200));
-            }
-        }
-        self.lighten(&cdp);
-        crate::log::log(&format!("site SoundCloud ouvert en {} ms", started.elapsed().as_millis()));
+        crate::log::log(&format!("SoundCloud : {} en {} ms", if light { "page vide ouverte" } else { "site ouvert" }, started.elapsed().as_millis()));
         *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), browser });
+        self.watch(cdp.clone());
+        Ok(cdp)
+    }
+
+    /// Closes the page once it is not used any more, or to make place for the light one.
+    fn watch(self: &Arc<Self>, mine: Arc<Cdp>) {
         let weak = Arc::downgrade(self);
-        let mine = cdp.clone();
         thread::spawn(move || {
             while mine.is_alive() {
-                thread::sleep(Duration::from_secs(20));
+                thread::sleep(Duration::from_secs(15));
                 let Some(me) = weak.upgrade() else { return };
-                // Held: nobody opens or asks for it at the same moment.
+                // Held: nobody opens it at the same moment.
                 let _one = me.starting.lock().unwrap();
-                if me.used.lock().unwrap().is_some_and(|t| t.elapsed() > KEPT_OPEN) && me.opened().is_some_and(|c| Arc::ptr_eq(&c, &mine)) {
-                    crate::log::log("site SoundCloud fermé (plus utilisé)");
+                let past = |t: &Mutex<Option<Instant>>, d: Duration| t.lock().unwrap().is_some_and(|t| t.elapsed() > d);
+                let heavy = past(&me.heavy, WRITTEN_WITHIN) && past(&me.used, Duration::from_secs(10));
+                if (heavy || past(&me.used, KEPT_OPEN)) && me.opened().is_some_and(|c| Arc::ptr_eq(&c, &mine)) {
+                    crate::log::log(if heavy { "site SoundCloud fermé : la page vide suffit" } else { "SoundCloud : page fermée (plus utilisée)" });
                     me.close();
                     return;
                 }
             }
         });
-        Ok(cdp)
     }
 
-    /// Leaves the site for its empty page: MoodWave's requests go on from there. Not when the
-    /// access is only in the site's page itself.
-    fn lighten(&self, cdp: &Cdp) {
-        let cookie = Self::evaluate(cdp, "/(?:^|; )oauth_token=/.test(document.cookie)") == Ok(Value::Bool(true));
-        if !cookie && self.expected.load(Ordering::SeqCst) {
-            return;
-        }
-        let since = Instant::now();
-        let _ = cdp.send("Fetch.enable", json!({"patterns": [{"urlPattern": LIGHT}]}));
-        let _ = cdp.send("Page.navigate", json!({"url": LIGHT}));
-        let there = format!("location.href === '{LIGHT}' && document.readyState === 'complete'");
-        let mut left = false;
-        while !left && since.elapsed() < Duration::from_secs(8) {
-            left = Self::evaluate(cdp, &there) == Ok(Value::Bool(true));
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = cdp.send("Fetch.disable", json!({}));
-        if !left {
-            // The whole site then, as it was.
-            crate::log::log("site SoundCloud : la page vide ne s'ouvre pas, le site reste");
-            let _ = cdp.send("Page.navigate", json!({"url": HOME}));
-            thread::sleep(Duration::from_secs(3));
-            return;
-        }
-        // What the site held is given back at once.
-        let _ = cdp.send("HeapProfiler.collectGarbage", json!({}));
+    fn read_client(cdp: &Cdp) -> Option<String> {
+        let id = Self::evaluate(cdp, "((window.__sc_hydration || []).find(x => x.hydratable === 'apiClient') || { data: {} }).data.id").ok()?;
+        id.as_str().filter(|i| !i.is_empty()).map(str::to_owned)
     }
 
-    /// Once the user is in.
+    /// Once the user is in: the window goes away, and later the site.
     pub fn signed_in(&self) {
         self.expected.store(true, Ordering::SeqCst);
         self.hide();
-        if let Some(c) = self.opened() {
-            self.lighten(&c);
-        }
+        *self.heavy.lock().unwrap() = Some(Instant::now());
     }
 
     fn opened(&self) -> Option<Arc<Cdp>> {
@@ -196,14 +215,16 @@ impl Site {
     }
 
     pub fn close(&self) {
+        *self.heavy.lock().unwrap() = None;
         let old = self.page.lock().unwrap().take();
         drop(old);
     }
 
     /// Shows the site's window on its sign-in page.
     pub fn show_sign_in(self: &Arc<Self>) -> Result<(), String> {
-        let cdp = self.open()?;
-        cdp.send("Page.navigate", json!({"url": SIGN_IN}))?;
+        let _one = self.starting.lock().unwrap();
+        *self.used.lock().unwrap() = Some(Instant::now());
+        let cdp = self.start(SIGN_IN)?;
         self.show(&cdp, true)
     }
 
@@ -268,6 +289,30 @@ impl Site {
     /// (status, answer) of a request the page makes.
     pub fn ask(self: &Arc<Self>, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let cdp = self.open()?;
+        let number = self.client.lock().unwrap().clone();
+        let r = self.ask_in(&cdp, method, path, body);
+        match &r {
+            Ok((401, _)) => {
+                // The number kept may be an old one: read again in the site, once.
+                let _one = self.starting.lock().unwrap();
+                if !self.checked.load(Ordering::SeqCst) {
+                    self.start(HOME)?;
+                    self.close();
+                }
+                if *self.client.lock().unwrap() == number {
+                    return r;
+                }
+            }
+            // The page was replaced meanwhile. (Only what changes nothing is asked twice.)
+            Err(_) if method == "GET" && !cdp.is_alive() => {}
+            _ => {
+                if r.is_ok() {
+                    self.checked.store(true, Ordering::SeqCst);
+                }
+                return r;
+            }
+        }
+        let cdp = self.open()?;
         self.ask_in(&cdp, method, path, body)
     }
 
@@ -322,6 +367,15 @@ mod tests {
         assert!(a.context_tracks("soundcloud:tracks:293").unwrap().len() > 1);
         thread::sleep(Duration::from_secs(5));
         weigh("page vide, après une recherche");
+        // A new launch: the number is known, the site itself is not loaded at all.
+        a.site.close();
+        let t = Instant::now();
+        a.search("forss").unwrap();
+        println!("recherche au lancement suivant en {} ms", t.elapsed().as_millis());
+        // An old number is replaced.
+        *a.site.client.lock().unwrap() = "perime".into();
+        a.site.checked.store(false, Ordering::SeqCst);
+        assert!(!a.search("forss").unwrap().tracks.is_empty() && *a.site.client.lock().unwrap() != "perime");
         let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
         println!("page : {page}");
         assert_eq!(page, LIGHT);
