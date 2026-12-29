@@ -22,6 +22,11 @@ pub fn forget() {
     let _ = std::fs::remove_dir_all(dir());
 }
 
+/// The place they take on the disk.
+pub fn size() -> u64 {
+    crate::covers::size_of(&dir())
+}
+
 fn dir() -> PathBuf {
     crate::cdp::data_dir().join("translations")
 }

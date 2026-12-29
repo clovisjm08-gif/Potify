@@ -116,6 +116,17 @@ pub fn clear() {
     remove(&dir());
 }
 
+/// The place the pictures take on the disk.
+pub fn size() -> u64 {
+    size_of(&dir())
+}
+
+/// The bytes of a folder's files (nothing when it does not exist).
+pub fn size_of(dir: &Path) -> u64 {
+    let Ok(files) = std::fs::read_dir(dir) else { return 0 };
+    files.flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+}
+
 fn remove(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -291,6 +302,17 @@ mod tests {
         assert!(s.get("a").is_none());
         assert!(s.get("b").is_some() && s.get("c").is_some());
         remove(&s.dir);
+    }
+
+    #[test]
+    fn size_of_the_folder() {
+        let s = temp("size", 1000);
+        assert_eq!(size_of(&s.dir), 0);
+        s.put("a", JPEG);
+        s.put("b", JPEG);
+        assert_eq!(size_of(&s.dir), 2 * JPEG.len() as u64);
+        remove(&s.dir);
+        assert_eq!(size_of(&s.dir), 0);
     }
 
     #[test]
