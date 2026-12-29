@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// The Discord application whose name the status shows (discord.com/developers/applications).
 /// Public: it is not a secret.
-const CLIENT_ID: &str = "1582747378543235156";
+const CLIENT_ID: &str = "1587501393135009956";
 
 /// The logo shown while no song plays (the repository's own file).
 const LOGO: &str = "https://raw.githubusercontent.com/clovisjm08-gif/potify/main/assets/logo.png";
