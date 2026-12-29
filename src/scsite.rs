@@ -354,6 +354,41 @@ impl Site {
 mod tests {
     use super::*;
 
+    /// How the site itself changes a playlist, and what a change without an account answers.
+    #[test]
+    #[ignore = "ouvre le vrai site"]
+    fn probe_for_real() {
+        let site: Arc<Site> = Arc::default();
+        let c = site.start(HOME).unwrap();
+        thread::sleep(Duration::from_secs(8));
+        let js = r#"(async () => {
+          const out = [];
+          const urls = [...new Set([...document.querySelectorAll('script[src]')].map(s => s.src).concat(performance.getEntriesByType('resource').map(r => r.name)))].filter(u => /\.js(\?|$)/.test(u));
+          for (const u of urls) {
+            let t; try { t = await (await fetch(u)).text(); } catch (e) { out.push('X ' + u.split('?')[0] + ' ' + e); continue; }
+            out.push('JS ' + u.split('?')[0] + ' ' + t.length);
+            if (!/sndcdn/.test(u)) continue;
+            for (const re of [/datadome/ig, /playlists\/:/g, /track_count/g, /application\/json/g, /captcha/ig]) {
+              let m, n = 0;
+              while ((m = re.exec(t)) && n++ < 6) out.push(re.source + ' >> ' + t.slice(Math.max(0, m.index - 250), m.index + 350).replace(/\s+/g, ' '));
+            }
+          }
+          return out.join('\n');
+        })()"#;
+        println!("{}", Site::evaluate(&c, js).unwrap_or_default().as_str().unwrap_or("rien"));
+        println!("cookies : {:?}", Site::evaluate(&c, "document.cookie.split('; ').map(c => c.split('=')[0]).join(' ')"));
+        let song = json!({"playlist": {"tracks": [293]}});
+        for (what, light) in [("site", false), ("page vide", true)] {
+            if light {
+                site.start(LIGHT).unwrap();
+            }
+            for (m, p, b) in [("GET", "/playlists/18", None), ("PUT", "/playlists/18", Some(&song)), ("PUT", "/users/183/track_likes/293", None)] {
+                println!("{what} {m} {p} : {}", site.ask_in(&site.opened().unwrap(), m, p, b).map_or_else(|e| e, |(s, v)| format!("{s} {}", v.to_string().chars().take(300).collect::<String>())));
+            }
+        }
+        site.close();
+    }
+
     /// SoundCloud's site for real, without an account: the public pages, in MoodWave's models.
     #[test]
     #[ignore = "ouvre le vrai site"]
