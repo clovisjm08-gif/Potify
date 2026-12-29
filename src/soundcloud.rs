@@ -996,6 +996,9 @@ mod tests {
         // Everything that reaches the output is listened to as well, on two channels as it plays it.
         run(r#"(() => {
           const connect = AudioNode.prototype.connect;
+          const wrap = AudioContext.prototype.createMediaElementSource;
+          window.__seen = [];
+          AudioContext.prototype.createMediaElementSource = function (el) { window.__seen.push([this, el]); return wrap.call(this, el); };
           AudioNode.prototype.connect = function (to, ...more) {
             if (to === this.context.destination) {
               const both = new GainNode(this.context, { channelCount: 2, channelCountMode: 'explicit' });
@@ -1022,6 +1025,10 @@ mod tests {
         sc.set_mono(true);
         sc.tell_mono().unwrap();
         let mono = heard();
+        let seen = run(r#"JSON.stringify((window.__seen || []).map(([c, el]) => ({
+          state: c.state, time: c.currentTime, rate: c.sampleRate, src: (el.currentSrc || el.src).slice(0, 80), crossOrigin: el.crossOrigin,
+          paused: el.paused, at: el.currentTime, volume: el.volume, muted: el.muted, ready: el.readyState, keys: !!el.mediaKeys })))"#);
+        println!("lu : {seen}");
         sc.set_mono(false);
         sc.tell_mono().unwrap();
         let stereo = heard();
