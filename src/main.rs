@@ -17,6 +17,8 @@ mod cdp;
 mod covers;
 mod icon;
 mod json;
+#[cfg(target_os = "linux")]
+mod linux;
 mod log;
 mod lyrics;
 mod models;
@@ -55,12 +57,19 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
     }
+    // Before any thread, and before winit looks for them.
+    #[cfg(target_os = "linux")]
+    let libraries = linux::prepare();
     // After an update: the old MoodWave quits first (only one may run).
     update::after_launch(&std::env::args().collect::<Vec<_>>());
     if !single::first() {
         return Ok(());
     }
     log::init();
+    #[cfg(target_os = "linux")]
+    if let Some(l) = libraries {
+        log::log(&l);
+    }
     // The player takes the longest to start: before the window, not after it.
     let early = ui::app::Early::start();
     let bridge = early.bridge();
@@ -72,7 +81,27 @@ fn main() -> eframe::Result<()> {
             .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 })),
         ..Default::default()
     };
-    let ran = eframe::run_native("MoodWave", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc, early)))));
+    let run = || eframe::run_native("MoodWave", options, Box::new(|cc| Ok(Box::new(ui::app::PotifyApp::new(cc, early)))));
+    // A library missing from the system can also stop winit with a panic: said to the user, and the
+    // browser started meanwhile is closed.
+    #[cfg(target_os = "linux")]
+    let ran = {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let why = match &ran {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(p) => Some(p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
+        };
+        if let Some(why) = why {
+            bridge.wait_for_browser(std::time::Duration::from_secs(10));
+            bridge.shutdown();
+            linux::window_failed(&why);
+            std::process::exit(1);
+        }
+        Ok(())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ran = run();
     // No window could be opened: the player does not stay behind.
     if ran.is_err() {
         bridge.shutdown();

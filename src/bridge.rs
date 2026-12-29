@@ -317,6 +317,16 @@ impl Bridge {
         self.cdp.lock().unwrap().as_ref().is_some_and(|c| !c.is_alive())
     }
 
+    /// Waits for the browser being started, at most `timeout`: before it is there, `shutdown` has
+    /// nothing to close and it would stay behind.
+    #[cfg(target_os = "linux")]
+    pub fn wait_for_browser(&self, timeout: Duration) {
+        let started = Instant::now();
+        while self.browser.lock().unwrap().is_none() && started.elapsed() < timeout {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Closes the browser Potify started (when Potify quits).
     pub fn shutdown(&self) {
         self.stats.lock().unwrap().stop(crate::spotify::now_ms());

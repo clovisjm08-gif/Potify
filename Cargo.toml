@@ -1,6 +1,6 @@
 [package]
 name = "potify-desktop"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 description = "MoodWave : client Spotify pour PC en Rust, avec une interface façon Spotify desktop (portage de Potify / Myspoti)"
 license = "GPL-3.0-only"
@@ -38,6 +38,10 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 opt-level = 3
+
+# The keyboard libraries loaded from the program itself (linux.rs). Already built for winit.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 # The icon by the clock (Windows): Potify keeps playing with its window closed.
 [target.'cfg(windows)'.dependencies]
