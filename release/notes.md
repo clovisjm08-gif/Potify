@@ -1,12 +1,14 @@
 ## MoodWave 0.5.3
 
+### Barre de son
+- **Le bon niveau à l'ouverture** : la barre de son ne se met plus au maximum quand tu rouvres MoodWave. Elle retrouve ton dernier niveau.
+- **Le vrai volume** : elle se recale quand une chanson se lance ou quand tu reviens sur la fenêtre.
+
 ### Linux
 - **Démarrage réparé** : MoodWave s'ouvre aussi sur les systèmes qui n'ont pas `libxkbcommon-x11`. Avant, il s'arrêtait sans rien dire.
 - **Connexion gardée** : fermer MoodWave juste après s'être connecté à Spotify ne fait plus perdre la connexion.
 - **Un message en cas de problème** : si la fenêtre ne peut pas s'ouvrir, MoodWave dit pourquoi et ferme le navigateur qu'il avait lancé.
 - **Google Chrome d'abord** : il est choisi avant Chromium, qui ne peut souvent pas lire la musique de Spotify.
-
-Rien ne change sous Windows.
 
 ### Déjà dans la 0.5.2
 
