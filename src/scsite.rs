@@ -180,7 +180,6 @@ impl Site {
         }
         // What the site held is given back at once.
         let _ = cdp.send("HeapProfiler.collectGarbage", json!({}));
-        let _ = cdp.send("Memory.forciblyPurgeJavaScriptMemory", json!({}));
     }
 
     /// Once the user is in.
