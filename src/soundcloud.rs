@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("../assets/soundcloud.html");
 /// What puts the player's sound in mono, in its own frame.
-const SOUND_SCRIPTS: [&str; 2] = [include_str!("../assets/equalizer.js"), include_str!("../assets/soundcloud-sound.js")];
+const SOUND_SCRIPT: &str = include_str!("../assets/soundcloud-sound.js");
 const BINDING: &str = "__mwSoundCloud";
 /// A link that did not start by then is given up.
 const START_WITHIN: Duration = Duration::from_secs(25);
@@ -356,7 +356,7 @@ impl SoundCloud {
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Runtime.addBinding", json!({"name": BINDING}))?;
         // Without it the music plays all the same, in stereo.
-        if let Err(e) = cdp.send("Page.enable", json!({})).and_then(|_| cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": SOUND_SCRIPTS.concat()}))) {
+        if let Err(e) = cdp.send("Page.enable", json!({})).and_then(|_| cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": SOUND_SCRIPT}))) {
             crate::log::log(&format!("SoundCloud : mono impossible : {e}"));
         }
         // Hidden: not to be treated as a page nobody looks at.
@@ -444,10 +444,6 @@ impl SoundCloud {
     }
 
     fn handle(self: &Arc<Self>, m: &Value) {
-        if m["type"] == "sound" {
-            crate::log::log(&format!("SoundCloud : son {m}"));
-            return;
-        }
         if m["gen"].as_u64() != Some(self.asked.load(Ordering::SeqCst)) || !self.is_active() {
             return;
         }
@@ -993,39 +989,24 @@ mod tests {
             assert!(r.get("exceptionDetails").is_none(), "{r}");
             r["result"]["value"].clone()
         };
-        // Everything that reaches the output is listened to as well, on two channels as it plays it.
-        run(r#"(() => {
-          const connect = AudioNode.prototype.connect, wrap = AudioContext.prototype.createMediaElementSource;
-          const ear = (ctx, from, i) => { const e = new AnalyserNode(ctx, { fftSize: 32768 }); connect.call(from, e, i); return e; };
-          window.__outs = new Map();
-          window.__seen = [];
-          AudioContext.prototype.createMediaElementSource = function (el) {
-            const source = wrap.call(this, el);
-            window.__seen.push({ ctx: this, el, ear: ear(this, source, 0) });
-            return source;
-          };
-          AudioNode.prototype.connect = function (to, ...more) {
-            const ctx = this.context;
-            if (to === ctx.destination) {
-              if (!window.__outs.has(ctx)) {
-                const both = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' });
-                const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
-                connect.call(both, split);
-                window.__outs.set(ctx, { both, ears: [0, 1].map(i => ear(ctx, split, i)) });
-              }
-              connect.call(this, window.__outs.get(ctx).both);
-            }
-            return connect.call(this, to, ...more);
-          };
+        // What goes to the output is listened to as well, on two channels as it plays it.
+        let gates = run(r#"(() => {
+          window.__ears = [...window.__mwGates].map(([ctx, gate]) => {
+            const both = gate.connect(new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit' }));
+            const split = both.connect(new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }));
+            return [0, 1].map(i => split.connect(new AnalyserNode(ctx, { fftSize: 32768 }), i));
+          });
+          return window.__ears.length;
         })()"#);
+        assert!(gates.as_u64() > Some(0), "le lecteur n'a pas de moteur audio : {gates}");
         let heard = || {
             thread::sleep(Duration::from_millis(2500));
             let v = run(r#"(() => {
-              const seen = window.__seen.at(-1);
-              if (!seen) return null;
-              const [l, r] = window.__outs.get(seen.ctx).ears.map(e => { const b = new Float32Array(e.fftSize); e.getFloatTimeDomainData(b); return b; });
               let sound = 0, apart = 0;
-              for (let i = 0; i < l.length; i++) { sound = Math.max(sound, Math.abs(l[i]), Math.abs(r[i])); apart = Math.max(apart, Math.abs(l[i] - r[i])); }
+              for (const ears of window.__ears) {
+                const [l, r] = ears.map(e => { const b = new Float32Array(e.fftSize); e.getFloatTimeDomainData(b); return b; });
+                for (let i = 0; i < l.length; i++) { sound = Math.max(sound, Math.abs(l[i]), Math.abs(r[i])); apart = Math.max(apart, Math.abs(l[i] - r[i])); }
+              }
               return [sound, apart];
             })()"#);
             (v[0].as_f64().unwrap_or(-1.0), v[1].as_f64().unwrap_or(-1.0))
@@ -1033,11 +1014,6 @@ mod tests {
         sc.set_mono(true);
         sc.tell_mono().unwrap();
         let mono = heard();
-        let seen = run(r#"JSON.stringify(window.__seen.map(({ ctx: c, el, ear }) => ({
-          contexts: window.__outs.size, direct: (() => { const b = new Float32Array(32768); ear.getFloatTimeDomainData(b); return Math.max(...b); })(),
-          state: c.state, time: c.currentTime, rate: c.sampleRate, src: (el.currentSrc || el.src).slice(0, 80), crossOrigin: el.crossOrigin,
-          paused: el.paused, at: el.currentTime, volume: el.volume, muted: el.muted, ready: el.readyState, keys: !!el.mediaKeys })))"#);
-        println!("lu : {seen}");
         sc.set_mono(false);
         sc.tell_mono().unwrap();
         let stereo = heard();

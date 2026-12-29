@@ -1,6 +1,6 @@
 /*
  * MoodWave equalizer and mono sound (GPL-3.0-only). Runs in the Web Player page, before the player
- * bridge, and in SoundCloud's player (with soundcloud-sound.js).
+ * bridge. (SoundCloud's mono: soundcloud-sound.js.)
  *
  * The page's media elements are routed through Web Audio filters. An element can never be taken
  * out of Web Audio again, so nothing at all is routed until a setting other than "Normal", or mono,

@@ -35,7 +35,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: SITE_SHOT=/tmp/site.b64 xvfb-run -a cargo test for_real -- --ignored --nocapture
-      - run: cat ~/.local/share/PotifyDesktop/*.log
-        if: always()
       - run: echo SHOT $(cat /tmp/site.b64 | tr -d '\n')
         if: always()
