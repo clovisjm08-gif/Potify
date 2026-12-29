@@ -1,6 +1,11 @@
-## MoodWave 0.6.2
+## MoodWave 0.6.3
 
-### Windows
+### Son mono
+- **Le même son dans les deux oreilles** : dans Réglages → Lecture, « Son mono » mélange la gauche et la droite. Utile quand un instrument ne sort que d'un côté, ou avec un seul écouteur. Le changement s'entend tout de suite, avec Spotify comme avec SoundCloud. Désactivé au départ.
+
+### Déjà dans la 0.6.2
+
+#### Windows
 - **Plus besoin d'installer un composant de Microsoft** : sur un Windows neuf, il s'arrêtait avec le message « VCRUNTIME140.dll est introuvable ». Ce composant est maintenant dans MoodWave.
 
 ### Déjà dans la 0.6.1
