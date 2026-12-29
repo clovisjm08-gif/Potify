@@ -99,8 +99,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Réglages** (roue dentée en haut à droite) : lancement à l'ouverture de Windows, reprise du dernier titre, mises à jour,
   vider le cache, se déconnecter.
 - **Égaliseur** (dans les Réglages) : préréglages et six curseurs, pour la musique jouée sur ce PC.
-- **Son mono** (Réglages → Lecture) : le même son dans les deux oreilles.
   « Normal », le réglage par défaut, ne touche pas au son.
+- **Son mono** (Réglages → Égaliseur) : le même son dans les deux oreilles.
 - **SoundCloud** : le premier écran propose Spotify ou SoundCloud (à changer dans Réglages → Général → Service de musique). Avec un compte SoundCloud,
   même gratuit, les pages de MoodWave montrent ses playlists, ses titres likés, la recherche et l'accueil : la connexion se fait sur le site de
   SoundCloud, ouvert en fond comme le lecteur web de Spotify, et le son sort du lecteur officiel de SoundCloud. Sans compte, la page SoundCloud

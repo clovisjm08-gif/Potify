@@ -1,9 +1,14 @@
-## MoodWave 0.6.5
+## MoodWave 0.6.6
 
-### Playlists
+### Réglages
+- **Le son mono est maintenant avec l'égaliseur** : dans Réglages → Égaliseur, tout en haut, au lieu de l'onglet Lecture. Ton choix est gardé. Il marche toujours avec Spotify et avec SoundCloud.
+
+### Déjà dans la 0.6.5
+
+#### Playlists
 - **Un bouton « + » dans la recherche** : à côté de chaque titre trouvé, il ouvre la liste de tes playlists. Un clic sur l'une d'elles, et le titre y est ajouté. Avec Spotify comme avec SoundCloud.
 
-### SoundCloud
+#### SoundCloud
 - **Ajouter à une playlist et liker** : quand SoundCloud veut vérifier que tu es bien une personne, MoodWave montre maintenant sa fenêtre. Tu réponds, et l'ajout se termine tout seul. Avant, il échouait.
 
 ### Déjà dans la 0.6.4

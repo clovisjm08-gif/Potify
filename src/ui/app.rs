@@ -6132,12 +6132,6 @@ impl PotifyApp {
     }
 
     fn playback_settings(&mut self, ui: &mut Ui) {
-        group(ui, "Son", |ui| {
-            if Line::new(Icon::Speaker, "Son mono", "Le même son dans les deux oreilles. Utile quand un instrument ne sort que d'un côté, ou avec un seul écouteur. Agit sur la musique jouée sur ce PC.").toggle(ui, &mut self.settings.mono) {
-                self.settings.save();
-                self.change_mono();
-            }
-        });
         group(ui, "Recommandations intelligentes", |ui| {
             if Line::new(Icon::HeartFilled, "Selon le mood de ta journée", "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.").toggle(ui, &mut self.settings.day_mood) {
                 self.settings.save();
@@ -6509,9 +6503,15 @@ impl PotifyApp {
 }
 
 impl PotifyApp {
-    /// Settings → Égaliseur: the presets and the bands.
+    /// Settings → Égaliseur: the mono sound (Spotify and SoundCloud), the presets and the bands.
     fn equalizer_settings(&mut self, ui: &mut Ui) {
-        // It works in Spotify's page.
+        group(ui, "Son", |ui| {
+            if Line::new(Icon::Speaker, "Son mono", "Le même son dans les deux oreilles. Utile quand un instrument ne sort que d'un côté, ou avec un seul écouteur. Agit sur la musique jouée sur ce PC.").toggle(ui, &mut self.settings.mono) {
+                self.settings.save();
+                self.change_mono();
+            }
+        });
+        // The bands work in Spotify's page.
         if self.with_sounds() {
             group(ui, "Égaliseur", |ui| {
                 Line::new(Icon::Sliders, "Seulement avec Spotify", "Le son de SoundCloud passe par le lecteur de SoundCloud, que MoodWave ne peut pas régler.").with(ui, |_| {});
