@@ -178,6 +178,12 @@ impl Browser {
         self.control.as_mut().is_some_and(|c| writeln!(c, "trim").and_then(|_| c.flush()).is_ok())
     }
 
+    /// The page is in MoodWave's own window (webhost.rs), not in a browser's.
+    #[cfg(windows)]
+    pub fn is_own_window(&self) -> bool {
+        self.control.is_some()
+    }
+
     /// Tells the player host how much memory to hold. False when it has no such input.
     pub fn set_mode(&mut self, mode: HostMode) -> bool {
         use std::io::Write;

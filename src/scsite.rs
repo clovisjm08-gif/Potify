@@ -260,14 +260,16 @@ impl Site {
     fn show(&self, cdp: &Cdp, visible: bool) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let pid = self.page.lock().unwrap().as_ref().and_then(|p| p.browser.pid);
-            // For a browser in WebView2's place; MoodWave's own window has no such id.
-            let bounds = if visible { json!({"left": 120, "top": 80, "width": 1040, "height": 700}) } else { json!({"left": -32000, "top": -32000}) };
-            let w = cdp.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
+            let (pid, own) = self.page.lock().unwrap().as_ref().map_or((None, false), |p| (p.browser.pid, p.browser.is_own_window()));
             if visible {
                 crate::winhide::show(pid);
             }
-            let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": bounds}));
+            // A browser in WebView2's place. In MoodWave's own window, the page would move inside it.
+            if !own {
+                let bounds = if visible { json!({"left": 120, "top": 80, "width": 1040, "height": 700}) } else { json!({"left": -32000, "top": -32000}) };
+                let w = cdp.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
+                let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": bounds}));
+            }
             if !visible && !pid.is_some_and(crate::winhide::hide) {
                 return Err("introuvable".into());
             }

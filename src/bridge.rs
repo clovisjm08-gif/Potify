@@ -387,25 +387,26 @@ impl Bridge {
         let c = self.cdp()?;
         #[cfg(windows)]
         {
-            let pid = self.browser.lock().unwrap().as_ref().and_then(|b| b.pid);
-            // The window's id, for a browser (Potify's own WebView2 window has none: Win32 alone).
-            let w = c.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
-            let id = &w["windowId"];
+            let (pid, own) = self.browser.lock().unwrap().as_ref().map_or((None, false), |b| (b.pid, b.is_own_window()));
+            // MoodWave's own window is Win32's alone: asked here, the page would move inside it.
+            let w = if own { Value::Null } else { c.send("Browser.getWindowForTarget", json!({})).unwrap_or_default() };
+            let place = |bounds: Value| {
+                if !own {
+                    let _ = c.send("Browser.setWindowBounds", json!({"windowId": w["windowId"], "bounds": bounds}));
+                }
+            };
             // Back to a normal window first: a minimized one would come back minimized, and a
             // position cannot be set on a minimized window.
-            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": "normal"}}));
+            place(json!({"windowState": "normal"}));
             if visible {
                 crate::winhide::show(pid);
                 // The window opens off the screen (cdp::launch): brought onto it.
-                let _ = c.send(
-                    "Browser.setWindowBounds",
-                    json!({"windowId": id, "bounds": {"left": 120, "top": 80, "width": 480, "height": 720}}),
-                );
+                place(json!({"left": 120, "top": 80, "width": 480, "height": 720}));
                 let _ = c.send("Page.bringToFront", json!({}));
                 return Ok(());
             }
             // Off the screen first: even if the window cannot be hidden, it is not in the way.
-            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"left": -32000, "top": -32000}}));
+            place(json!({"left": -32000, "top": -32000}));
             if let Some(pid) = pid
                 && crate::winhide::hide(pid)
             {
