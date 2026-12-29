@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!-- MoodWave, GPL-3.0-only. SoundCloud's own player (its Widget), driven by MoodWave (src/soundcloud.rs). -->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>MoodWave — SoundCloud</title>
+<style>body{margin:0;background:#111;color:#ccc;font:14px sans-serif}iframe{display:block;border:0;width:100%;height:450px}</style>
+<script src="https://w.soundcloud.com/player/api.js"></script>
+</head>
+<body>
+<script>
+(() => {
+  // What is being played: every message carries the number of the load it is about.
+  let gen = 0, widget = null, volume = 100, repeat = 0, index = 0, count = 0, lastPost = 0;
+  const post = m => { if (window.__mwSoundCloud) window.__mwSoundCloud(JSON.stringify(m)); };
+  const sound = s => s && ({
+    id: s.id, title: s.title || '', link: s.permalink_url || '', image: s.artwork_url || (s.user && s.user.avatar_url) || '',
+    duration: s.duration || 0, artist: (s.user && s.user.username) || '', artistLink: (s.user && s.user.permalink_url) || '',
+  });
+
+  // The widget answers its getters one at a time, through callbacks.
+  const report = (mine, w, paused, sounds) => {
+    w.getCurrentSound(s => w.getPosition(position => w.getDuration(duration => w.getCurrentSoundIndex(i => {
+      if (mine !== gen) return;
+      index = i || 0;
+      post({ type: 'state', gen: mine, paused, position: position || 0, duration: duration || 0, index, repeat, sound: sound(s) || null });
+      if (sounds) w.getSounds(l => {
+        if (mine !== gen) return;
+        count = (l || []).length;
+        post({ type: 'sounds', gen: mine, index, sounds: (l || []).map(sound) });
+      });
+    }))));
+  };
+
+  window.MoodWave = {
+    ready: () => !!(window.SC && window.SC.Widget),
+    load(number, url, level) {
+      gen = number; volume = level; index = 0; count = 0; repeat = 0;
+      const mine = gen;
+      document.querySelectorAll('iframe').forEach(f => f.remove());
+      const f = document.createElement('iframe');
+      f.allow = 'autoplay; encrypted-media';
+      f.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(url) +
+        '&auto_play=true&show_comments=false&hide_related=true&show_reposts=false&visual=false';
+      document.body.appendChild(f);
+      const w = widget = SC.Widget(f), E = SC.Widget.Events;
+      const on = (name, act) => w.bind(name, e => { if (mine === gen) act(e); });
+      on(E.READY, () => { w.setVolume(volume); post({ type: 'ready', gen: mine }); w.play(); });
+      on(E.PLAY, () => { w.setVolume(volume); report(mine, w, false, true); });
+      on(E.PAUSE, () => report(mine, w, true, false));
+      on(E.SEEK, () => w.isPaused(p => report(mine, w, p, false)));
+      on(E.PLAY_PROGRESS, () => {
+        const now = Date.now();
+        if (now - lastPost > 4000) { lastPost = now; w.isPaused(p => report(mine, w, p, false)); }
+      });
+      on(E.FINISH, () => {
+        const last = index >= count - 1;
+        if (repeat === 2 || (repeat === 1 && count <= 1)) {
+          if (count > 1) w.skip(index); else { w.seekTo(0); w.play(); }
+        } else if (repeat === 1 && last) w.skip(0);
+        else if (last) report(mine, w, true, false);
+      });
+      on(E.ERROR, () => post({ type: 'error', gen: mine }));
+    },
+    play() { if (widget) widget.play(); },
+    pause() { if (widget) widget.pause(); },
+    // Past the last song, the widget stays where it is.
+    next() { if (widget && (index < count - 1 || repeat === 1)) widget.skip(index < count - 1 ? index + 1 : 0); },
+    // Back past the first 3 seconds: the same song from its start, as with Spotify.
+    previous() { if (widget) widget.getPosition(p => { if (p > 3000 || index === 0) widget.seekTo(0); else widget.skip(index - 1); }); },
+    skip(i) { if (widget) widget.skip(i); },
+    seek(ms) { if (widget) widget.seekTo(ms); },
+    volume(v) { volume = v; if (widget) widget.setVolume(v); },
+    repeat(mode) { repeat = mode; if (widget) { const w = widget, mine = gen; w.isPaused(p => report(mine, w, p, false)); } },
+  };
+})();
+</script>
+</body>
+</html>

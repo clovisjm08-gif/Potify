@@ -388,6 +388,8 @@ pub enum Icon {
     MiniPlayer,
     /// The statistics: three bars.
     Stats,
+    /// A cloud, half of it in bars (SoundCloud's page).
+    Cloud,
     /// Sharing: an arrow going up out of a box.
     Share,
     Close,
@@ -564,6 +566,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             for (x, h) in [(-0.3, 0.36), (0.0, 0.76), (0.3, 0.56)] {
                 painter.rect_filled(Rect::from_min_max(p(x - 0.09, 0.38 - h), p(x + 0.09, 0.38)), 1.0, color);
             }
+        }
+        Icon::Cloud => {
+            for (x, top, bottom) in [(-0.42, 0.06, 0.24), (-0.29, -0.06, 0.28), (-0.16, -0.16, 0.28), (-0.03, -0.26, 0.28)] {
+                painter.line_segment([p(x, top), p(x, bottom)], stroke);
+            }
+            painter.circle_filled(p(0.17, -0.06), 0.2 * s, color);
+            painter.rect_filled(Rect::from_min_max(p(0.06, -0.24), p(0.16, 0.3)), 0.0, color);
+            painter.rect_filled(Rect::from_min_max(p(0.06, 0.0), p(0.34, 0.3)), 0.0, color);
+            painter.circle_filled(p(0.33, 0.14), 0.16 * s, color);
         }
         Icon::Share => {
             painter.add(Shape::line(vec![p(-0.16, -0.08), p(-0.32, -0.08), p(-0.32, 0.42), p(0.32, 0.42), p(0.32, -0.08), p(0.16, -0.08)], stroke));

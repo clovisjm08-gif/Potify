@@ -25,6 +25,7 @@ mod models;
 mod settings;
 mod shuffle;
 mod single;
+mod soundcloud;
 mod spotify;
 mod stats;
 mod translate;
@@ -53,7 +54,7 @@ fn main() -> eframe::Result<()> {
         if args.get(1).map(String::as_str) == Some(webhost::ARG) {
             let port = args.get(2).and_then(|p| p.parse().ok()).unwrap_or(9222);
             let profile = args.get(3).map(std::path::PathBuf::from).unwrap_or_else(|| cdp::data_dir().join("webview2-profile"));
-            webhost::run(port, profile);
+            webhost::run(port, profile, args.get(4).cloned());
             return Ok(());
         }
     }

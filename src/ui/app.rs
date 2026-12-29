@@ -10,6 +10,7 @@ use super::shortcuts::{self, Action, Bindings, Capture, Click, Combo, Shortcut};
 use super::widgets::*;
 use crate::bridge::{Bridge, PageEvent};
 use crate::models::*;
+use crate::soundcloud::{self, Saved};
 use crate::spotify::{Spotify, now_ms};
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 use serde_json::json;
@@ -46,6 +47,7 @@ pub enum Route {
     Playlist(String),
     Artist(String),
     Liked,
+    SoundCloud,
     Stats,
     Settings,
 }
@@ -125,6 +127,8 @@ enum Msg {
     ArtistCard(String, Option<ArtistBrief>),
     /// A newer version, or none; `asked`: from the Settings page's button.
     Update(Result<Option<crate::update::Release>, String>, bool),
+    /// A SoundCloud link just added, and what it is.
+    SoundCloudLink(Result<Saved, String>),
     /// The new version is in place: the program to start.
     Installed(Result<std::path::PathBuf, String>),
 }
@@ -419,6 +423,11 @@ pub struct PotifyApp {
     canvas: Option<crate::canvas::Canvas>,
     /// The Canvas turned off by the user (kept between launches).
     canvas_off: bool,
+    /// SoundCloud's page: the links kept, the field, a link being looked up, what went wrong.
+    sounds: Vec<Saved>,
+    sound_text: String,
+    sound_asked: bool,
+    sound_error: Option<String>,
     settings: crate::settings::Settings,
     /// Settings → Démarrage: at the first sign-in of this launch, the song of last time plays on.
     auto_resume: AutoResume,
@@ -548,6 +557,10 @@ impl PotifyApp {
             artist_card: None,
             canvas: None,
             canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
+            sounds: soundcloud::load_saved(),
+            sound_text: String::new(),
+            sound_asked: false,
+            sound_error: None,
             settings: crate::settings::Settings::load(),
             auto_resume: AutoResume::Off,
             share: None,
@@ -629,6 +642,10 @@ impl PotifyApp {
     }
 
     fn play(&mut self, context: String, track: Option<String>, index: Option<usize>) {
+        if soundcloud::is_link(&context) {
+            self.play_sound(&context);
+            return;
+        }
         crate::log::log(&format!("clic lecture : {context} titre={track:?} position={index:?}"));
         *self.last_play.borrow_mut() = Some((context.clone(), track.clone(), index, Instant::now()));
         self.reorder_pending = false;
@@ -744,6 +761,10 @@ impl PotifyApp {
     /// Off -> shuffle -> smart shuffle -> off, as Spotify's button. The smart shuffle reorders the
     /// list playing from its song; leaving it plays the list on in its own order.
     fn toggle_shuffle(&mut self) {
+        if self.on_soundcloud() {
+            self.toast("La lecture aléatoire n'existe pas avec SoundCloud");
+            return;
+        }
         if self.settings.smart_shuffle {
             self.settings.smart_shuffle = false;
             self.settings.save();
@@ -1017,6 +1038,14 @@ impl PotifyApp {
     }
 
     fn open_uri(&mut self, uri: &str, kind: MediaKind) {
+        // A song or an artist of SoundCloud: on its site.
+        if soundcloud::is_link(uri) {
+            self.ctx.open_url(egui::OpenUrl::new_tab(uri));
+            return;
+        }
+        if uri.is_empty() {
+            return;
+        }
         match Route::for_uri(uri, kind) {
             Some(r) => self.navigate(r),
             None => self.play(uri.to_owned(), None, None),
@@ -1040,7 +1069,7 @@ impl PotifyApp {
                     self.run(move |s| Msg::Search(q.clone(), s.search(&q)));
                 }
             }
-            Route::Settings | Route::Stats => {}
+            Route::Settings | Route::Stats | Route::SoundCloud => {}
             r => {
                 self.opened.retain(|o| *o != r);
                 self.opened.push(r.clone());
@@ -1359,6 +1388,20 @@ impl PotifyApp {
                         self.update = if asked { UpdateState::Failed(e) } else { UpdateState::Idle };
                     }
                 },
+                Msg::SoundCloudLink(Ok(s)) => {
+                    self.sound_asked = false;
+                    self.sound_text.clear();
+                    self.sounds.retain(|o| o.link != s.link);
+                    let link = s.link.clone();
+                    self.sounds.insert(0, s);
+                    soundcloud::save(&self.sounds);
+                    self.play_sound(&link);
+                }
+                Msg::SoundCloudLink(Err(e)) => {
+                    self.sound_asked = false;
+                    crate::log::log(&format!("lien SoundCloud : {e}"));
+                    self.sound_error = Some(format!("Lien refusé : {e}."));
+                }
                 Msg::Installed(Ok(exe)) => {
                     match crate::update::restart(&exe) {
                         Ok(()) => {
@@ -1467,6 +1510,7 @@ impl PotifyApp {
             Route::Liked => "titres likés",
             Route::Settings => "réglages",
             Route::Stats => "statistiques",
+            Route::SoundCloud => "SoundCloud",
         };
         format!("{page}{}{}", if self.lyrics_full { ", paroles" } else { "" }, if self.is_playing() { ", en lecture" } else { "" })
     }
@@ -1478,7 +1522,7 @@ impl PotifyApp {
     /// Playing but nothing loads ("-:--" in the Web Player), or a play request that never
     /// started: after 12 s the Web Player is reloaded and the request sent again (once a minute).
     fn watch_stall(&mut self, ctx: &egui::Context) {
-        if self.status != Status::Ready {
+        if self.status != Status::Ready || self.on_soundcloud() {
             self.stuck_since = None;
             return;
         }
@@ -2186,6 +2230,9 @@ impl PotifyApp {
             }
             ui.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
         }
+        if nav_item(ui, Icon::Cloud, "SoundCloud", self.route == Route::SoundCloud, small).clicked() {
+            self.navigate(Route::SoundCloud);
+        }
         if nav_item(ui, Icon::Stats, "Statistiques", self.route == Route::Stats, small).clicked() {
             self.navigate(Route::Stats);
         }
@@ -2509,6 +2556,7 @@ impl PotifyApp {
                 Route::Artist(_) => self.artist_view(ui, &route),
                 Route::Settings => self.settings_view(ui),
                 Route::Stats => self.stats_view(ui),
+                Route::SoundCloud => self.soundcloud_view(ui),
                 _ => self.list_view(ui, &route),
             });
         });
@@ -3616,8 +3664,11 @@ impl PotifyApp {
                 let liked = self.liked.get(&item.uri).copied().unwrap_or(false);
                 let heart = Rect::from_min_size(pos2(tr.right() - 26.0, tr.top() + 5.0), vec2(24.0, 24.0));
                 let hr = ui.interact(heart, egui::Id::unique("np-heart"), Sense::click());
-                effects::paint_like(ui, heart, liked, false, self.like_progress(&item.uri));
-                if hr.clicked() && !item.is_ad {
+                let on_soundcloud = soundcloud::is_link(&item.uri);
+                if !on_soundcloud {
+                    effects::paint_like(ui, heart, liked, false, self.like_progress(&item.uri));
+                }
+                if hr.clicked() && !item.is_ad && !on_soundcloud {
                     self.set_liked(item.uri.clone(), !liked);
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -3630,6 +3681,12 @@ impl PotifyApp {
                         }
                     }
                 });
+                if on_soundcloud {
+                    ui.add_space(10.0);
+                    if action_button(ui, Icon::Cloud, "Écouter sur SoundCloud", true).on_hover_text(&item.uri).clicked() {
+                        open = Some(item.uri.clone());
+                    }
+                }
                 ui.add_space(16.0);
                 // The lyrics' preview, not next to the big lyrics; a click opens them.
                 if !self.lyrics_full
@@ -3653,7 +3710,7 @@ impl PotifyApp {
                         }
                     });
                 }
-                if let Some(artist) = item.artists.first() {
+                if let Some(artist) = item.artists.first().filter(|_| !on_soundcloud) {
                     if self.artist_card.as_ref().is_none_or(|(u, _)| *u != artist.uri) {
                         let uri = artist.uri.clone();
                         self.artist_card = Some((uri.clone(), None));
@@ -4350,6 +4407,110 @@ impl PotifyApp {
 
     // --- Player bar ------------------------------------------------------------------------
 
+    /// Whether SoundCloud is what plays (or is paused).
+    fn on_soundcloud(&self) -> bool {
+        self.spotify.bridge.soundcloud.is_active()
+    }
+
+    /// Plays one of the SoundCloud links kept.
+    fn play_sound(&mut self, link: &str) {
+        let Some(sound) = self.sounds.iter().find(|s| s.link == link).cloned() else { return };
+        crate::log::log(&format!("clic lecture SoundCloud : {link}"));
+        self.auto_resume = AutoResume::Off;
+        self.replay = false;
+        *self.last_play.borrow_mut() = None;
+        self.expect = None;
+        let volume = self.volume.level;
+        self.run(move |s| match s.bridge.play_soundcloud(&sound, volume) {
+            Ok(()) => Msg::Toast(String::new()),
+            Err(e) => Msg::Undo(format!("Lecture impossible : {e}")),
+        });
+    }
+
+    /// Looks up the link typed, keeps it and plays it.
+    fn add_sound(&mut self) {
+        if self.sound_asked {
+            return;
+        }
+        let Some(link) = soundcloud::parse_link(&self.sound_text) else {
+            self.sound_error = Some("Ce n'est pas un lien SoundCloud. Il ressemble à soundcloud.com/artiste/titre.".into());
+            return;
+        };
+        self.sound_error = None;
+        self.sound_asked = true;
+        self.run(move |s| Msg::SoundCloudLink(s.soundcloud_link(&link)));
+    }
+
+    /// SoundCloud: a field for a link, and the links played before.
+    fn soundcloud_view(&mut self, ui: &mut Ui) {
+        let mut play = None;
+        let mut remove = None;
+        Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
+            title(ui, "SoundCloud", 36.0);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Colle le lien d'un titre, d'une playlist ou d'un artiste : il est lu ici, et gardé dans la liste.").size(14.0).color(SUBDUED));
+            ui.add_space(16.0);
+            let mut go = false;
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 150.0).clamp(160.0, 560.0);
+                let field = Frame::new().fill(card_fill()).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sound_text)
+                            .id(egui::Id::unique("soundcloud-link"))
+                            .hint_text(RichText::new("https://soundcloud.com/…").color(SUBDUED))
+                            .frame(egui::Frame::NONE)
+                            .desired_width(w - 28.0)
+                            .font(egui::FontId::proportional(14.5)),
+                    )
+                });
+                if field.inner.changed() {
+                    self.sound_error = None;
+                }
+                go = field.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(4.0);
+                if self.sound_asked {
+                    ui.spinner();
+                } else {
+                    go |= action_button(ui, Icon::Play, "Écouter", false).clicked();
+                }
+            });
+            if go && !self.sound_text.trim().is_empty() {
+                self.add_sound();
+            }
+            if let Some(e) = &self.sound_error {
+                ui.add_space(8.0);
+                ui.label(RichText::new(e).size(13.0).color(Color32::from_rgb(241, 122, 122)));
+            }
+            ui.add_space(12.0);
+            if action_button(ui, Icon::Search, "Chercher sur soundcloud.com", true).on_hover_text("S'ouvre dans ton navigateur : copie le lien du titre, puis colle-le ici").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://soundcloud.com/search"));
+            }
+            ui.add_space(28.0);
+            if self.sounds.is_empty() {
+                return;
+            }
+            ui.label(RichText::new("Mes liens").font(bold(20.0)).color(TEXT));
+            ui.add_space(6.0);
+            let context = self.context_uri().map(str::to_owned);
+            let playing = self.is_playing();
+            for s in &self.sounds {
+                let current = context.as_deref() == Some(s.link.as_str());
+                match sound_row(ui, s, current, current && playing) {
+                    Some(true) => play = Some(s.link.clone()),
+                    Some(false) => remove = Some(s.link.clone()),
+                    None => {}
+                }
+            }
+        });
+        if let Some(link) = play {
+            self.play_or_toggle(&link);
+        }
+        if let Some(link) = remove {
+            self.sounds.retain(|s| s.link != link);
+            soundcloud::save(&self.sounds);
+        }
+    }
+
     fn player_bar(&mut self, ui: &mut Ui) {
         let full = ui.available_rect_before_wrap();
         let ready = self.status == Status::Ready;
@@ -4369,15 +4530,17 @@ impl PotifyApp {
             let tx = img.right() + 14.0;
             let tw = left.right() - tx - 40.0;
             let nr = text_bold(ui, pos2(tx, left.center().y - 19.0), &it.name, 14.0, TEXT, tw);
-            let names = it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let mut names = it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            if soundcloud::is_link(&it.uri) {
+                names.push_str(" · SoundCloud");
+            }
             // A song Spotify's Smart Shuffle added: a sparkle before its artists.
             let ax = if self.smart_picks.contains(&it.uri) { sparkle(ui, pos2(tx, left.center().y + 2.0)) } else { tx };
             let ar = text_trunc(ui, pos2(ax, left.center().y + 2.0), &names, 12.0, SUBDUED, tw - (ax - tx));
             let nr_resp = ui.interact(nr, egui::Id::unique("np-name"), Sense::click());
-            if nr_resp.clicked()
-                && let Some(a) = &it.album {
-                    open = Some(a.uri.clone());
-                }
+            if nr_resp.clicked() {
+                open = if soundcloud::is_link(&it.uri) { Some(it.uri.clone()) } else { it.album.as_ref().map(|a| a.uri.clone()) };
+            }
             let ar_resp = ui.interact(ar, egui::Id::unique("np-artist"), Sense::click());
             if ar_resp.clicked() {
                 open = it.artists.first().map(|a| a.uri.clone());
@@ -4604,6 +4767,16 @@ impl PotifyApp {
             }
             ui.separator();
         }
+        if soundcloud::is_link(&it.uri) {
+            if ui.button("Ouvrir sur SoundCloud").clicked() {
+                *action = Some(RowAction::Open(it.uri.clone(), MediaKind::Other));
+                ui.close();
+            }
+            if ui.button("Copier le lien du titre").clicked() {
+                ui.ctx().copy_text(it.uri.clone());
+                ui.close();
+            }
+        }
         for a in it.artists.iter().filter(|a| !a.uri.is_empty()) {
             if ui.button(format!("Aller à l'artiste : {}", a.name)).clicked() {
                 *action = Some(RowAction::Open(a.uri.clone(), MediaKind::Artist));
@@ -4675,6 +4848,35 @@ fn stat_row(ui: &mut Ui, i: usize, t: &crate::stats::Top, value: &str, artist: b
         text_trunc(ui, pos2(tx, rect.top() + 31.0), &t.artists, 13.0, SUBDUED, tw);
     }
     resp
+}
+
+/// A SoundCloud link kept. Some(true): play it (or pause it), Some(false): take it out.
+fn sound_row(ui: &mut Ui, s: &Saved, current: bool, playing: bool) -> Option<bool> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    let close = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(28.0, 28.0));
+    let out = ui.interact(close, resp.id.with("remove"), Sense::click());
+    let over = resp.hovered() || out.hovered();
+    hover_fill(ui, rect, 8.0, elevated(), ease(ui, resp.id, over));
+    let img = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(44.0, 44.0));
+    paint_cover(ui, img, s.image.as_deref(), 6.0);
+    if over || current {
+        ui.painter().rect_filled(img, 6.0, Color32::from_black_alpha(130));
+        paint_icon(ui.painter(), Rect::from_center_size(img.center(), vec2(18.0, 18.0)), if playing { Icon::Pause } else { Icon::Play }, Color32::WHITE);
+    }
+    let tx = img.right() + 14.0;
+    let tw = close.left() - tx - 12.0;
+    text_bold(ui, pos2(tx, rect.top() + 12.0), &s.title, 15.0, if current { accent() } else { TEXT }, tw);
+    text_trunc(ui, pos2(tx, rect.top() + 33.0), &s.author, 13.0, SUBDUED, tw);
+    if over {
+        paint_icon(ui.painter(), Rect::from_center_size(close.center(), vec2(14.0, 14.0)), Icon::Close, if out.hovered() { TEXT } else { SUBDUED });
+    }
+    if out.on_hover_text("Retirer de la liste").clicked() {
+        return Some(false);
+    }
+    resp.clicked().then_some(true)
 }
 
 /// The day of a time (ms since 1970, UTC), as "2026-12-21".

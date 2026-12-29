@@ -98,6 +98,8 @@ pub struct Bridge {
     next_purge: Mutex<Option<Instant>>,
     /// The listening statistics, fed with each state.
     pub stats: Mutex<crate::stats::Stats>,
+    /// SoundCloud's player: while it is active, the player commands and the state are its own.
+    pub soundcloud: Arc<crate::soundcloud::SoundCloud>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -122,8 +124,22 @@ impl Bridge {
             state: Mutex::new(None),
             command_status: Mutex::new(None),
             stats: Mutex::new(crate::stats::Stats::load()),
+            soundcloud: Arc::default(),
             events,
             notify: Box::new(notify),
+        });
+        let weak = Arc::downgrade(&bridge);
+        bridge.soundcloud.listen(move |news| {
+            let Some(b) = weak.upgrade() else { return };
+            match news {
+                crate::soundcloud::News::State(s) => {
+                    b.paused.store(s.is_paused, Ordering::Relaxed);
+                    #[cfg(windows)]
+                    crate::keys::show(&s);
+                    b.emit(PageEvent::State(s));
+                }
+                crate::soundcloud::News::Queue(q) => b.emit(PageEvent::Queue(q)),
+            }
         });
         // The player's memory follows Potify's window, on a thread of its own: a hidden window
         // gets no frames from eframe.
@@ -150,7 +166,7 @@ impl Bridge {
         // Potify on screen (the music plays the same, tested).
         let mode = if !self.is_ready() || self.window_shown.load(Ordering::Relaxed) {
             HostMode::Normal
-        } else if away && self.is_paused() && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
+        } else if away && (self.is_paused() || self.soundcloud.is_active()) && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
             HostMode::Sleep
         } else {
             HostMode::Low
@@ -330,6 +346,7 @@ impl Bridge {
     /// Closes the browser Potify started (when Potify quits).
     pub fn shutdown(&self) {
         self.stats.lock().unwrap().stop(crate::spotify::now_ms());
+        self.soundcloud.shutdown();
         *self.cdp.lock().unwrap() = None;
         *self.browser.lock().unwrap() = None;
     }
@@ -531,19 +548,25 @@ impl Bridge {
                         *last = summary;
                     }
                     drop(last);
-                    self.paused.store(s.is_paused, Ordering::Relaxed);
+                    let shown = !self.soundcloud.is_active();
+                    if shown {
+                        self.paused.store(s.is_paused, Ordering::Relaxed);
+                    }
                     if !s.is_paused {
                         *self.activity.lock().unwrap() = Instant::now();
                     }
                     self.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
-                    #[cfg(windows)]
-                    crate::keys::show(&s);
                     *self.state.lock().unwrap() = Some(s.clone());
-                    self.emit(PageEvent::State(s));
+                    // SoundCloud plays: Spotify, paused, is not what is shown.
+                    if shown {
+                        #[cfg(windows)]
+                        crate::keys::show(&s);
+                        self.emit(PageEvent::State(s));
+                    }
                 }
             }
             "queue" => {
-                if msg["queue"].is_object() {
+                if msg["queue"].is_object() && !self.soundcloud.is_active() {
                     self.emit(PageEvent::Queue(models::queue(&msg["queue"])));
                 }
             }
@@ -578,8 +601,11 @@ impl Bridge {
         self.paused.load(Ordering::Relaxed)
     }
 
-    /// The player's last state.
+    /// The player's last state (SoundCloud's while it is active).
     pub fn state(&self) -> Option<PlayerState> {
+        if self.soundcloud.is_active() {
+            return self.soundcloud.state();
+        }
         self.state.lock().unwrap().clone()
     }
 
@@ -600,6 +626,35 @@ impl Bridge {
         }
     }
 
+    /// Plays a SoundCloud link instead of Spotify, which is paused.
+    pub fn play_soundcloud(&self, sound: &crate::soundcloud::Saved, volume: f32) -> Result<(), String> {
+        if !self.soundcloud.is_active() && self.state().is_some_and(|s| !s.is_paused) {
+            self.call("player.pause", json!({}))?;
+        }
+        let r = self.soundcloud.play(sound, volume);
+        if !self.soundcloud.is_active() {
+            self.show_spotify();
+        }
+        r
+    }
+
+    /// Spotify takes over from SoundCloud (nothing when SoundCloud was not active).
+    pub fn leave_soundcloud(&self) {
+        if self.soundcloud.leave() {
+            self.show_spotify();
+        }
+    }
+
+    /// What Spotify's page last said is shown again.
+    fn show_spotify(&self) {
+        let s = self.state().unwrap_or_else(|| PlayerState { is_paused: true, ..Default::default() });
+        self.paused.store(s.is_paused, Ordering::Relaxed);
+        #[cfg(windows)]
+        crate::keys::show(&s);
+        self.emit(PageEvent::State(s));
+        self.emit(PageEvent::Queue(Queue::default()));
+    }
+
     /// Wakes the page if the browser froze it (a hidden page, paused: Edge's sleeping tabs).
     fn wake(&self) {
         if let Ok(c) = self.cdp() {
@@ -612,6 +667,16 @@ impl Bridge {
     }
 
     pub fn call_timeout(&self, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        if self.soundcloud.is_active() {
+            if method == "player.play" {
+                self.leave_soundcloud();
+            } else if method == "volume.set" {
+                // One volume for both.
+                let _ = self.soundcloud.call(method, &args);
+            } else if method.starts_with("player.") || method.starts_with("queue.") {
+                return self.soundcloud.call(method, &args);
+            }
+        }
         if !self.is_ready() {
             crate::log::log(&format!("commande {method} refusée : lecteur pas prêt"));
             return Err("le lecteur Spotify n'est pas prêt".into());

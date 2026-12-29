@@ -677,6 +677,11 @@ impl Spotify {
         Ok(r.str_at("data.trackUnion.canvas.url").filter(|u| video && u.starts_with("https://")))
     }
 
+    /// What a SoundCloud link is.
+    pub fn soundcloud_link(&self, link: &str) -> Result<crate::soundcloud::Saved, String> {
+        crate::soundcloud::look_up(&self.agent, link)
+    }
+
     /// A public file (a Canvas), at most `max` bytes.
     pub fn download(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
         let mut r = self.agent.get(url).call().map_err(|e| e.to_string())?;
@@ -873,6 +878,9 @@ impl Spotify {
     /// plays nothing, as the page's device has not played anything yet. When the player is
     /// still paused a moment later, the same song is played again from the same place.
     pub fn resume(&self) -> Result<(), String> {
+        if self.bridge.soundcloud.is_active() {
+            return self.bridge.call("player.resume", json!({})).map(|_| ());
+        }
         use std::sync::atomic::Ordering;
         let pauses = self.pauses.load(Ordering::SeqCst);
         // Another device of the account (the phone, a browser tab) has the playback: it comes
@@ -1036,6 +1044,7 @@ impl Spotify {
 
     /// Plays on that device from now on; `local`: this PC (the page) takes the playback back.
     pub fn transfer(&self, id: &str, local: bool) -> Result<(), String> {
+        self.bridge.leave_soundcloud();
         if local {
             self.service("ConnectTransferAPI", "pullToLocalDevice", json!([{}]))?;
         } else {
