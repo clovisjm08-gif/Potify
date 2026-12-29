@@ -6,13 +6,14 @@
 use crate::cdp::{Browser, Cdp};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const HOME: &str = "https://soundcloud.com/";
-/// A page of the same site with nothing on it: the site itself takes some 200 MB.
-const LIGHT: &str = "https://soundcloud.com/robots.txt";
+/// The site itself takes some 200 MB: MoodWave answers this address in its place, with a page that
+/// has nothing on it. Nothing is asked of SoundCloud for it.
+const LIGHT: &str = "https://soundcloud.com/moodwave-page-vide";
 const SIGN_IN: &str = "https://soundcloud.com/signin";
 const API: &str = "https://api-v2.soundcloud.com";
 
@@ -85,7 +86,26 @@ impl Site {
         let started = Instant::now();
         let browser = Browser::start_page(HOME, "soundcloud-site")?;
         let target = browser.page_target(HOME)?;
-        let cdp = Cdp::connect(&target, Box::new(|_, _| {}))?;
+        let me: Arc<OnceLock<Weak<Cdp>>> = Arc::default();
+        let to = me.clone();
+        let cdp = Cdp::connect(
+            &target,
+            Box::new(move |method, params| {
+                if method != "Fetch.requestPaused" {
+                    return;
+                }
+                let (id, to) = (params["requestId"].clone(), to.clone());
+                // On a thread: this one reads the answers.
+                thread::spawn(move || {
+                    if let Some(c) = to.get().and_then(Weak::upgrade) {
+                        // "<!DOCTYPE html><title>MoodWave</title>"
+                        let page = "PCFET0NUWVBFIGh0bWw+PHRpdGxlPk1vb2RXYXZlPC90aXRsZT4=";
+                        let _ = c.send("Fetch.fulfillRequest", json!({"requestId": id, "responseCode": 200, "responseHeaders": [{"name": "Content-Type", "value": "text/html"}], "body": page}));
+                    }
+                });
+            }),
+        )?;
+        let _ = me.set(Arc::downgrade(&cdp));
         cdp.send("Runtime.enable", json!({}))?;
         cdp.send("Page.enable", json!({}))?;
         cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": WATCH}))?;
@@ -142,12 +162,21 @@ impl Site {
             return;
         }
         let since = Instant::now();
-        if cdp.send("Page.navigate", json!({"url": LIGHT})).is_err() {
-            return;
-        }
+        let _ = cdp.send("Fetch.enable", json!({"patterns": [{"urlPattern": LIGHT}]}));
+        let _ = cdp.send("Page.navigate", json!({"url": LIGHT}));
         let there = format!("location.href === '{LIGHT}' && document.readyState === 'complete'");
-        while since.elapsed() < Duration::from_secs(8) && Self::evaluate(cdp, &there) != Ok(Value::Bool(true)) {
+        let mut left = false;
+        while !left && since.elapsed() < Duration::from_secs(8) {
+            left = Self::evaluate(cdp, &there) == Ok(Value::Bool(true));
             thread::sleep(Duration::from_millis(50));
+        }
+        let _ = cdp.send("Fetch.disable", json!({}));
+        if !left {
+            // The whole site then, as it was.
+            crate::log::log("site SoundCloud : la page vide ne s'ouvre pas, le site reste");
+            let _ = cdp.send("Page.navigate", json!({"url": HOME}));
+            thread::sleep(Duration::from_secs(3));
+            return;
         }
         // What the site held is given back at once.
         let _ = cdp.send("HeapProfiler.collectGarbage", json!({}));
@@ -294,7 +323,9 @@ mod tests {
         assert!(a.context_tracks("soundcloud:tracks:293").unwrap().len() > 1);
         thread::sleep(Duration::from_secs(5));
         weigh("page vide, après une recherche");
-        println!("page : {:?}", Site::evaluate(&a.site.opened().unwrap(), "location.href"));
+        let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
+        println!("page : {page}");
+        assert_eq!(page, LIGHT);
         // Public lists in the sizes the account's pages ask.
         for p in ["/users/183/track_likes?limit=200", "/users/183/followings?limit=200", "/users/183/playlists?limit=100"] {
             let (s, v) = a.site.ask("GET", p, None).unwrap();
