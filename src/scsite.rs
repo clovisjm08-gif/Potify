@@ -153,6 +153,9 @@ impl Site {
         let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
         let light = url == LIGHT;
         if light {
+            // The site's service worker would answer first, with the whole site.
+            cdp.send("Network.enable", json!({}))?;
+            cdp.send("Network.setBypassServiceWorker", json!({"bypass": true}))?;
             cdp.send("Fetch.enable", json!({"patterns": [{"urlPattern": LIGHT}]}))?;
         } else {
             cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": WATCH}))?;
@@ -162,6 +165,7 @@ impl Site {
             if light {
                 if Self::evaluate(&cdp, &format!("location.href === '{LIGHT}' && document.readyState === 'complete'")) == Ok(Value::Bool(true)) {
                     let _ = cdp.send("Fetch.disable", json!({}));
+                    let _ = cdp.send("Network.disable", json!({}));
                     break;
                 }
             } else if let Some(id) = Self::read_client(&cdp) {
@@ -402,23 +406,10 @@ mod tests {
             for t in list.as_array().unwrap() {
                 println!("cible : {} {}", t["type"], t["url"]);
             }
-            println!("cible : {:?}", Site::evaluate(&c, "navigator.serviceWorker.getRegistrations().then(l => l.map(r => r.scope + ' ' + (r.active || {}).scriptURL + ' ' + (r.active || {}).state).join())"));
-            println!("cible : {:?}", Site::evaluate(&c, "performance.getEntriesByType('resource').map(r => r.name.split('?')[0] + ' ' + r.decodedBodySize).join('  ')"));
-            let _ = c.send("Performance.enable", json!({}));
-            println!("cible : {}", c.send("Performance.getMetrics", json!({})).unwrap());
+            let loaded = Site::evaluate(&c, "performance.getEntriesByType('resource').map(r => r.name.split('?')[0]).filter(n => !n.startsWith('https://api-v2.soundcloud.com/')).join(' ')").unwrap();
+            println!("cible : chargé en plus : {loaded}");
+            assert_eq!(loaded, "", "la page vide n'est pas vide");
         }
-        a.site.close();
-        // The same with nothing of SoundCloud in it.
-        let b = Browser::start_page(BLANK, "soundcloud-site-nu").unwrap();
-        b.page_target(BLANK).unwrap();
-        thread::sleep(Duration::from_secs(5));
-        weigh("page nue, autre profil");
-        drop(b);
-        let b = Browser::start_page(BLANK, "soundcloud-site").unwrap();
-        b.page_target(BLANK).unwrap();
-        thread::sleep(Duration::from_secs(5));
-        weigh("page nue, profil du site");
-        drop(b);
         a.search("daft punk").unwrap();
         let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
         println!("page : {page}");
