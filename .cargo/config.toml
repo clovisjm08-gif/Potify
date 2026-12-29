@@ -1,0 +1,4 @@
+# Windows: the C runtime goes into MoodWave.exe. Otherwise it needs VCRUNTIME140.dll, which a new
+# Windows does not have (Visual C++ Redistributable), and does not start.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
