@@ -383,6 +383,8 @@ pub enum Icon {
     Clock,
     Check,
     Plus,
+    /// Into the playlist playing: the lines of a list, with a plus.
+    ListAdd,
     More,
     /// Spotify's "save" sign: a ring with a plus (not saved) …
     Save,
@@ -768,6 +770,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Plus => {
             painter.line_segment([p(-0.34, 0.0), p(0.34, 0.0)], stroke);
             painter.line_segment([p(0.0, -0.34), p(0.0, 0.34)], stroke);
+        }
+        Icon::ListAdd => {
+            for (y, to) in [(-0.3, 0.4), (0.0, 0.4), (0.3, -0.02)] {
+                painter.line_segment([p(-0.42, y), p(to, y)], stroke);
+            }
+            painter.line_segment([p(0.12, 0.3), p(0.48, 0.3)], stroke);
+            painter.line_segment([p(0.3, 0.12), p(0.3, 0.48)], stroke);
         }
         Icon::Save => {
             painter.circle_stroke(c, 0.42 * s, stroke);

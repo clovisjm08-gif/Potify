@@ -68,6 +68,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - **Playlists modifiables** : créer (bouton + de la bibliothèque), renommer, changer la
   description, supprimer ; clic droit sur un titre → « Ajouter à la playlist » / « Retirer
   de cette playlist ».
+- **Ajouter à la playlist en cours** : un bouton sur chaque titre survolé (et dans le clic droit) l'ajoute à ta playlist
+  qui joue, sans la choisir dans une liste ; un titre déjà dedans n'est pas ajouté deux fois.
 - **Windows** : fermer la fenêtre la cache et la musique continue ; l'icône près de l'horloge
   propose Lecture/Pause, Suivant, Précédent, Afficher MoodWave et **Quitter MoodWave**.
 - Barre de lecture : pochette, ⊕ (ajouter aux Titres likés), aléatoire, précédent, lecture/pause, suivant, répétition

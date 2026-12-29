@@ -390,6 +390,8 @@ pub struct PotifyApp {
     backdrop: effects::Backdrop,
     /// The song just liked, and when: its tick moves.
     just_liked: Option<(String, Instant)>,
+    /// The song last put in the playlist playing (playlist, song, when): a double click adds it once.
+    just_added: Option<(String, String, Instant)>,
     theme_cover: Option<(String, Option<[u8; 3]>)>,
     seek_preview: Option<f32>,
     /// The shuffle the user chose that the page has not confirmed yet: applied at the next play.
@@ -559,6 +561,7 @@ impl PotifyApp {
             theme_cover: None,
             backdrop: Default::default(),
             just_liked: None,
+            just_added: None,
             seek_preview: None,
             shuffle_choice: None,
             volume: super::volume::Volume::load(),
@@ -933,6 +936,42 @@ impl PotifyApp {
         self.run(move |s| match s.add_to_playlist(&uri, &songs) {
             Ok(()) => Msg::PlaylistChanged { uri, toast: format!("Ajouté à « {name} »"), open: false },
             Err(e) => Msg::Toast(format!("Impossible d'ajouter : {e}")),
+        });
+    }
+
+    /// The playlist playing and its name, when it is one's own: songs can be added to it.
+    fn playing_playlist(&self) -> Option<(String, String)> {
+        let playing = self.context_uri()?;
+        self.my_playlists.iter().find(|(u, _)| u == playing).cloned()
+    }
+
+    /// Whether the page of a playlist, when it was read, has the song (None: not read).
+    fn known_in(&self, playlist: &str, song: &str) -> Option<bool> {
+        match self.pages.get(&Route::Playlist(playlist.to_owned())) {
+            Some(Load::Ready(PageData::List(l))) => Some(l.tracks.iter().any(|t| t.uri == song)),
+            _ => None,
+        }
+    }
+
+    /// Adds a song to the playlist playing, unless it is there already.
+    fn add_to_playing(&mut self, uri: String, name: String, song: String) {
+        if self.just_added.as_ref().is_some_and(|(p, s, at)| *p == uri && *s == song && at.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        self.just_added = Some((uri.clone(), song.clone(), Instant::now()));
+        let known = self.known_in(&uri, &song);
+        if known == Some(true) {
+            self.toast(format!("Déjà dans « {name} »"));
+            return;
+        }
+        self.run(move |s| {
+            if known.is_none() && s.playlist(&uri).is_ok_and(|l| l.tracks.iter().any(|t| t.uri == song)) {
+                return Msg::Toast(format!("Déjà dans « {name} »"));
+            }
+            match s.add_to_playlist(&uri, &[song]) {
+                Ok(()) => Msg::PlaylistChanged { uri, toast: format!("Ajouté à « {name} »"), open: false },
+                Err(e) => Msg::Toast(format!("Impossible d'ajouter : {e}")),
+            }
         });
     }
 
@@ -3833,6 +3872,9 @@ impl PotifyApp {
         let show_album = show_album && width > 600.0 && tracks.iter().any(|t| t.album.as_ref().is_some_and(|a| !a.name.is_empty()));
         let current = self.current_uri().map(str::to_owned);
         let is_playing = self.is_playing();
+        // Where the button of each row adds its song (not on the page of that playlist itself).
+        let target = self.playing_playlist().filter(|(u, _)| editable != Some(u.as_str()));
+        let room = if target.is_some() { 30.0 } else { 0.0 };
         let col_title = 48.0;
         let col_album = width * if show_added { 0.48 } else { 0.58 };
         let col_added = width * 0.74;
@@ -3937,7 +3979,7 @@ impl PotifyApp {
                 paint_cover(ui, img, url.as_deref(), 7.0);
                 tx += 52.0;
             }
-            let title_w = if show_album { rect.left() + col_album - tx - 16.0 } else { rect.left() + col_dur - tx - 50.0 };
+            let title_w = if show_album { rect.left() + col_album - tx - 16.0 } else { rect.left() + col_dur - tx - 50.0 - room };
             let title_color = if is_current { accent() } else { TEXT.gamma_multiply(alpha) };
             // Normal: the artists under the title. Compact: after it, on the same line.
             let (title_y, artists_y) = if compact { (rect.center().y - 9.0, rect.center().y - 8.0) } else { (rect.top() + 9.0, rect.top() + 31.0) };
@@ -3960,7 +4002,7 @@ impl PotifyApp {
                 }
             if show_album
                 && let Some(a) = &t.album {
-                    let r = text_trunc(ui, pos2(rect.left() + col_album, rect.center().y - 9.0), &a.name, 14.0, if hovered { TEXT } else { SUBDUED }, (if show_added { col_added } else { col_dur } - col_album) - 24.0);
+                    let r = text_trunc(ui, pos2(rect.left() + col_album, rect.center().y - 9.0), &a.name, 14.0, if hovered { TEXT } else { SUBDUED }, (if show_added { col_added } else { col_dur - room } - col_album) - 24.0);
                     if resp.clicked() && pointer.is_some_and(|p| r.contains(p)) && !a.uri.is_empty() {
                         actions.push(RowAction::Open(a.uri.clone(), MediaKind::Album));
                         continue;
@@ -3982,6 +4024,18 @@ impl PotifyApp {
                     continue;
                 }
             }
+            if let Some((pl, name)) = target.as_ref().filter(|_| hovered && can_add(&t.uri)) {
+                let ar = Rect::from_center_size(pos2(rect.left() + col_dur - 50.0, rect.center().y), vec2(16.0, 16.0));
+                let over = pointer.is_some_and(|p| ar.expand(6.0).contains(p));
+                paint_icon(ui.painter(), ar, Icon::ListAdd, if over { TEXT } else { SUBDUED });
+                if over {
+                    resp.clone().on_hover_text(add_to_playing_label(name));
+                    if resp.clicked() {
+                        actions.push(RowAction::AddToPlaying(pl.clone(), name.clone(), t.uri.clone()));
+                        continue;
+                    }
+                }
+            }
             ui.painter().text(
                 pos2(rect.left() + col_dur, rect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -4000,7 +4054,11 @@ impl PotifyApp {
                 if menu::item(ui, Icon::Queue, "Ajouter à la file d'attente") {
                     actions.push(RowAction::Queue(t.uri.clone()));
                 }
-                if (is_song(&t.uri) || t.uri.starts_with("spotify:episode:"))
+                if let Some((pl, name)) = target.as_ref().filter(|_| can_add(&t.uri))
+                    && menu::item(ui, Icon::ListAdd, &add_to_playing_label(name)) {
+                        actions.push(RowAction::AddToPlaying(pl.clone(), name.clone(), t.uri.clone()));
+                    }
+                if can_add(&t.uri)
                     && let Some(a) = add_to_menu(ui, &self.my_playlists, editable, &t.uri) {
                         actions.push(a);
                     }
@@ -4048,6 +4106,7 @@ impl PotifyApp {
                 }
                 RowAction::Like(u, v) => self.set_liked(u, v),
                 RowAction::AddTo(pl, name, u) => self.add_to_playlist(pl, name, vec![u]),
+                RowAction::AddToPlaying(pl, name, u) => self.add_to_playing(pl, name, u),
                 RowAction::NewPlaylist(u) => self.create_playlist(vec![u]),
                 RowAction::ShareLyrics => {}
                 RowAction::Remove(uid) => {
@@ -5337,7 +5396,12 @@ impl PotifyApp {
             let img = Rect::from_min_size(pos2(left.left() + 8.0, left.center().y - 28.0), vec2(56.0, 56.0));
             effects::song_cover(ui, egui::Id::unique("bar-cover"), img, it.image.as_deref(), 9.0, self.settings.motion);
             let tx = img.right() + 14.0;
-            let tw = left.right() - tx - 40.0;
+            // The song playing is not in the playlist playing (the smart shuffle or the queue brought it).
+            let target = self.playing_playlist().filter(|(pl, _)| {
+                !it.is_ad && can_add(&it.uri) && self.known_in(pl, &it.uri).map_or(self.smart_picks.contains(&it.uri), |known| !known)
+            });
+            let room = if target.is_some() { 28.0 } else { 0.0 };
+            let tw = left.right() - tx - 40.0 - room;
             let nr = text_bold(ui, pos2(tx, left.center().y - 19.0), &it.name, 14.0, TEXT, tw);
             let mut names = it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             if soundcloud::is_link(&it.uri) || it.uri.starts_with("soundcloud:") {
@@ -5361,12 +5425,20 @@ impl PotifyApp {
             }
             if !it.is_ad && is_song(&it.uri) {
                 let liked = self.liked.get(&it.uri).copied().unwrap_or(false);
-                let hx = (nr.right().max(ar.right()) + 16.0).min(left.right() - 20.0);
+                let hx = (nr.right().max(ar.right()) + 16.0).min(left.right() - 20.0 - room);
                 let heart = Rect::from_center_size(pos2(hx, left.center().y - 2.0), vec2(18.0, 18.0));
                 let hr = ui.interact(heart.expand(4.0), egui::Id::unique("bar-heart"), Sense::click());
                 effects::paint_like(ui, heart, liked, hr.hovered(), self.like_progress(&it.uri));
                 if hr.on_hover_text(if liked { "Retirer des Titres likés" } else { "Ajouter aux Titres likés" }).clicked() {
                     self.set_liked(it.uri.clone(), !liked);
+                }
+                if let Some((pl, name)) = target {
+                    let add = heart.translate(vec2(28.0, 0.0));
+                    let ar = ui.interact(add.expand(4.0), egui::Id::unique("bar-add"), Sense::click());
+                    paint_icon(ui.painter(), add, Icon::ListAdd, if ar.hovered() { TEXT } else { SUBDUED });
+                    if ar.on_hover_text(add_to_playing_label(&name)).clicked() {
+                        self.add_to_playing(pl, name, it.uri.clone());
+                    }
                 }
             }
         }
@@ -5585,6 +5657,7 @@ impl PotifyApp {
             }
             Some(RowAction::Like(u, v)) => self.set_liked(u, v),
             Some(RowAction::AddTo(pl, name, u)) => self.add_to_playlist(pl, name, vec![u]),
+            Some(RowAction::AddToPlaying(pl, name, u)) => self.add_to_playing(pl, name, u),
             Some(RowAction::NewPlaylist(u)) => self.create_playlist(vec![u]),
             Some(RowAction::ShareLyrics) => self.open_share(),
             Some(RowAction::Play(_) | RowAction::Remove(_)) | None => {}
@@ -5595,8 +5668,12 @@ impl PotifyApp {
     /// The menu of the song playing (right click in the player bar), as a list's songs have.
     fn now_playing_menu(&self, ui: &mut Ui, it: &NowPlaying, action: &mut Option<RowAction>) {
         menu::begin(ui);
-        let is_song = is_song(&it.uri) || it.uri.starts_with("spotify:episode:");
+        let is_song = can_add(&it.uri);
         if is_song {
+            if let Some((pl, name)) = self.playing_playlist().filter(|(pl, _)| self.known_in(pl, &it.uri) != Some(true))
+                && menu::item(ui, Icon::ListAdd, &add_to_playing_label(&name)) {
+                    *action = Some(RowAction::AddToPlaying(pl, name, it.uri.clone()));
+                }
             if let Some(a) = add_to_menu(ui, &self.my_playlists, None, &it.uri) {
                 *action = Some(a);
             }
@@ -5658,6 +5735,16 @@ fn add_to_menu(ui: &mut Ui, playlists: &[(String, String)], except: Option<&str>
         });
     });
     action
+}
+
+/// What a playlist takes.
+fn can_add(uri: &str) -> bool {
+    is_song(uri) || uri.starts_with("spotify:episode:")
+}
+
+/// The words of the button that adds to the playlist playing.
+fn add_to_playing_label(name: &str) -> String {
+    format!("Ajouter à la playlist en cours : {name}")
 }
 
 fn like_label(liked: bool) -> &'static str {
@@ -5755,6 +5842,8 @@ enum RowAction {
     Like(String, bool),
     /// (playlist, its name, song)
     AddTo(String, String, String),
+    /// The same, to the playlist playing: once only.
+    AddToPlaying(String, String, String),
     NewPlaylist(String),
     /// The row's uid in the playlist shown.
     Remove(String),
@@ -6646,6 +6735,57 @@ mod frame_times {
         let list = TrackList { uri: "spotify:playlist:1".into(), kind_label: "Playlist".into(), title: "Ma grande playlist".into(), subtitle: "2000 titres".into(), tracks, footer: vec!["Fin".into()], ..Default::default() };
         app.pages.insert(Route::Playlist(list.uri.clone()), Load::Ready(PageData::List(list.into())));
         app
+    }
+
+    /// The button of a row adds its song to the playlist playing, once; the page of that playlist
+    /// has no such button, nor any page while an album plays.
+    #[test]
+    fn button_adds_to_the_playlist_playing() {
+        let draw = |app: &mut PotifyApp, ctx: &egui::Context, n: &mut u32, events: Vec<egui::Event>| {
+            *n += 1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(*n as f64 * 0.1), events, ..Default::default() };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        };
+        // The clicks all along the line of a song: what was added.
+        let added = |playing: &str, shown: &str| {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            app.player.as_mut().unwrap().context_uri = Some(playing.into());
+            let Some(Load::Ready(PageData::List(l))) = app.pages.get(&Route::Playlist("spotify:playlist:1".into())) else { panic!() };
+            let mut other = (**l).clone();
+            other.uri = "spotify:playlist:2".into();
+            other.tracks.iter_mut().for_each(|t| t.uri.push('b'));
+            app.pages.insert(Route::Playlist(other.uri.clone()), Load::Ready(PageData::List(other.into())));
+            app.route = Route::Playlist(shown.into());
+            let mut n = 0;
+            for _ in 0..5 {
+                draw(&mut app, &ctx, &mut n, vec![]);
+            }
+            for x in (700..1200).step_by(10) {
+                let pos = pos2(x as f32, 700.0);
+                draw(&mut app, &ctx, &mut n, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    draw(&mut app, &ctx, &mut n, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+                }
+                if app.just_added.is_some() || app.route != Route::Playlist(shown.into()) {
+                    break;
+                }
+            }
+            app.just_added.map(|(pl, song, _)| (pl, song.ends_with('b')))
+        };
+        assert_eq!(added("spotify:playlist:1", "spotify:playlist:2"), Some(("spotify:playlist:1".into(), true)));
+        assert_eq!(added("spotify:playlist:1", "spotify:playlist:1"), None);
+        assert_eq!(added("spotify:album:1", "spotify:playlist:2"), None);
+    }
+
+    /// A song already there is said to be, not added again.
+    #[test]
+    fn a_song_already_there_is_not_added_again() {
+        let mut app = app(&egui::Context::default());
+        app.add_to_playing("spotify:playlist:1".into(), "Ma liste".into(), "spotify:track:7".into());
+        assert_eq!(app.toast.as_ref().map(|(t, _)| t.as_str()), Some("Déjà dans « Ma liste »"));
+        assert_eq!(app.known_in("spotify:playlist:1", "spotify:track:x"), Some(false));
+        assert_eq!(app.known_in("spotify:playlist:9", "spotify:track:7"), None);
     }
 
     #[test]
