@@ -1,6 +1,11 @@
-## MoodWave 0.6.3
+## MoodWave 0.6.4
 
-### Son mono
+### Playlists
+- **Ajouter à la playlist en cours** : pendant qu'une de tes playlists joue, survole un titre ailleurs dans MoodWave et clique sur le bouton à gauche de la coche. Il l'ajoute sans passer par la liste de tes playlists, et pas deux fois. Il est aussi dans le clic droit, et dans la barre de lecture quand le titre qui passe n'est pas dans la playlist.
+
+### Déjà dans la 0.6.3
+
+#### Son mono
 - **Le même son dans les deux oreilles** : dans Réglages → Lecture, « Son mono » mélange la gauche et la droite. Utile quand un instrument ne sort que d'un côté, ou avec un seul écouteur. Le changement s'entend tout de suite, avec Spotify comme avec SoundCloud. Désactivé au départ.
 
 ### Déjà dans la 0.6.2
