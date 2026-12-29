@@ -153,7 +153,7 @@ impl Site {
         {
             let pid = self.page.lock().unwrap().as_ref().and_then(|p| p.browser.pid);
             // For a browser in WebView2's place; MoodWave's own window has no such id.
-            let bounds = if visible { json!({"left": 120, "top": 80, "width": 480, "height": 720}) } else { json!({"left": -32000, "top": -32000}) };
+            let bounds = if visible { json!({"left": 120, "top": 80, "width": 1040, "height": 700}) } else { json!({"left": -32000, "top": -32000}) };
             let w = cdp.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
             if visible {
                 crate::winhide::show(pid);
@@ -168,7 +168,7 @@ impl Site {
         {
             if visible && let Ok(w) = cdp.send("Browser.getWindowForTarget", json!({})) {
                 let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": {"windowState": "normal"}}));
-                let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": {"left": 120, "top": 80, "width": 480, "height": 720}}));
+                let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": {"left": 120, "top": 80, "width": 1040, "height": 700}}));
             }
             crate::cdp::set_window_visible(cdp, visible)
         }
@@ -251,6 +251,7 @@ mod tests {
         a.site.show_sign_in().unwrap();
         thread::sleep(Duration::from_secs(6));
         let cdp = a.site.opened().unwrap();
+        println!("fenêtre : {:?}", Site::evaluate(&cdp, "[innerWidth, innerHeight, screenX, screenY, document.visibilityState].join(' ')"));
         println!("connexion : {:?}", Site::evaluate(&cdp, "location.href + ' | ' + document.title + ' | ' + document.body.innerText.slice(0, 300) + ' | ' + [...document.querySelectorAll('iframe')].map(f => f.src.split('?')[0]) + ' | ' + [innerWidth, innerHeight, screenX, screenY, document.visibilityState]"));
         if let Ok(shot) = cdp.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 40}))
             && let Some(to) = std::env::var_os("SITE_SHOT")

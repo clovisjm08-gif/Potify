@@ -53,7 +53,7 @@ fn fail(what: &str, e: impl std::fmt::Display) {
 }
 
 /// Runs the host: `Potify.exe --player-host <port> <profile> [page]`. Returns when its window
-/// closes. `page`: another page than Spotify's (SoundCloud's player), whose window never shows.
+/// closes. `page`: another page than Spotify's (SoundCloud's player or site), whose window is hidden at first.
 pub fn run(port: u16, profile: std::path::PathBuf, page: Option<String>) {
     let event_loop = EventLoopBuilder::<Mode>::with_user_event().build();
     // Potify's orders, on the host's input (nothing more once Potify is gone).
@@ -75,8 +75,9 @@ pub fn run(port: u16, profile: std::path::PathBuf, page: Option<String>) {
         }
     });
     let window = match WindowBuilder::new()
-        .with_title(if page.is_some() { "MoodWave — lecteur SoundCloud" } else { "MoodWave — lecteur Spotify" })
-        .with_inner_size(LogicalSize::new(480.0, 720.0))
+        .with_title(if page.is_some() { "MoodWave — SoundCloud" } else { "MoodWave — lecteur Spotify" })
+        // SoundCloud's site needs a wider one than Spotify's sign-in.
+        .with_inner_size(if page.is_some() { LogicalSize::new(1040.0, 700.0) } else { LogicalSize::new(480.0, 720.0) })
         // Off the screen: Potify hides it at once, and shows it only to sign in.
         .with_position(LogicalPosition::new(-32000.0, -32000.0))
         .with_window_icon(tao::window::Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok())
