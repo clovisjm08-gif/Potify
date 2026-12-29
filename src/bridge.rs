@@ -647,7 +647,7 @@ impl Bridge {
         let r = rx.recv_timeout(timeout).map_err(|_| format!("{method} : délai dépassé"));
         self.pending.lock().unwrap().remove(&id);
         let r = r.and_then(|r| r);
-        let quiet = matches!(method, "token.get" | "gql.query" | "player.state" | "player.queue" | "volume.get");
+        let quiet = matches!(method, "token.get" | "gql.query" | "player.state" | "player.queue" | "volume.get" | "volume.now");
         match &r {
             Err(e) => crate::log::log(&format!("commande {method} {shown} -> ERREUR {e}", shown = short(&args_shown))),
             Ok(v) if !quiet => crate::log::log(&format!("commande {method} {} -> ok {}", short(&args_shown), short(v))),

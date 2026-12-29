@@ -1,6 +1,7 @@
 pub mod app;
 pub mod effects;
 pub mod theme;
+mod volume;
 pub mod widgets;
 pub mod lyrics_card;
 pub mod mini;
