@@ -580,7 +580,7 @@
       return n;
     },
 
-    // The equalizer (equalizer.js). {gains: [dB, ...], seq} -> number of elements through it.
+    // The equalizer and the mono sound (equalizer.js). {gains: [dB, ...], mono, seq} -> number of elements through it.
     // {type: "eq", error} is sent if the sound cannot go through it.
     'eq.set': async a => {
       const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);

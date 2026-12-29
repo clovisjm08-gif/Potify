@@ -11,7 +11,7 @@
 <script>
 (() => {
   // What is being played: every message carries the number of the load it is about.
-  let gen = 0, widget = null, volume = 100, repeat = 0, index = 0, count = 0, lastPost = 0;
+  let gen = 0, widget = null, volume = 100, repeat = 0, index = 0, count = 0, lastPost = 0, mono = false;
   const post = m => { if (window.__mwSoundCloud) window.__mwSoundCloud(JSON.stringify(m)); };
   const sound = s => s && ({
     id: s.id, title: s.title || '', link: s.permalink_url || '', image: s.artwork_url || (s.user && s.user.avatar_url) || '',
@@ -31,6 +31,12 @@
       });
     }))));
   };
+
+  // The sound is in the widget's frame, another site: soundcloud-sound.js, there, asks and is told.
+  const tellSound = to => to.postMessage({ mwSound: { mono } }, 'https://w.soundcloud.com');
+  addEventListener('message', e => {
+    if (e.origin === 'https://w.soundcloud.com' && e.data && e.data.mwSound === 'ready') tellSound(e.source);
+  });
 
   window.MoodWave = {
     ready: () => !!(window.SC && window.SC.Widget),
@@ -78,6 +84,7 @@
     skip(i) { if (widget) widget.skip(i); },
     seek(ms) { if (widget) widget.seekTo(ms); },
     volume(v) { volume = v; if (widget) widget.setVolume(v); },
+    mono(on) { mono = on; document.querySelectorAll('iframe').forEach(f => tellSound(f.contentWindow)); },
     repeat(mode) { repeat = mode; if (widget) { const w = widget, mine = gen; w.isPaused(p => report(mine, w, p, false)); } },
   };
 })();

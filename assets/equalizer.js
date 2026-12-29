@@ -1,12 +1,13 @@
 /*
- * MoodWave equalizer (GPL-3.0-only). Runs in the Web Player page, before the player bridge.
+ * MoodWave equalizer and mono sound (GPL-3.0-only). Runs in the Web Player page, before the player
+ * bridge, and in SoundCloud's player (with soundcloud-sound.js).
  *
  * The page's media elements are routed through Web Audio filters. An element can never be taken
- * out of Web Audio again, so nothing at all is routed until a setting other than "Normal" is
- * chosen: with "Normal" from the start, the sound is exactly the page's own. Back to "Normal"
+ * out of Web Audio again, so nothing at all is routed until a setting other than "Normal", or mono,
+ * is chosen: with "Normal" in stereo from the start, the sound is exactly the page's own. Back to "Normal"
  * later, the elements already routed go straight to the output, past the filters.
  *
- * window.__mspEq.set({gains, seq}, elements, report) -> number of elements routed
+ * window.__mspEq.set({gains, mono, seq}, elements, report) -> number of elements routed
  * window.__mspEq.setSink(id) -> the sound output of what is routed
  * window.__mspEq.has(element) -> whether an element is routed
  * report(why): the sound cannot go through the filters; the page must be loaded again without them.
@@ -27,12 +28,13 @@
   const CHECK_MS = 500;
 
   let ctx = null, input = null, filters = [], preamp = null;
-  let gains = BANDS.map(() => 0), seq = -1, report = () => {};
+  let gains = BANDS.map(() => 0), mono = false, seq = -1, report = () => {};
   let through = null; // whether the filters are in the way now
   let patched = false, suspendTimer = 0;
   const routed = new Map(); // element -> its source node
 
   const flat = () => gains.every(g => g === 0);
+  const untouched = () => flat() && !mono;
 
   // The highest gain of the whole curve, in dB: neighbouring bands add up.
   const peakDb = () => {
@@ -52,6 +54,9 @@
 
   const apply = () => {
     if (!ctx) return;
+    // One channel, half of each side: the output then plays it on both sides.
+    input.channelCount = mono ? 1 : 2;
+    input.channelCountMode = mono ? 'explicit' : 'max';
     const on = !flat();
     if (on !== through) {
       through = on;
@@ -127,7 +132,7 @@
       if (!own(el)) report('external');
       return;
     }
-    if (flat() || !(el.currentSrc || el.src) || !own(el)) return;
+    if (untouched() || !(el.currentSrc || el.src) || !own(el)) return;
     let source;
     try {
       build();
@@ -165,7 +170,8 @@
       seq = n;
       report = onProblem || report;
       gains = BANDS.map((_, i) => Math.max(-MAX_DB, Math.min(MAX_DB, Number((a.gains || [])[i]) || 0)));
-      if (!flat()) {
+      mono = a.mono === true;
+      if (!untouched()) {
         patch();
         for (const el of elements) route(el);
       }

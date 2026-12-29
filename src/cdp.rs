@@ -374,7 +374,7 @@ impl Browser {
                 crate::log::log(&format!("profil du navigateur libéré après {} ms", waiting.elapsed().as_millis()));
             }
             let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-            let mut child = launch(&exe, &profile, WEB_PLAYER)?;
+            let mut child = launch(&exe, &profile, WEB_PLAYER, &[])?;
             #[cfg(windows)]
             tie_to_potify(&child);
             launches += 1;
@@ -567,9 +567,15 @@ fn browser_command(port: u16, method: &str) -> Option<Value> {
     result
 }
 
+/// The name of SoundCloud's player (`Browser::start_page`).
+pub const PLAYER: &str = "soundcloud";
+/// Its page and the frame in it share one process, as in MoodWave's own window (webhost.rs): the
+/// page's DevTools connection then reaches the frame, where the sound is.
+const ONE_PROCESS: &[&str] = &["--disable-site-isolation-trials"];
+
 /// Starts the browser on Potify's profile, on the Web Player, on Windows its window off the screen: Potify
 /// puts it away as soon as it can, and nothing shows in between.
-fn launch(exe: &Path, profile: &Path, page: &str) -> Result<Child, String> {
+fn launch(exe: &Path, profile: &Path, page: &str, more: &[&str]) -> Result<Child, String> {
     Command::new(exe)
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -585,6 +591,7 @@ fn launch(exe: &Path, profile: &Path, page: &str) -> Result<Child, String> {
                 "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
             ])
             .args(OFF_SCREEN)
+            .args(more)
             .arg(format!("--app={page}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -627,7 +634,7 @@ impl Browser {
             thread::sleep(Duration::from_millis(200));
         }
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-        let child = launch(&exe, &profile, url)?;
+        let child = launch(&exe, &profile, url, if name == PLAYER { ONE_PROCESS } else { &[] })?;
         #[cfg(windows)]
         tie_to_potify(&child);
         let mut b = Browser { port: 0, pid: Some(child.id()), child: Some(child), control: None };

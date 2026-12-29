@@ -56,6 +56,8 @@ pub struct Settings {
     pub keys: Bindings,
     /// The equalizer's bands, in dB (all 0: "Normal", the sound untouched).
     pub equalizer: Gains,
+    /// The same sound on both sides.
+    pub mono: bool,
     /// The player bar shows the time left of the song, not its length (a click on it).
     pub time_left: bool,
 }
@@ -82,6 +84,7 @@ impl Default for Settings {
             media_keys: true,
             keys: Bindings::default(),
             equalizer: Gains::default(),
+            mono: false,
             time_left: false,
         }
     }
@@ -132,6 +135,7 @@ impl Settings {
             media_keys: v["media_keys"].as_bool().unwrap_or(d.media_keys),
             keys: Bindings::from_json(&v["keys"]),
             equalizer: crate::ui::equalizer::from_json(&v["equalizer"]),
+            mono: v["mono"].as_bool().unwrap_or(d.mono),
             time_left: v["time_left"].as_bool().unwrap_or(d.time_left),
         }
     }
@@ -160,6 +164,7 @@ impl Settings {
             "media_keys": self.media_keys,
             "keys": self.keys.to_json(),
             "equalizer": self.equalizer,
+            "mono": self.mono,
             "time_left": self.time_left,
         });
         if let Err(e) = std::fs::write(path(), v.to_string()) {
@@ -280,6 +285,7 @@ mod tests {
         let s = Settings::from_json(&json!({"check_updates": false, "mini_player": true}));
         assert_eq!(s, Settings { check_updates: false, mini_player: true, ..Settings::default() });
         assert_eq!(Settings::from_json(&json!({"service": "soundcloud"})).service, Some(Service::SoundCloud));
+        assert!(!Settings::default().mono && Settings::from_json(&json!({"mono": true})).mono);
         let s = Settings::from_json(&json!({"accent": [1, 2, 3], "background": [4, 5, 6], "cover_theme": true, "cover_background": false}));
         assert_eq!((s.accent, s.background, s.cover_theme, s.cover_background), ([1, 2, 3], [4, 5, 6], true, false));
         // A broken colour: the default.
