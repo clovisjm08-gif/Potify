@@ -124,6 +124,8 @@ enum Msg {
     Backdrop(String, Option<egui::ColorImage>),
     /// The artist of the song playing, for the right panel (artist uri).
     ArtistCard(String, Option<ArtistBrief>),
+    /// The place the cache takes on the disk, and when it was asked.
+    CacheSize(u64, Instant),
     /// A newer version, or none; `asked`: from the Settings page's button.
     Update(Result<Option<crate::update::Release>, String>, bool),
     /// The new version is in place: the program to start.
@@ -423,6 +425,9 @@ pub struct PotifyApp {
     settings: crate::settings::Settings,
     /// The part of the Settings page that is open.
     settings_tab: Tab,
+    /// What « Vider le cache » would free (None: not read yet), and when it was last asked.
+    cache_size: Option<u64>,
+    cache_asked: Option<Instant>,
     /// Settings → Démarrage: at the first sign-in of this launch, the song of last time plays on.
     auto_resume: AutoResume,
     /// The lyrics card being made (a dialog).
@@ -553,6 +558,8 @@ impl PotifyApp {
             canvas_off: crate::cdp::data_dir().join("canvas-off").exists(),
             settings: crate::settings::Settings::load(),
             settings_tab: Tab::default(),
+            cache_size: None,
+            cache_asked: None,
             auto_resume: AutoResume::Off,
             share: None,
             share_asked: None,
@@ -1286,6 +1293,11 @@ impl PotifyApp {
                 }
                 Msg::LikedRead(Err(e)) => crate::log::log(&format!("titres likés : {e}")),
                 Msg::Volume(r, asked) => self.volume.read(r, asked),
+                Msg::CacheSize(size, asked) => {
+                    if self.cache_asked == Some(asked) {
+                        self.cache_size = Some(size);
+                    }
+                }
                 Msg::Outputs(devices, list, current) => {
                     self.devices = devices;
                     self.outputs = list;
@@ -4859,6 +4871,22 @@ fn karaoke_job(line: &LyricsLine, text: &str, position: i64, next_start: i64, fo
 
 // --- Settings, updates ---------------------------------------------------------------
 
+/// What « Vider le cache » deletes from the disk: the covers and the translations.
+fn cache_bytes() -> u64 {
+    crate::covers::size() + crate::translate::size()
+}
+
+/// A size in words, as Windows counts them: "640 Ko", "3,4 Mo", "118 Mo".
+fn file_size(bytes: u64) -> String {
+    const MO: f64 = 1024.0 * 1024.0;
+    let mo = bytes as f64 / MO;
+    match bytes {
+        0..1_048_576 => format!("{} Ko", bytes.div_ceil(1024)),
+        _ if mo < 9.95 => format!("{mo:.1} Mo").replace('.', ","),
+        _ => format!("{mo:.0} Mo"),
+    }
+}
+
 impl PotifyApp {
     /// Back to Spotify's sign-in page: the Web Player's account is signed out.
     fn logout(&mut self) {
@@ -4900,13 +4928,31 @@ impl PotifyApp {
         self.searches.clear();
         self.lyrics.clear();
         self.translations.clear();
+        let before = cache_bytes();
         crate::translate::forget();
         crate::covers::clear();
+        let left = cache_bytes();
+        self.cache_size = Some(left);
+        // A size asked before is no longer true: its answer is left out.
+        self.cache_asked = Some(Instant::now());
         self.cover_colors.clear();
         self.artist_card = None;
         super::widgets::forget_images(ctx, true);
         self.refresh_library();
-        self.toast("Cache vidé");
+        self.toast(match before.saturating_sub(left) {
+            0 => "Cache vidé".to_owned(),
+            freed => format!("Cache vidé : {} libérés", file_size(freed)),
+        });
+    }
+
+    /// Reads what « Vider le cache » would free, away from the window's thread, every few seconds at
+    /// most and only while its line is drawn.
+    fn read_cache_size(&mut self) {
+        if self.cache_asked.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+            let asked = Instant::now();
+            self.cache_asked = Some(asked);
+            self.run(move |_| Msg::CacheSize(cache_bytes(), asked));
+        }
     }
 
     fn settings_view(&mut self, ui: &mut Ui) {
@@ -5021,7 +5067,13 @@ impl PotifyApp {
                     Err(e) => self.toast(format!("Impossible de changer le démarrage : {e}")),
                 }
             }
-            if Line::new(Icon::Trash, "Vider le cache", "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.").with(ui, |ui| button(ui, "Vider", false, true).clicked()) {
+            self.read_cache_size();
+            let label = match self.cache_size {
+                None => "Vider le cache".to_owned(),
+                Some(0) => "Vider le cache (déjà vide)".to_owned(),
+                Some(n) => format!("Vider le cache (libère {})", file_size(n)),
+            };
+            if Line::new(Icon::Trash, &label, "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.").with(ui, |ui| button(ui, "Vider", false, true).clicked()) {
                 let ctx = ui.ctx().clone();
                 self.clear_cache(&ctx);
             }
@@ -5304,6 +5356,14 @@ mod tests {
         assert_eq!(iso_day(0), "1970-01-01");
         assert_eq!(iso_day(951_782_400_000), "2000-02-29");
         assert_eq!(iso_day(1_798_675_199_999), "2026-12-30");
+    }
+
+    #[test]
+    fn file_sizes() {
+        assert_eq!(file_size(10), "1 Ko");
+        assert_eq!(file_size(640 * 1024), "640 Ko");
+        assert_eq!(file_size(3_565_158), "3,4 Mo");
+        assert_eq!(file_size(120 * 1024 * 1024), "120 Mo");
     }
 
     /// The Settings page's controls stay inside the visible page, narrow or wide.
