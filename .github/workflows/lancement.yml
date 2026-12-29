@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: "0.6.1", url: "https://github.com/clovisjm08-gif/Potify/releases/download/v0.6.1/MoodWave-Setup.exe" }
-          - { nom: "corrigee", url: "https://github.com/clovisjm08-gif/Potify/releases/download/test-test-sans-vcruntime/MoodWave-Setup.exe" }
+          - { nom: "061-avec-vc", vc: "1", url: "https://github.com/clovisjm08-gif/Potify/releases/download/v0.6.1/MoodWave-Setup.exe" }
+          - { nom: "corrigee-sans-vc", vc: "0", url: "https://github.com/clovisjm08-gif/Potify/releases/download/test-test-sans-vcruntime/MoodWave-Setup.exe" }
     name: ${{ matrix.nom }}
     timeout-minutes: 8
     steps:
@@ -23,19 +23,20 @@ jobs:
           Invoke-WebRequest -UseBasicParsing "${{ matrix.url }}" -OutFile setup.exe
           Get-FileHash setup.exe | Format-List
           # A new Windows: no Visual C++ DLL, and nothing else in the PATH.
-          Get-ChildItem C:\Windows\System32 -File | Where-Object Name -match '^(vcruntime|msvcp|concrt|vccorlib)\d+' | ForEach-Object {
+          if ("${{ matrix.vc }}" -eq "0") { Get-ChildItem C:\Windows\System32 -File | Where-Object Name -match '^(vcruntime|msvcp|concrt|vccorlib)\d+' | ForEach-Object {
             takeown /f $_.FullName | Out-Null; icacls $_.FullName /grant "*S-1-5-32-544:F" | Out-Null
-            Rename-Item $_.FullName ($_.Name + '.off'); "masquee : $($_.Name)" }
+            Rename-Item $_.FullName ($_.Name + '.off'); "masquee : $($_.Name)" } }
           "reste : " + (Test-Path C:\Windows\System32\vcruntime140.dll)
           $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
           $s = Start-Process .\setup.exe -ArgumentList '/S' -PassThru -Wait
           "installateur : code $($s.ExitCode)"
           $exe = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter MoodWave.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           "installe : $($exe.FullName)"
-          $p = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+          $p = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardError "$PWD\err.txt"
           $null = $p.Handle
           Start-Sleep 25
           $p.Refresh()
+          Get-Content err.txt | ForEach-Object { "stderr : $_" }
           if ($p.HasExited) { "ETAT : arrete, code $($p.ExitCode) (0x{0:X8})" -f $p.ExitCode } else { "ETAT : ouvert, fenetre '$($p.MainWindowTitle)'" }
           Get-Process | Where-Object MainWindowTitle | ForEach-Object { "fenetre : $($_.ProcessName) '$($_.MainWindowTitle)'" }
           if (-not $p.HasExited) { "vc charge : " + (($p.Modules.ModuleName | Where-Object { $_ -match 'vcruntime|msvcp' }) -join ',') }
