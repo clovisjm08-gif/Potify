@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MOODWAVE_EXE = "$PWD\target\debug\potify-desktop.exe"
-          cargo test plays_for_real -- --ignored --nocapture
+          cargo test for_real -- --ignored --nocapture
           $code = $LASTEXITCODE
           Get-Content "$env:APPDATA\PotifyDesktop\*.log" -ErrorAction SilentlyContinue
           exit $code
@@ -32,4 +32,4 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: xvfb-run -a cargo test plays_for_real -- --ignored --nocapture
+      - run: xvfb-run -a cargo test for_real -- --ignored --nocapture
