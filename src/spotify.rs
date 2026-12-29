@@ -923,6 +923,9 @@ impl Spotify {
         if uri.starts_with("soundcloud:") {
             return self.soundcloud.link_of(uri);
         }
+        if uri.ends_with(":collection") {
+            return "https://open.spotify.com/collection/tracks".into();
+        }
         let kind = uri.split(':').nth(1).unwrap_or("track");
         format!("https://open.spotify.com/{kind}/{}", id_of(uri))
     }

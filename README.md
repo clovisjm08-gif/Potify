@@ -9,7 +9,7 @@
 </p>
 <p align="center">Toujours la dernière version. Windows : lancer <code>MoodWave-Setup.exe</code> et suivre l'assistant. Linux : <code>tar xzf MoodWave-Linux.tar.gz</code> puis <code>./MoodWave/moodwave</code>.</p>
 
-Client Spotify pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
+Client Spotify et SoundCloud pour **PC (Windows, macOS, Linux)** écrit en **Rust**, avec une interface
 inspirée de l'application Spotify desktop : bibliothèque à gauche, pages au centre, panneau
 « En cours de lecture » / paroles / file d'attente à droite, barre de lecture en bas.
 
@@ -94,7 +94,7 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   vider le cache, se déconnecter.
 - **Égaliseur** (dans les Réglages) : préréglages et six curseurs, pour la musique jouée sur ce PC.
   « Normal », le réglage par défaut, ne touche pas au son.
-- **SoundCloud** : le premier écran propose Spotify ou SoundCloud (à changer dans Réglages → Service de musique). Avec un compte SoundCloud,
+- **SoundCloud** : le premier écran propose Spotify ou SoundCloud (à changer dans Réglages → Général → Service de musique). Avec un compte SoundCloud,
   même gratuit, les pages de MoodWave montrent ses playlists, ses titres likés, la recherche et l'accueil : la connexion se fait sur le site de
   SoundCloud, ouvert en fond comme le lecteur web de Spotify, et le son sort du lecteur officiel de SoundCloud. Sans compte, la page SoundCloud
   lit les liens qu'on y colle.
@@ -127,8 +127,8 @@ cargo run --release
 
 Le binaire se trouve ensuite dans `target/release/potify-desktop` (`.exe` sous Windows).
 
-Au premier lancement, la fenêtre du navigateur s'ouvre sur la page de connexion de Spotify :
-connecte-toi dedans, MoodWave continue tout seul. Le bouton 🌐 en haut à droite affiche ou réduit
+Au premier lancement, MoodWave demande Spotify ou SoundCloud. Avec Spotify, la fenêtre du navigateur
+s'ouvre sur sa page de connexion : connecte-toi dedans, MoodWave continue tout seul. Le bouton 🌐 en haut à droite affiche ou réduit
 cette fenêtre à tout moment. Les données (profil du navigateur, identifiant d'appareil, table
 GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `PotifyDesktop`.
 
@@ -142,6 +142,8 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/models.rs` | modèles et lecture du JSON de Spotify | `Mappers.kt`, `api/Media.kt` |
 | `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
 | `src/stats.rs` | statistiques d'écoute | |
+| `src/soundcloud.rs`, `assets/soundcloud.html` | lecteur officiel de SoundCloud (son widget), sa liste de lecture, les liens collés | |
+| `src/scaccount.rs`, `src/scsite.rs` | compte SoundCloud : playlists, likes, recherche, lus dans la page de son site ouverte en fond | |
 | `src/ui/share.rs` | carte de paroles en image | |
 | `src/translate.rs` | traduction française des paroles, et son cache | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
@@ -176,5 +178,5 @@ sous GPL-3.0 avec son code source complet et garder ces crédits :
   `assets/fonts/OFL-Unbounded.txt`) ;
 - mise en page inspirée de [Wyner](https://source.nightcord.st/nightcord/wyner), sans reprise de son code.
 
-MoodWave n'est ni affilié à Spotify ni approuvé par Spotify. Un compte Spotify est nécessaire ;
-respecte les conditions d'utilisation de Spotify.
+MoodWave n'est ni affilié à Spotify ou SoundCloud ni approuvé par eux. Il faut un compte Spotify ou
+SoundCloud ; respecte les conditions d'utilisation de chacun.

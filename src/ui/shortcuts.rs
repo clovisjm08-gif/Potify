@@ -383,7 +383,7 @@ pub fn row(ui: &mut Ui, s: &Shortcut, choosing: bool, on: bool) -> Option<Click>
             let r = ui.interact(chip, id.with("everywhere"), Sense::click());
             let (fill, ink) = match (s.everywhere, on) {
                 (true, true) => (accent(), on_accent()),
-                (true, false) => (elevated(), color),
+                (true, false) => (egui::Color32::from_white_alpha(18), color),
                 _ => (egui::Color32::TRANSPARENT, if r.hovered() { TEXT } else { DIM }),
             };
             ui.painter().rect(chip, 11.0, fill, egui::Stroke::new(1.0, if s.everywhere { fill } else { ink }), egui::StrokeKind::Inside);
@@ -406,11 +406,11 @@ pub fn row(ui: &mut Ui, s: &Shortcut, choosing: bool, on: bool) -> Option<Click>
     let total = widths.iter().sum::<f32>() + 4.0 * (widths.len() - 1) as f32;
     let zone = Rect::from_min_max(pos2(right - total, y - 12.0), pos2(right, y + 12.0));
     let r = ui.interact(zone, id.with("change"), Sense::click());
-    let edge = if choosing { accent() } else if r.hovered() { SUBDUED } else { hover_bg() };
+    let edge = if choosing { accent() } else if r.hovered() { SUBDUED } else { egui::Color32::from_white_alpha(30) };
     let mut x = zone.left();
     for (g, kw) in galleys.into_iter().zip(widths) {
         let cap = Rect::from_min_size(pos2(x, y - 11.0), vec2(kw, 22.0));
-        ui.painter().rect(cap, 4.0, elevated(), egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        ui.painter().rect(cap, 6.0, egui::Color32::from_white_alpha(18), egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
         ui.painter().galley(cap.center() - g.size() / 2.0, g, color);
         x += kw + 4.0;
     }

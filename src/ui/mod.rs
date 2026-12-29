@@ -6,6 +6,7 @@ pub mod widgets;
 pub mod lyrics_card;
 pub mod mini;
 mod palettes;
+mod settings_ui;
 pub mod share;
 pub mod shortcuts;
 pub mod equalizer;

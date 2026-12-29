@@ -5,6 +5,7 @@
 use super::effects::{self, glass_edge};
 use super::equalizer;
 use super::lyrics_card::{has_words, lyrics_card};
+use super::settings_ui::{Line, Look, Mark, Tab, button, group, heading, preview, tabs};
 use super::share::{self, Share};
 use super::shortcuts::{self, Action, Bindings, Capture, Click, Combo, Shortcut};
 use super::widgets::*;
@@ -449,6 +450,8 @@ pub struct PotifyApp {
     sound_signing: bool,
     sound_refused: Option<String>,
     settings: crate::settings::Settings,
+    /// The part of the Settings page that is open.
+    settings_tab: Tab,
     /// Settings → Démarrage: at the first sign-in of this launch, the song of last time plays on.
     auto_resume: AutoResume,
     /// The lyrics card being made (a dialog).
@@ -584,6 +587,7 @@ impl PotifyApp {
             sound_signing: false,
             sound_refused: None,
             settings: crate::settings::Settings::load(),
+            settings_tab: Tab::default(),
             auto_resume: AutoResume::Off,
             share: None,
             share_asked: None,
@@ -2276,6 +2280,7 @@ impl PotifyApp {
             right.painter().circle_filled(r.center(), 15.0, accent());
             right.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, bold(14.0), on_accent());
             if resp.on_hover_text(format!("{name} · Réglages")).clicked() {
+                self.settings_tab = Tab::General;
                 self.navigate(Route::Settings);
             }
         }
@@ -2291,6 +2296,7 @@ impl PotifyApp {
             right.add_space(6.0);
             let b = egui::Button::new(RichText::new("Mettre à jour").color(on_accent()).strong()).fill(accent()).corner_radius(10).min_size(vec2(0.0, 32.0));
             if right.add(b).on_hover_text(tip).clicked() {
+                self.settings_tab = Tab::General;
                 self.navigate(Route::Settings);
             }
         }
@@ -2658,7 +2664,7 @@ impl PotifyApp {
         if t < 1.0 {
             ui.ctx().request_repaint();
         }
-        let out = ScrollArea::vertical().id_salt(("main", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
+        let out = ScrollArea::vertical().id_salt(("main", format!("{route:?}"), (route == Route::Settings).then_some(self.settings_tab))).auto_shrink([false, false]).show(ui, |ui| {
             ui.multiply_opacity(t);
             ui.add_space((1.0 - t) * 14.0);
             Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| match route {
@@ -4547,15 +4553,23 @@ impl PotifyApp {
         self.settings.service = Some(service);
         self.settings.save();
         self.forget_account_pages();
-        // What the other service still answers goes nowhere.
+        // What the other service still answers goes nowhere, but for MoodWave's own updates.
         let (tx, rx) = channel();
-        self.tx = tx;
+        self.tx = tx.clone();
         let late = std::mem::replace(&mut self.rx, rx);
         let spotify = self.spotify.clone();
+        let ctx = self.ctx.clone();
         thread::spawn(move || {
-            // Its player had not finished starting: closed once it has.
-            if late.iter().any(|m| matches!(m, Msg::Started(_))) && spotify.soundcloud.is_on() {
-                spotify.bridge.shutdown_spotify();
+            for m in late {
+                match m {
+                    // Its player had not finished starting: closed now that it has.
+                    Msg::Started(_) if spotify.soundcloud.is_on() => spotify.bridge.shutdown_spotify(),
+                    Msg::Update(..) | Msg::Installed(_) => {
+                        let _ = tx.send(m);
+                        ctx.request_repaint();
+                    }
+                    _ => {}
+                }
             }
         });
         self.sound_asked = false;
@@ -5441,90 +5455,104 @@ impl PotifyApp {
     }
 
     fn settings_view(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
         Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
             title(ui, "Réglages", 36.0);
-            ui.add_space(8.0);
-
-            self.appearance_settings(ui);
-
-            settings_section(ui, "Service de musique");
-            let soundcloud = self.with_sounds();
-            let mut other = None;
-            setting_row(ui, "Écouter avec", TEXT, "Les mêmes pages, avec la musique et les playlists de ton compte Spotify ou SoundCloud.", |ui| {
-                for (service, name, on) in [(Service::SoundCloud, "SoundCloud", soundcloud), (Service::Spotify, "Spotify", !soundcloud)] {
-                    if chip(ui, name, on).clicked() && !on {
-                        other = Some(service);
-                    }
-                }
-                false
-            });
-            if let Some(s) = other {
-                self.choose_service(s);
+            ui.add_space(10.0);
+            tabs(ui, &mut self.settings_tab, self.settings.motion);
+            match self.settings_tab {
+                Tab::Appearance => self.appearance_settings(ui),
+                Tab::Playback => self.playback_settings(ui),
+                Tab::Equalizer => self.equalizer_settings(ui),
+                Tab::Shortcuts => self.shortcut_settings(ui),
+                Tab::General => self.general_settings(ui),
             }
+        });
+    }
 
-            settings_section(ui, "Recommandations intelligentes");
-            let mut mood = self.settings.day_mood;
-            if setting_row(ui, "Selon le mood de ta journée", TEXT, "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.", |ui| switch(ui, &mut mood, true).changed()) {
-                self.settings.day_mood = mood;
+    fn playback_settings(&mut self, ui: &mut Ui) {
+        group(ui, "Recommandations intelligentes", |ui| {
+            if Line::new(Icon::HeartFilled, "Selon le mood de ta journée", "Les titres étoilés que l'aléatoire intelligent ajoute ressemblent à ce que tu as écouté aujourd'hui. Désactivé, ils ressemblent seulement à la playlist.").toggle(ui, &mut self.settings.day_mood) {
                 self.settings.save();
                 // Heard at once when the smart shuffle plays: the list goes on with other picks.
                 if self.settings.smart_shuffle {
                     self.reorder_playing();
                 }
             }
+        });
+        group(ui, "À l'ouverture", |ui| {
+            if Line::new(Icon::Play, "Reprendre la musique à l'ouverture", "Le dernier titre repart tout seul, au même endroit, dès que le lecteur est prêt. Aussi quand MoodWave se lance avec l'ordinateur.").toggle(ui, &mut self.settings.auto_resume) {
+                self.settings.save();
+            }
+        });
+        group(ui, "Mini-lecteur", |ui| {
+            let mut mini = self.settings.mini_player;
+            if Line::new(Icon::MiniPlayer, "Afficher le mini-lecteur", "Une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre et les boutons. Aussi par le bouton à côté des paroles, en bas.").toggle(ui, &mut mini) {
+                self.set_mini_player(mini);
+            }
+        });
+    }
 
-            settings_section(ui, "Démarrage");
-            let mut on = self.autostart;
-            let label = if cfg!(windows) { "Lancer MoodWave à l'ouverture de Windows" } else { "Lancer MoodWave à l'ouverture de la session" };
-            let hint = if cfg!(windows) { "MoodWave démarre caché, avec son icône près de l'horloge." } else { "MoodWave démarre réduit." };
-            if setting_row(ui, label, TEXT, hint, |ui| switch(ui, &mut on, true).changed()) {
-                match crate::settings::set_autostart(on) {
-                    Ok(()) => self.autostart = on,
-                    Err(e) => self.toast(format!("Impossible de changer le démarrage : {e}")),
+    fn general_settings(&mut self, ui: &mut Ui) {
+        let soundcloud = self.with_sounds();
+        let mut other = None;
+        group(ui, "Service de musique", |ui| {
+            Line::new(Icon::Speaker, "Écouter avec", "Les mêmes pages, avec la musique et les playlists de ton compte Spotify ou SoundCloud.").with(ui, |ui| {
+                for (service, name, on) in [(Service::SoundCloud, "SoundCloud", soundcloud), (Service::Spotify, "Spotify", !soundcloud)] {
+                    if button(ui, name, on, true).clicked() && !on {
+                        other = Some(service);
+                    }
                 }
-            }
+            });
+        });
+        if let Some(s) = other {
+            self.choose_service(s);
+        }
 
-            let mut resume = self.settings.auto_resume;
-            if setting_row(ui, "Reprendre la musique à l'ouverture", TEXT, "Le dernier titre repart tout seul, au même endroit, dès que le lecteur est prêt. Aussi quand MoodWave se lance avec l'ordinateur.", |ui| switch(ui, &mut resume, true).changed()) {
-                self.settings.auto_resume = resume;
-                self.settings.save();
-            }
+        if self.with_pages() {
+            group(ui, "Compte", |ui| {
+                let connected = format!("Connecté à {}", if soundcloud { "SoundCloud" } else { "Spotify" });
+                let name = self.user.as_deref().unwrap_or(&connected);
+                let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                let change = "Pour changer de compte, déconnecte-toi puis reconnecte-toi.";
+                let hint = if self.user.is_some() { format!("{connected}. {change}") } else { change.to_owned() };
+                if Line::new(Icon::Gear, name, &hint).mark(Mark::Letter(&letter)).with(ui, |ui| button(ui, "Se déconnecter", false, true).clicked()) {
+                    self.dialog = Some(Dialog::Logout);
+                }
+            });
+        }
 
-            settings_section(ui, "Mises à jour");
-            let mut check = self.settings.check_updates;
-            if setting_row(ui, "Chercher les mises à jour au lancement", TEXT, "MoodWave regarde sur GitHub si une nouvelle version est sortie.", |ui| switch(ui, &mut check, true).changed()) {
-                self.settings.check_updates = check;
-                self.settings.save();
-            }
+        group(ui, "Mises à jour", |ui| {
             let current = crate::update::current();
-            let (status, color) = match &self.update {
-                UpdateState::Idle => (format!("Version installée : {current}"), SUBDUED),
-                UpdateState::Checking => ("Recherche d'une nouvelle version…".to_owned(), SUBDUED),
-                UpdateState::UpToDate => (format!("MoodWave {current} est à jour."), SUBDUED),
-                UpdateState::Available(r) => (format!("MoodWave {} est disponible (tu as la {current}).", r.version), accent()),
-                UpdateState::Installing(v) => (format!("Téléchargement et installation de MoodWave {v}… MoodWave redémarrera tout seul."), SUBDUED),
-                UpdateState::Failed(e) => (format!("La mise à jour n'a pas marché : {e}"), Color32::from_rgb(241, 94, 108)),
+            let installed = format!("MoodWave {current}");
+            let (label, hint, color, hint_color) = match &self.update {
+                UpdateState::Idle => (installed, "Version installée".to_owned(), TEXT, SUBDUED),
+                UpdateState::Checking => (installed, "Recherche d'une nouvelle version…".to_owned(), TEXT, SUBDUED),
+                UpdateState::UpToDate => (installed, "MoodWave est à jour.".to_owned(), TEXT, SUBDUED),
+                UpdateState::Available(r) => (format!("MoodWave {} est disponible", r.version), format!("Tu as la {current}."), accent(), SUBDUED),
+                UpdateState::Installing(v) => (format!("Installation de MoodWave {v}…"), "MoodWave redémarrera tout seul.".to_owned(), TEXT, SUBDUED),
+                UpdateState::Failed(e) => (installed, format!("La mise à jour n'a pas marché : {e}"), TEXT, Color32::from_rgb(241, 94, 108)),
             };
             let mut action = None;
-            let busy = matches!(self.update, UpdateState::Checking | UpdateState::Installing(_));
-            setting_row(ui, &status, color, "", |ui| {
-                if busy {
+            Line::new(Icon::Refresh, &label, &hint).mark(Mark::Picture(&self.logo)).colors(color, hint_color).with(ui, |ui| match &self.update {
+                UpdateState::Checking | UpdateState::Installing(_) => {
                     ui.add(egui::Spinner::new().size(20.0).color(SUBDUED));
-                } else if let UpdateState::Available(r) = &self.update {
-                    if ui.add(egui::Button::new(RichText::new("Installer et redémarrer").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
+                }
+                UpdateState::Available(r) => {
+                    if button(ui, "Installer et redémarrer", true, true).clicked() {
                         action = Some(Some(r.clone()));
                     }
-                } else if ui.add(egui::Button::new(RichText::new("Chercher maintenant").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked() {
-                    action = Some(None);
                 }
-                false
+                _ => {
+                    if button(ui, "Chercher maintenant", false, true).clicked() {
+                        action = Some(None);
+                    }
+                }
             });
             if let UpdateState::Available(r) = &self.update
                 && !r.notes.trim().is_empty()
             {
                 let notes: String = r.notes.lines().filter(|l| !l.trim().is_empty()).take(10).map(|l| format!("{}\n", l.trim_start_matches('#').trim())).collect();
-                Frame::new().fill(card_fill()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 66, right: 16, top: 0, bottom: 14 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("Nouveautés").font(bold(14.0)).color(TEXT));
                     ui.add_space(4.0);
@@ -5542,95 +5570,77 @@ impl PotifyApp {
                 }
                 None => {}
             }
-
-            settings_section(ui, "Mini-lecteur");
-            let mut mini = self.settings.mini_player;
-            if setting_row(ui, "Afficher le mini-lecteur", TEXT, "Une petite fenêtre toujours au-dessus des autres, avec la pochette, le titre et les boutons. Aussi par le bouton à côté des paroles, en bas.", |ui| switch(ui, &mut mini, true).changed()) {
-                self.set_mini_player(mini);
+            if Line::new(Icon::Refresh, "Chercher les mises à jour au lancement", "MoodWave regarde sur GitHub si une nouvelle version est sortie.").toggle(ui, &mut self.settings.check_updates) {
+                self.settings.save();
             }
+        });
 
-            // It works in Spotify's page.
-            if !self.with_sounds() {
-                self.equalizer_settings(ui);
+        group(ui, "Ordinateur", |ui| {
+            let mut on = self.autostart;
+            let label = if cfg!(windows) { "Lancer MoodWave à l'ouverture de Windows" } else { "Lancer MoodWave à l'ouverture de la session" };
+            let hint = if cfg!(windows) { "MoodWave démarre caché, avec son icône près de l'horloge." } else { "MoodWave démarre réduit." };
+            if Line::new(Icon::Power, label, hint).toggle(ui, &mut on) {
+                match crate::settings::set_autostart(on) {
+                    Ok(()) => self.autostart = on,
+                    Err(e) => self.toast(format!("Impossible de changer le démarrage : {e}")),
+                }
             }
-
-            self.shortcut_settings(ui);
-
-            settings_section(ui, "Stockage");
-            if setting_row(ui, "Vider le cache", TEXT, "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.", |ui| {
-                ui.add(egui::Button::new(RichText::new("Vider").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
-            }) {
+            if Line::new(Icon::Trash, "Vider le cache", "Oublie les pages, pochettes, paroles et traductions gardées. Elles se rechargent quand tu les rouvres.").with(ui, |ui| button(ui, "Vider", false, true).clicked()) {
+                let ctx = ui.ctx().clone();
                 self.clear_cache(&ctx);
             }
-
-            if !self.with_pages() {
-                return;
-            }
-            settings_section(ui, "Compte");
-            let site = if self.with_sounds() { "SoundCloud" } else { "Spotify" };
-            let who = match &self.user {
-                Some(n) => format!("Connecté à {site} en tant que {n}"),
-                None => format!("Connecté à {site}"),
-            };
-            if setting_row(ui, &who, TEXT, "Pour changer de compte, déconnecte-toi puis reconnecte-toi.", |ui| {
-                ui.add(egui::Button::new(RichText::new("Se déconnecter").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
-            }) {
-                self.dialog = Some(Dialog::Logout);
-            }
-            ui.add_space(24.0);
-            ui.label(RichText::new(format!("MoodWave {current} · GPL-3.0 · Ni affilié à Spotify ou SoundCloud ni approuvé par eux.")).size(12.0).color(DIM));
         });
+        ui.add_space(20.0);
+        ui.label(RichText::new("GPL-3.0 · Ni affilié à Spotify ou SoundCloud ni approuvé par eux.").size(12.0).color(DIM));
     }
 }
 
 impl PotifyApp {
     /// Settings → Raccourcis clavier: each one's keys and where it works, and what turns them off.
     fn shortcut_settings(&mut self, ui: &mut Ui) {
-        settings_section(ui, "Raccourcis clavier");
-        let mut on = self.settings.shortcuts;
+        let on = self.settings.shortcuts;
         let hint = if cfg!(windows) {
             "Clique sur les touches d'un raccourci pour les changer, ou sur sa croix pour l'enlever. «\u{a0}Partout\u{a0}» le fait marcher par-dessus toutes les applications, même quand MoodWave est caché."
         } else {
             "Clique sur les touches d'un raccourci pour les changer, ou sur sa croix pour l'enlever."
         };
-        if setting_row(ui, "Activer les raccourcis", TEXT, hint, |ui| switch(ui, &mut on, true).changed()) {
-            self.settings.shortcuts = on;
-            self.settings.save();
-            self.hold_global();
-        }
-        for s in self.settings.keys.list.clone() {
-            let choosing = self.choosing == Some(s.action);
-            match shortcuts::row(ui, &s, choosing, on) {
-                Some(Click::Change) => {
-                    self.choosing = (!choosing).then_some(s.action);
-                    self.hold_global();
-                }
-                Some(Click::Remove) => self.set_shortcut(s.action, None),
-                Some(Click::Everywhere) => self.set_everywhere(&s),
-                None => {}
-            }
-        }
-        shortcuts::fixed_row(ui, "Paroles en plein écran (paroles ouvertes)", "F11");
-        shortcuts::fixed_row(ui, "Fermer les paroles", "Échap");
-        ui.add_space(12.0);
-        if setting_row(ui, "Rétablir les touches d'origine", TEXT, "", |ui| {
-            ui.add(egui::Button::new(RichText::new("Rétablir").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(80.0, 34.0))).clicked()
-        }) {
-            self.choosing = None;
-            self.settings.keys = Bindings::default();
-            self.settings.save();
-            self.hold_global();
-            self.toast("Raccourcis d'origine rétablis");
-        }
-        #[cfg(windows)]
-        {
-            let mut media = self.settings.media_keys;
-            if setting_row(ui, "Touches multimédia du clavier", TEXT, "Lecture, suivant et précédent, même quand MoodWave est caché. Montre aussi le titre dans le panneau multimédia de Windows.", |ui| switch(ui, &mut media, true).changed()) {
-                self.settings.media_keys = media;
+        group(ui, "Raccourcis clavier", |ui| {
+            if Line::new(Icon::Keyboard, "Activer les raccourcis", hint).toggle(ui, &mut self.settings.shortcuts) {
                 self.settings.save();
-                crate::keys::set_media_keys(media, self.spotify.bridge.state().as_ref());
+                self.hold_global();
             }
-        }
+            #[cfg(windows)]
+            if Line::new(Icon::Next, "Touches multimédia du clavier", "Lecture, suivant et précédent, même quand MoodWave est caché. Montre aussi le titre dans le panneau multimédia de Windows.").toggle(ui, &mut self.settings.media_keys) {
+                self.settings.save();
+                crate::keys::set_media_keys(self.settings.media_keys, self.spotify.bridge.state().as_ref());
+            }
+            if Line::new(Icon::Refresh, "Rétablir les touches d'origine", "").with(ui, |ui| button(ui, "Rétablir", false, true).clicked()) {
+                self.choosing = None;
+                self.settings.keys = Bindings::default();
+                self.settings.save();
+                self.hold_global();
+                self.toast("Raccourcis d'origine rétablis");
+            }
+        });
+        group(ui, "Tes touches", |ui| {
+            Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for s in self.settings.keys.list.clone() {
+                    let choosing = self.choosing == Some(s.action);
+                    match shortcuts::row(ui, &s, choosing, on) {
+                        Some(Click::Change) => {
+                            self.choosing = (!choosing).then_some(s.action);
+                            self.hold_global();
+                        }
+                        Some(Click::Remove) => self.set_shortcut(s.action, None),
+                        Some(Click::Everywhere) => self.set_everywhere(&s),
+                        None => {}
+                    }
+                }
+                shortcuts::fixed_row(ui, "Paroles en plein écran (paroles ouvertes)", "F11");
+                shortcuts::fixed_row(ui, "Fermer les paroles", "Échap");
+            });
+        });
     }
 
     fn set_shortcut(&mut self, action: Action, keys: Option<Combo>) {
@@ -5667,7 +5677,7 @@ impl PotifyApp {
     /// While new keys are chosen, a key press goes to them and nowhere else.
     fn choose_shortcut(&mut self, ctx: &egui::Context) {
         let Some(action) = self.choosing else { return };
-        if self.route != Route::Settings || self.lyrics_full || self.dialog.is_some() || !ctx.input(|i| i.focused) {
+        if self.route != Route::Settings || self.settings_tab != Tab::Shortcuts || self.lyrics_full || self.dialog.is_some() || !ctx.input(|i| i.focused) {
             self.choosing = None;
             self.hold_global();
             return;
@@ -5751,75 +5761,59 @@ impl PotifyApp {
 
     /// The Settings page's "Apparence": the cover's colours, presets, any accent and background.
     fn appearance_settings(&mut self, ui: &mut Ui) {
-        settings_section(ui, "Apparence");
+        use super::theme::{DEFAULT_ACCENT, DEFAULT_BACKGROUND, PRESETS};
         let mut changed = false;
-        let mut cover = self.settings.cover_theme;
-        if setting_row(ui, "Couleurs selon la pochette", TEXT, "Les couleurs suivent la pochette du titre en cours. Sans musique, ton thème ci-dessous est utilisé.", |ui| switch(ui, &mut cover, true).changed()) {
-            self.settings.cover_theme = cover;
-            changed = true;
-        }
-        let mut tint = self.settings.cover_background;
-        if setting_row(ui, "Teinter aussi le fond", if cover { TEXT } else { DIM }, "Le fond prend une teinte très sombre de la pochette, pas seulement les boutons.", |ui| switch(ui, &mut tint, cover).changed()) {
-            self.settings.cover_background = tint;
-            changed = true;
-        }
-        let mut compact = self.settings.compact;
-        if setting_row(ui, "Listes de titres compactes", TEXT, "Des lignes plus serrées, sans pochette, avec les artistes à côté du titre : environ deux fois plus de titres à l'écran.", |ui| switch(ui, &mut compact, true).changed()) {
-            self.settings.compact = compact;
-            changed = true;
-        }
+        ui.add_space(14.0);
+        let s = &self.settings;
+        let theme = PRESETS.iter().find(|p| p.accent == s.accent && p.background == s.background);
+        let (name, hint) = match theme {
+            _ if s.cover_theme => ("Pochette", "Les couleurs suivent la chanson en cours."),
+            Some(p) => (p.name, "Ton thème en ce moment."),
+            None => ("Personnalisé", "Tes propres couleurs."),
+        };
+        preview(ui, Look { name, hint, compact: s.compact, backdrop: s.backdrop, glass: s.glass });
 
-        ui.add_space(4.0);
-        ui.label(RichText::new("Effets").size(15.0).color(TEXT));
-        ui.add_space(6.0);
-        let mut backdrop = self.settings.backdrop;
-        if setting_row(ui, "Fond flou de la pochette", TEXT, "La pochette du titre en cours, très floue, derrière la fenêtre. Calculée une seule fois par chanson.", |ui| switch(ui, &mut backdrop, true).changed()) {
-            self.settings.backdrop = backdrop;
-            changed = true;
-        }
-        let mut glass = self.settings.glass;
-        if setting_row(ui, "Effet verre", if backdrop { TEXT } else { DIM }, "Les panneaux laissent voir le fond flou, avec un bord lumineux.", |ui| switch(ui, &mut glass, backdrop).changed()) {
-            self.settings.glass = glass;
-            changed = true;
-        }
-        let mut motion = self.settings.motion;
-        if setting_row(ui, "Petites animations", TEXT, "La pochette grossit au survol, glisse vers la suivante au changement de chanson, et un cœur s'envole quand tu likes.", |ui| switch(ui, &mut motion, true).changed()) {
-            self.settings.motion = motion;
-            changed = true;
-        }
-
-        ui.add_space(4.0);
-        ui.label(RichText::new("Thèmes").size(15.0).color(TEXT));
-        ui.add_space(6.0);
+        heading(ui, "Thèmes");
         if let Some(p) = super::palettes::view(ui, self.settings.accent, self.settings.background, self.settings.motion) {
             self.settings.accent = p.accent;
             self.settings.background = p.background;
             changed = true;
         }
-        ui.add_space(14.0);
 
-        let mut accent = self.settings.accent;
-        if setting_row(ui, "Couleur d'accent", TEXT, "Boutons Lecture, titre en cours, interrupteurs, cœurs.", |ui| {
-            egui::color_picker::color_edit_button_srgb(ui, &mut accent).on_hover_text("Choisir une couleur").changed()
-        }) {
-            self.settings.accent = accent;
-            changed = true;
-        }
-        let mut background = self.settings.background;
-        if setting_row(ui, "Couleur du fond", TEXT, "Les fonds trop clairs sont assombris pour que le texte reste lisible.", |ui| {
-            egui::color_picker::color_edit_button_srgb(ui, &mut background).on_hover_text("Choisir une couleur").changed()
-        }) {
-            self.settings.background = super::theme::clamp_background(background);
-            changed = true;
-        }
-        let is_default = self.settings.accent == super::theme::DEFAULT_ACCENT && self.settings.background == super::theme::DEFAULT_BACKGROUND;
-        if setting_row(ui, "Thème d'origine", TEXT, "Le vert et le noir de MoodWave.", |ui| {
-            ui.add_enabled(!is_default, egui::Button::new(RichText::new("Réinitialiser").color(TEXT).strong()).fill(elevated()).corner_radius(16).min_size(vec2(0.0, 34.0))).clicked()
-        }) {
-            self.settings.accent = super::theme::DEFAULT_ACCENT;
-            self.settings.background = super::theme::DEFAULT_BACKGROUND;
-            changed = true;
-        }
+        let swatch = |ui: &mut Ui, color: &mut [u8; 3]| {
+            ui.spacing_mut().interact_size = vec2(56.0, 30.0);
+            // An edge: a black one is seen on a dark card.
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(70));
+            egui::color_picker::color_edit_button_srgb(ui, color).on_hover_text("Choisir une couleur").changed()
+        };
+        group(ui, "Couleurs", |ui| {
+            changed |= Line::new(Icon::Picture, "Couleurs selon la pochette", "Les couleurs suivent la pochette du titre en cours. Sans musique, ton thème est utilisé.").toggle(ui, &mut self.settings.cover_theme);
+            let cover = self.settings.cover_theme;
+            changed |= Line::new(Icon::Drop, "Teinter aussi le fond", "Le fond prend une teinte très sombre de la pochette, pas seulement les boutons.").enabled(cover).toggle(ui, &mut self.settings.cover_background);
+            changed |= Line::new(Icon::Palette, "Couleur d'accent", "Boutons Lecture, titre en cours, interrupteurs, cœurs.").with(ui, |ui| swatch(ui, &mut self.settings.accent));
+            let mut background = self.settings.background;
+            if Line::new(Icon::Drop, "Couleur du fond", "Les fonds trop clairs sont assombris pour que le texte reste lisible.").with(ui, |ui| swatch(ui, &mut background)) {
+                self.settings.background = super::theme::clamp_background(background);
+                changed = true;
+            }
+            let is_default = self.settings.accent == DEFAULT_ACCENT && self.settings.background == DEFAULT_BACKGROUND;
+            if Line::new(Icon::Refresh, "Thème d'origine", "Le vert et le noir de MoodWave.").with(ui, |ui| button(ui, "Réinitialiser", false, !is_default).clicked()) {
+                self.settings.accent = DEFAULT_ACCENT;
+                self.settings.background = DEFAULT_BACKGROUND;
+                changed = true;
+            }
+        });
+
+        group(ui, "Effets", |ui| {
+            changed |= Line::new(Icon::Picture, "Fond flou de la pochette", "La pochette du titre en cours, très floue, derrière la fenêtre. Calculée une seule fois par chanson.").toggle(ui, &mut self.settings.backdrop);
+            let backdrop = self.settings.backdrop;
+            changed |= Line::new(Icon::Layers, "Effet verre", "Les panneaux laissent voir le fond flou, avec un bord lumineux.").enabled(backdrop).toggle(ui, &mut self.settings.glass);
+            changed |= Line::new(Icon::Sparkle, "Petites animations", "La pochette grossit au survol, glisse vers la suivante au changement de chanson, et un cœur s'envole quand tu likes.").toggle(ui, &mut self.settings.motion);
+        });
+
+        group(ui, "Affichage", |ui| {
+            changed |= Line::new(Icon::Queue, "Listes de titres compactes", "Des lignes plus serrées, sans pochette, avec les artistes à côté du titre : environ deux fois plus de titres à l'écran.").toggle(ui, &mut self.settings.compact);
+        });
         if changed {
             self.settings.save();
         }
@@ -5829,7 +5823,14 @@ impl PotifyApp {
 impl PotifyApp {
     /// Settings → Égaliseur: the presets and the bands.
     fn equalizer_settings(&mut self, ui: &mut Ui) {
-        settings_section(ui, "Égaliseur");
+        // It works in Spotify's page.
+        if self.with_sounds() {
+            group(ui, "Égaliseur", |ui| {
+                Line::new(Icon::Sliders, "Seulement avec Spotify", "Le son de SoundCloud passe par le lecteur de SoundCloud, que MoodWave ne peut pas régler.").with(ui, |_| {});
+            });
+            return;
+        }
+        heading(ui, "Égaliseur");
         let before = self.settings.equalizer;
         let released = equalizer::view(ui, &mut self.settings.equalizer);
         if self.settings.equalizer != before {
@@ -5865,35 +5866,6 @@ impl PotifyApp {
     }
 }
 
-fn settings_section(ui: &mut Ui, text: &str) {
-    ui.add_space(28.0);
-    ui.label(RichText::new(text).font(wide(16.0)).color(TEXT));
-    ui.add_space(6.0);
-}
-
-/// A line of the Settings page: a label and its explanation on the left, `control` on the right.
-/// Answers what `control` answers.
-fn setting_row(ui: &mut Ui, label: &str, color: Color32, hint: &str, control: impl FnOnce(&mut Ui) -> bool) -> bool {
-    // Laid out by hand: the control stays inside what can be seen, whatever the page's width.
-    let top = ui.cursor().min;
-    let visible = ui.clip_rect().right() - top.x - 32.0;
-    let w = ui.available_width().min(visible).clamp(320.0, 720.0);
-    let control_w = 220.0;
-    let text_w = (w - control_w - 24.0).max(160.0);
-    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, vec2(text_w, 400.0))).layout(Layout::top_down(Align::Min)));
-    text.label(RichText::new(label).size(15.0).color(color));
-    if !hint.is_empty() {
-        text.label(RichText::new(hint).size(13.0).color(SUBDUED));
-    }
-    let h = text.min_rect().height().max(40.0);
-    let control_rect = Rect::from_min_size(pos2(top.x + w - control_w, top.y), vec2(control_w, h));
-    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(control_rect).layout(Layout::right_to_left(Align::Center)));
-    let out = control(&mut c);
-    ui.allocate_rect(Rect::from_min_size(top, vec2(w, h.max(c.min_rect().height()))), Sense::hover());
-    ui.add_space(12.0);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5926,11 +5898,10 @@ mod tests {
                                     Frame::new().inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 24 }).show(ui, |ui| {
                                         Frame::new().inner_margin(Margin { left: 32, right: 32, top: 28, bottom: 0 }).show(ui, |ui| {
                                             let clip = ui.clip_rect();
-                                            let mut on = false;
-                                            setting_row(ui, "Un réglage", TEXT, "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.", |ui| {
-                                                let r = switch(ui, &mut on, true);
-                                                rects.push((r.rect, clip));
-                                                false
+                                            group(ui, "Un titre", |ui| {
+                                                Line::new(Icon::Trash, "Un réglage", "Oublie les pages, pochettes et paroles gardées en mémoire. Elles se rechargent quand tu les rouvres.").with(ui, |ui| {
+                                                    rects.push((button(ui, "Un bouton assez long", false, true).rect, clip));
+                                                });
                                             });
                                         });
                                     });
