@@ -345,8 +345,14 @@ impl Bridge {
 
     /// Closes the browser Potify started (when Potify quits).
     pub fn shutdown(&self) {
-        self.stats.lock().unwrap().stop(crate::spotify::now_ms());
         self.soundcloud.shutdown();
+        self.shutdown_spotify();
+    }
+
+    /// Closes Spotify's player only.
+    pub fn shutdown_spotify(&self) {
+        self.stats.lock().unwrap().stop(crate::spotify::now_ms());
+        self.ready.store(false, Ordering::Relaxed);
         *self.cdp.lock().unwrap() = None;
         *self.browser.lock().unwrap() = None;
     }
@@ -672,7 +678,10 @@ impl Bridge {
                 self.leave_soundcloud();
             } else if method == "volume.set" {
                 // One volume for both.
-                let _ = self.soundcloud.call(method, &args);
+                let r = self.soundcloud.call(method, &args);
+                if !self.is_ready() {
+                    return r;
+                }
             } else if method.starts_with("player.") || method.starts_with("queue.") {
                 return self.soundcloud.call(method, &args);
             }

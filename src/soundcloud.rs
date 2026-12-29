@@ -594,6 +594,18 @@ mod tests {
         wait("titre précédent", &|s| !s.is_paused && s.item.as_ref().is_some_and(|i| i.uri == first));
         assert!(sc.leave());
         assert!(sc.page.lock().unwrap().is_none());
+
+        // Through the bridge, as the interface does, with Spotify's player never started.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let bridge = crate::bridge::Bridge::new(tx, || {});
+        bridge.play_soundcloud(&track, 0.5).unwrap();
+        assert!(!bridge.is_paused());
+        bridge.call("volume.set", json!({"level": 0.2})).unwrap();
+        bridge.call("player.pause", json!({})).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        assert!(bridge.is_paused() && bridge.state().is_some_and(|s| s.item.is_some()));
+        println!("sans Spotify : ok");
+        bridge.shutdown();
         thread::sleep(Duration::from_secs(4));
     }
 }
