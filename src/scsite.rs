@@ -395,6 +395,30 @@ mod tests {
         weigh("juste après cette recherche");
         thread::sleep(Duration::from_secs(12));
         weigh("douze secondes plus tard");
+        {
+            let c = a.site.opened().unwrap();
+            let port = a.site.page.lock().unwrap().as_ref().unwrap().browser.port;
+            let list: Value = ureq::get(format!("http://127.0.0.1:{port}/json/list")).call().unwrap().body_mut().read_json().unwrap();
+            for t in list.as_array().unwrap() {
+                println!("cible : {} {}", t["type"], t["url"]);
+            }
+            println!("cible : {:?}", Site::evaluate(&c, "navigator.serviceWorker.getRegistrations().then(l => l.map(r => r.scope + ' ' + (r.active || {}).scriptURL + ' ' + (r.active || {}).state).join())"));
+            println!("cible : {:?}", Site::evaluate(&c, "performance.getEntriesByType('resource').map(r => r.name.split('?')[0] + ' ' + r.decodedBodySize).join('  ')"));
+            let _ = c.send("Performance.enable", json!({}));
+            println!("cible : {}", c.send("Performance.getMetrics", json!({})).unwrap());
+        }
+        a.site.close();
+        // The same with nothing of SoundCloud in it.
+        let b = Browser::start_page(BLANK, "soundcloud-site-nu").unwrap();
+        b.page_target(BLANK).unwrap();
+        thread::sleep(Duration::from_secs(5));
+        weigh("page nue, autre profil");
+        drop(b);
+        let b = Browser::start_page(BLANK, "soundcloud-site").unwrap();
+        b.page_target(BLANK).unwrap();
+        thread::sleep(Duration::from_secs(5));
+        weigh("page nue, profil du site");
+        drop(b);
         a.search("daft punk").unwrap();
         let page = Site::evaluate(&a.site.opened().unwrap(), "location.href").unwrap();
         println!("page : {page}");
