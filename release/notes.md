@@ -1,6 +1,11 @@
-## MoodWave 0.6.6
+## MoodWave 0.6.7
 
-### Réglages
+### SoundCloud
+- **Ta musique SoundCloud sur ton profil Discord** : le titre, l'artiste, la pochette et un bouton pour l'écouter, quand l'appli Discord est ouverte sur le même PC. Activé au départ, à couper dans Réglages → Général. Spotify s'affiche déjà depuis Discord : rien ne change pour lui.
+
+### Déjà dans la 0.6.6
+
+#### Réglages
 - **Le son mono est maintenant avec l'égaliseur** : dans Réglages → Égaliseur, tout en haut, au lieu de l'onglet Lecture. Ton choix est gardé. Il marche toujours avec Spotify et avec SoundCloud.
 
 ### Déjà dans la 0.6.5
