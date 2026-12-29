@@ -1,6 +1,14 @@
-## MoodWave 0.5.5
+## MoodWave 0.5.6
 
-### Réglages
+### De nouveaux Réglages
+- **Cinq onglets** à la place de la longue page : Apparence, Lecture, Égaliseur, Raccourcis et Général.
+- **Un aperçu de ton thème** en haut d'Apparence : un petit MoodWave dessiné, qui montre tout de suite tes couleurs, le fond flou, l'effet verre et les listes compactes.
+- **Des cartes avec des icônes**, dans la couleur de ton thème. Un clic n'importe où sur une ligne active ou désactive l'option.
+- Tous les réglages d'avant sont là, et la page ne prend pas plus de mémoire.
+
+### Déjà dans la 0.5.5
+
+#### Réglages
 - **Un cadre autour de l'égaliseur** : les six barres sont sur le même cadre arrondi que les thèmes.
 
 ### Déjà dans la 0.5.4
