@@ -1,0 +1,51 @@
+# Starts MoodWave on a Windows without the Visual C++ Redistributable (test branch only).
+name: Lancement
+on:
+  push:
+    branches: ['essai/**']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: "0.6.1", url: "https://github.com/clovisjm08-gif/Potify/releases/download/v0.6.1/MoodWave-Setup.exe" }
+          - { nom: "corrigee", url: "https://github.com/clovisjm08-gif/Potify/releases/download/test-test-sans-vcruntime/MoodWave-Setup.exe" }
+    name: ${{ matrix.nom }}
+    timeout-minutes: 8
+    steps:
+      - name: Install and start
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing "${{ matrix.url }}" -OutFile setup.exe
+          Get-FileHash setup.exe | Format-List
+          # A new Windows: no Visual C++ DLL, and nothing else in the PATH.
+          Get-ChildItem C:\Windows\System32 -File | Where-Object Name -match '^(vcruntime|msvcp|concrt|vccorlib)\d+' | ForEach-Object {
+            takeown /f $_.FullName | Out-Null; icacls $_.FullName /grant "*S-1-5-32-544:F" | Out-Null
+            Rename-Item $_.FullName ($_.Name + '.off'); "masquee : $($_.Name)" }
+          "reste : " + (Test-Path C:\Windows\System32\vcruntime140.dll)
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+          $s = Start-Process .\setup.exe -ArgumentList '/S' -PassThru -Wait
+          "installateur : code $($s.ExitCode)"
+          $exe = Get-ChildItem $env:LOCALAPPDATA -Recurse -Filter MoodWave.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          "installe : $($exe.FullName)"
+          $p = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+          $null = $p.Handle
+          Start-Sleep 25
+          $p.Refresh()
+          if ($p.HasExited) { "ETAT : arrete, code $($p.ExitCode) (0x{0:X8})" -f $p.ExitCode } else { "ETAT : ouvert, fenetre '$($p.MainWindowTitle)'" }
+          Get-Process | Where-Object MainWindowTitle | ForEach-Object { "fenetre : $($_.ProcessName) '$($_.MainWindowTitle)'" }
+          if (-not $p.HasExited) { "vc charge : " + (($p.Modules.ModuleName | Where-Object { $_ -match 'vcruntime|msvcp' }) -join ',') }
+          Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Measure-Object | ForEach-Object { "webview2 : $($_.Count)" }
+          Get-ChildItem "$env:APPDATA\PotifyDesktop","$env:LOCALAPPDATA\PotifyDesktop" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName -Tail 60 }
+          Get-WinEvent -LogName Application -MaxEvents 40 -ErrorAction SilentlyContinue | Where-Object Message -match 'MoodWave' | ForEach-Object { $_.Message }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object Drawing.Bitmap $b.Width,$b.Height
+          [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size)
+          $i.Save("$PWD\e.png")
+          $t = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\e.png"))
+          for ($k=0; $k -lt $t.Length; $k+=8000) { "SHOT " + $t.Substring($k, [Math]::Min(8000,$t.Length-$k)) }
