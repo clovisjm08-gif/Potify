@@ -1859,10 +1859,14 @@ impl PotifyApp {
         }
     }
 
-    /// Off -> the song -> the list -> off. Shown at once and said in words: a second click before
-    /// the page answered goes on from the first, and the two loops are not mistaken for each other.
+    /// The keyboard's: off -> the song -> the list -> off.
     fn cycle_repeat(&mut self) {
-        let next = self.repeat().after_click();
+        self.set_repeat(self.repeat().after_click());
+    }
+
+    /// Shown at once and said in words: a second click before the page answered goes on from the
+    /// first, and the two loops are not mistaken for each other.
+    fn set_repeat(&mut self, next: Repeat) {
         self.repeat_choice = Some((next, Instant::now()));
         self.ctx.request_repaint_after(EXPECT_FOR);
         self.command("player.setRepeat", json!({"mode": next.mode()}));
@@ -4423,7 +4427,7 @@ impl PotifyApp {
         cui.add_space(((full.height() - 58.0) / 2.0).max(0.0));
         cui.add_enabled_ui(ready, |ui| {
             ui.horizontal(|ui| {
-                let row_w = 5.0 * 40.0 + 24.0;
+                let row_w = 6.0 * 40.0 + 24.0;
                 ui.add_space((center_w - row_w) / 2.0);
                 self.shuffle_button(ui, 18.0);
                 if icon_button(ui, Icon::Prev, 18.0, false, "Précédent").clicked() {
@@ -4436,14 +4440,16 @@ impl PotifyApp {
                 if icon_button(ui, Icon::Next, 18.0, false, "Suivant").clicked() {
                     self.skip(true);
                 }
+                // One button for each loop; turning one on turns the other off.
                 let repeat = self.repeat();
-                let (icon, tip) = match repeat {
-                    Repeat::Off => (Icon::Repeat, "Répéter le titre en boucle"),
-                    Repeat::Track => (Icon::RepeatOne, "Ce titre tourne en boucle (clic : répéter toute la liste)"),
-                    Repeat::Context => (Icon::Repeat, "Toute la liste tourne en boucle (clic : désactiver)"),
-                };
-                if icon_button(ui, icon, 18.0, repeat != Repeat::Off, tip).clicked() {
-                    self.cycle_repeat();
+                for (icon, mode, off, on) in [
+                    (Icon::Repeat, Repeat::Context, "Répéter toute la liste", "Toute la liste tourne en boucle (clic : désactiver)"),
+                    (Icon::RepeatOne, Repeat::Track, "Répéter ce titre", "Ce titre tourne en boucle (clic : désactiver)"),
+                ] {
+                    let active = repeat == mode;
+                    if icon_button(ui, icon, 18.0, active, if active { on } else { off }).clicked() {
+                        self.set_repeat(if active { Repeat::Off } else { mode });
+                    }
                 }
             });
             ui.horizontal(|ui| {

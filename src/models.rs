@@ -277,7 +277,7 @@ impl Repeat {
         }
     }
 
-    /// What a click on the repeat button gives: the song first (what "en boucle" means to most),
+    /// What the repeat shortcut gives: the song first (what "en boucle" means to most),
     /// then the whole list, then off.
     pub fn after_click(self) -> Repeat {
         match self {
@@ -736,7 +736,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn repeat_button_loops_the_song_first() {
+    fn repeat_shortcut_loops_the_song_first() {
         let mut r = Repeat::Off;
         let modes: Vec<i64> = (0..3).map(|_| { r = r.after_click(); r.mode() }).collect();
         assert_eq!(modes, [2, 1, 0]);
