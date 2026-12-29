@@ -1,6 +1,14 @@
-## MoodWave 0.6.4
+## MoodWave 0.6.5
 
 ### Playlists
+- **Un bouton « + » dans la recherche** : à côté de chaque titre trouvé, il ouvre la liste de tes playlists. Un clic sur l'une d'elles, et le titre y est ajouté. Avec Spotify comme avec SoundCloud.
+
+### SoundCloud
+- **Ajouter à une playlist et liker** : quand SoundCloud veut vérifier que tu es bien une personne, MoodWave montre maintenant sa fenêtre. Tu réponds, et l'ajout se termine tout seul. Avant, il échouait.
+
+### Déjà dans la 0.6.4
+
+#### Playlists
 - **Ajouter à la playlist en cours** : pendant qu'une de tes playlists joue, survole un titre ailleurs dans MoodWave et clique sur le bouton à gauche de la coche. Il l'ajoute sans passer par la liste de tes playlists, et pas deux fois. Il est aussi dans le clic droit, et dans la barre de lecture quand le titre qui passe n'est pas dans la playlist.
 
 ### Déjà dans la 0.6.3
