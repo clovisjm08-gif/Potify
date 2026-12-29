@@ -4672,7 +4672,7 @@ impl PotifyApp {
             step(ui, "3. Recopie ici les deux codes que SoundCloud te donne :");
             ui.add_space(4.0);
             for (k, (hint, value)) in [("Client ID", &mut self.sound_key.0), ("Client Secret", &mut self.sound_key.1)].into_iter().enumerate() {
-                Frame::new().fill(elevated()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                Frame::new().fill(bg()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(value)
                             .id(egui::Id::unique(("soundcloud-key", k)))
