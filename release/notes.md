@@ -1,22 +1,27 @@
-## MoodWave 0.6.1
+## MoodWave 0.6.2
 
-### Rechercher
+### Windows
+- **Plus besoin d'installer un composant de Microsoft** : sur un Windows neuf, il s'arrêtait avec le message « VCRUNTIME140.dll est introuvable ». Ce composant est maintenant dans MoodWave.
+
+### Déjà dans la 0.6.1
+
+#### Rechercher
 - **Une grande barre de recherche** en haut de la page. Une croix efface le texte, et `Entrée` cherche tout de suite. Quand tu descends dans les résultats, elle passe en haut de la fenêtre.
 - **Une vraie page avant même de chercher** : tes dernières recherches, et douze ambiances à explorer (Rap français, Chill, Sport, Soirée…).
 - **Le meilleur résultat en grand**, et des boutons pour ne voir que les titres, les artistes, les albums ou les playlists.
 
-### Playlists
+#### Playlists
 - **Chercher dans une playlist** : la loupe à côté de « Trier » trouve un titre, un artiste ou un album.
 - **Trier** par titre, artiste, album, date d'ajout ou durée, avec le bouton « Trier » ou un clic sur une colonne. La musique suit l'ordre affiché.
 - **Aller au titre en cours** : un bouton apparaît en haut quand tu descends dans la playlist qui joue.
 
-### Minuterie
+#### Minuterie
 - **La lune, en bas à droite** : la musique s'arrête toute seule dans 15 minutes, 30 minutes, jusqu'à 2 heures, ou à la fin du titre. Elle marche aussi fenêtre cachée.
 
-### Statistiques
+#### Statistiques
 - **Un graphique jour par jour**, le temps d'écoute, le nombre d'écoutes, de titres et d'artistes différents.
 
-### Interface
+#### Interface
 - **Menus, messages et fenêtres redessinés**, avec des icônes, dans le style des Réglages.
 - **Barre de lecture** : le temps s'affiche au-dessus de la barre quand tu la survoles, et un clic sur la durée montre le temps restant. La file d'attente montre la durée des titres.
 - **Le titre en cours dans la barre des tâches** : la fenêtre porte le nom de la chanson.

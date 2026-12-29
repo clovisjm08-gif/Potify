@@ -43,6 +43,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
+      # It must start on a new Windows, without the Visual C++ Redistributable (.cargo/config.toml).
+      - name: No Visual C++ DLL
+        shell: pwsh
+        run: |
+          $exe = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD\target\release\potify-desktop.exe"))
+          $dlls = [regex]::Matches($exe, '(?i)(vcruntime|msvcp)\d+\w*\.dll') | ForEach-Object Value | Sort-Object -Unique
+          if ($dlls) { Write-Error "MoodWave.exe a besoin de : $($dlls -join ', ')"; exit 1 }
       - name: Zip
         shell: pwsh
         run: |
