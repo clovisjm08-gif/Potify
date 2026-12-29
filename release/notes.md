@@ -1,6 +1,11 @@
-## MoodWave 0.5.4
+## MoodWave 0.5.5
 
 ### Réglages
+- **Un cadre autour de l'égaliseur** : les six barres sont sur le même cadre arrondi que les thèmes.
+
+### Déjà dans la 0.5.4
+
+#### Réglages
 - **Les thèmes en flaques** : dans Réglages → Apparence, chaque thème est maintenant une flaque de ses deux couleurs, qui grossit et tourne doucement sous la souris. Les neuf thèmes et leurs couleurs ne changent pas, et rien ne bouge quand la souris est ailleurs ou que « Petites animations » est désactivé.
 
 ### Déjà dans la 0.5.3

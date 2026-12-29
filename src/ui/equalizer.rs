@@ -59,13 +59,17 @@ pub fn view(ui: &mut Ui, gains: &mut Gains) -> bool {
         });
     });
     ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (name, gain) in BANDS.iter().zip(gains.iter_mut()) {
-            save |= band(ui, name, gain, width / BANDS.len() as f32);
-        }
+    // On a card, as the themes.
+    let margin = 12.0;
+    eframe::egui::Frame::new().fill(card_fill()).corner_radius(14).inner_margin(margin).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (name, gain) in BANDS.iter().zip(gains.iter_mut()) {
+                save |= band(ui, name, gain, (width - 2.0 * margin) / BANDS.len() as f32);
+            }
+        });
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.label(eframe::egui::RichText::new("Double-clic sur un curseur pour le remettre à 0. L'égaliseur agit sur la musique jouée sur ce PC.").size(13.0).color(SUBDUED));
     save
 }
