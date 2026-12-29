@@ -105,8 +105,9 @@ pub struct Summary {
 }
 
 impl Stats {
-    pub fn load() -> Stats {
-        let path = crate::cdp::data_dir().join("stats.json");
+    /// Spotify's, or SoundCloud's, counted apart.
+    pub fn load(soundcloud: bool) -> Stats {
+        let path = crate::cdp::data_dir().join(if soundcloud { "stats-soundcloud.json" } else { "stats.json" });
         let mut s = match std::fs::read_to_string(&path) {
             Ok(t) => match serde_json::from_str::<Value>(&t) {
                 Ok(v) => Stats::from_json(&v),
@@ -126,7 +127,7 @@ impl Stats {
     /// The player's state at `now`: what played since the last one is counted.
     pub fn observe(&mut self, state: &PlayerState, now: i64) {
         self.settle(now);
-        let item = state.item.as_ref().filter(|i| !i.is_ad && (i.uri.starts_with("spotify:track:") || i.uri.starts_with("spotify:local:")));
+        let item = state.item.as_ref().filter(|i| !i.is_ad && (crate::models::is_song(&i.uri) || i.uri.starts_with("spotify:local:")));
         let Some(item) = item else {
             self.live = None;
             self.save(now);

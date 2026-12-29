@@ -63,11 +63,15 @@ pub enum PageEvent {
     Queue(Queue),
     /// The page went away (reload, sign-out) or the browser closed.
     Gone(String),
+    /// SoundCloud's list could not go on.
+    Stopped(String),
     /// The browser has no Widevine: Spotify cannot play any song in it.
     NoDrm,
     /// The sound cannot go through the equalizer: nothing is heard until the page is reloaded.
     EqualizerBlocked,
 }
+
+type Known = Box<dyn Fn(&str) -> Option<models::NowPlaying> + Send + Sync>;
 
 pub struct Bridge {
     cdp: Mutex<Option<Arc<Cdp>>>,
@@ -98,6 +102,10 @@ pub struct Bridge {
     next_purge: Mutex<Option<Instant>>,
     /// The listening statistics, fed with each state.
     pub stats: Mutex<crate::stats::Stats>,
+    /// SoundCloud's player: while it is active, the player commands and the state are its own.
+    pub soundcloud: Arc<crate::soundcloud::SoundCloud>,
+    /// A SoundCloud song read before, from its uri.
+    pub known: std::sync::OnceLock<Known>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -121,9 +129,32 @@ impl Bridge {
             last_state: Mutex::new(String::new()),
             state: Mutex::new(None),
             command_status: Mutex::new(None),
-            stats: Mutex::new(crate::stats::Stats::load()),
+            stats: Mutex::new(crate::stats::Stats::load(false)),
+            soundcloud: Arc::default(),
+            known: Default::default(),
             events,
             notify: Box::new(notify),
+        });
+        let weak = Arc::downgrade(&bridge);
+        bridge.soundcloud.listen(move |news| {
+            let Some(b) = weak.upgrade() else { return };
+            match news {
+                crate::soundcloud::News::State(s) => {
+                    b.paused.store(s.is_paused, Ordering::Relaxed);
+                    #[cfg(windows)]
+                    crate::keys::show(&s);
+                    // Counted when it is the account's (a link's songs have no uri of their own).
+                    if s.item.as_ref().is_some_and(|i| i.uri.starts_with("soundcloud:")) {
+                        b.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
+                    }
+                    b.emit(PageEvent::State(s));
+                }
+                crate::soundcloud::News::Queue(q) => b.emit(PageEvent::Queue(q)),
+                crate::soundcloud::News::Stopped(e) => {
+                    b.show_spotify();
+                    b.emit(PageEvent::Stopped(e));
+                }
+            }
         });
         // The player's memory follows Potify's window, on a thread of its own: a hidden window
         // gets no frames from eframe.
@@ -150,7 +181,7 @@ impl Bridge {
         // Potify on screen (the music plays the same, tested).
         let mode = if !self.is_ready() || self.window_shown.load(Ordering::Relaxed) {
             HostMode::Normal
-        } else if away && self.is_paused() && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
+        } else if away && (self.is_paused() || self.soundcloud.is_active()) && self.activity.lock().unwrap().elapsed() >= SLEEP_AFTER {
             HostMode::Sleep
         } else {
             HostMode::Low
@@ -329,7 +360,14 @@ impl Bridge {
 
     /// Closes the browser Potify started (when Potify quits).
     pub fn shutdown(&self) {
+        self.soundcloud.shutdown();
+        self.shutdown_spotify();
+    }
+
+    /// Closes Spotify's player only.
+    pub fn shutdown_spotify(&self) {
         self.stats.lock().unwrap().stop(crate::spotify::now_ms());
+        self.ready.store(false, Ordering::Relaxed);
         *self.cdp.lock().unwrap() = None;
         *self.browser.lock().unwrap() = None;
     }
@@ -349,25 +387,26 @@ impl Bridge {
         let c = self.cdp()?;
         #[cfg(windows)]
         {
-            let pid = self.browser.lock().unwrap().as_ref().and_then(|b| b.pid);
-            // The window's id, for a browser (Potify's own WebView2 window has none: Win32 alone).
-            let w = c.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
-            let id = &w["windowId"];
+            let (pid, own) = self.browser.lock().unwrap().as_ref().map_or((None, false), |b| (b.pid, b.is_own_window()));
+            // MoodWave's own window is Win32's alone: asked here, the page would move inside it.
+            let w = if own { Value::Null } else { c.send("Browser.getWindowForTarget", json!({})).unwrap_or_default() };
+            let place = |bounds: Value| {
+                if !own {
+                    let _ = c.send("Browser.setWindowBounds", json!({"windowId": w["windowId"], "bounds": bounds}));
+                }
+            };
             // Back to a normal window first: a minimized one would come back minimized, and a
             // position cannot be set on a minimized window.
-            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": "normal"}}));
+            place(json!({"windowState": "normal"}));
             if visible {
                 crate::winhide::show(pid);
                 // The window opens off the screen (cdp::launch): brought onto it.
-                let _ = c.send(
-                    "Browser.setWindowBounds",
-                    json!({"windowId": id, "bounds": {"left": 120, "top": 80, "width": 480, "height": 720}}),
-                );
+                place(json!({"left": 120, "top": 80, "width": 480, "height": 720}));
                 let _ = c.send("Page.bringToFront", json!({}));
                 return Ok(());
             }
             // Off the screen first: even if the window cannot be hidden, it is not in the way.
-            let _ = c.send("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"left": -32000, "top": -32000}}));
+            place(json!({"left": -32000, "top": -32000}));
             if let Some(pid) = pid
                 && crate::winhide::hide(pid)
             {
@@ -531,19 +570,25 @@ impl Bridge {
                         *last = summary;
                     }
                     drop(last);
-                    self.paused.store(s.is_paused, Ordering::Relaxed);
+                    let shown = !self.soundcloud.is_active();
+                    if shown {
+                        self.paused.store(s.is_paused, Ordering::Relaxed);
+                    }
                     if !s.is_paused {
                         *self.activity.lock().unwrap() = Instant::now();
                     }
                     self.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
-                    #[cfg(windows)]
-                    crate::keys::show(&s);
                     *self.state.lock().unwrap() = Some(s.clone());
-                    self.emit(PageEvent::State(s));
+                    // SoundCloud plays: Spotify, paused, is not what is shown.
+                    if shown {
+                        #[cfg(windows)]
+                        crate::keys::show(&s);
+                        self.emit(PageEvent::State(s));
+                    }
                 }
             }
             "queue" => {
-                if msg["queue"].is_object() {
+                if msg["queue"].is_object() && !self.soundcloud.is_active() {
                     self.emit(PageEvent::Queue(models::queue(&msg["queue"])));
                 }
             }
@@ -578,8 +623,11 @@ impl Bridge {
         self.paused.load(Ordering::Relaxed)
     }
 
-    /// The player's last state.
+    /// The player's last state (SoundCloud's while it is active).
     pub fn state(&self) -> Option<PlayerState> {
+        if self.soundcloud.is_active() {
+            return self.soundcloud.state();
+        }
         self.state.lock().unwrap().clone()
     }
 
@@ -600,6 +648,35 @@ impl Bridge {
         }
     }
 
+    /// Plays a SoundCloud link instead of Spotify, which is paused.
+    pub fn play_soundcloud(&self, sound: &crate::soundcloud::Saved, volume: f32) -> Result<(), String> {
+        if !self.soundcloud.is_active() && self.state().is_some_and(|s| !s.is_paused) {
+            self.call("player.pause", json!({}))?;
+        }
+        let r = self.soundcloud.play(sound, volume);
+        if !self.soundcloud.is_active() {
+            self.show_spotify();
+        }
+        r
+    }
+
+    /// Spotify takes over from SoundCloud (nothing when SoundCloud was not active).
+    pub fn leave_soundcloud(&self) {
+        if self.soundcloud.leave() {
+            self.show_spotify();
+        }
+    }
+
+    /// What Spotify's page last said is shown again.
+    fn show_spotify(&self) {
+        let s = self.state().unwrap_or_else(|| PlayerState { is_paused: true, ..Default::default() });
+        self.paused.store(s.is_paused, Ordering::Relaxed);
+        #[cfg(windows)]
+        crate::keys::show(&s);
+        self.emit(PageEvent::State(s));
+        self.emit(PageEvent::Queue(Queue::default()));
+    }
+
     /// Wakes the page if the browser froze it (a hidden page, paused: Edge's sleeping tabs).
     fn wake(&self) {
         if let Ok(c) = self.cdp() {
@@ -612,6 +689,19 @@ impl Bridge {
     }
 
     pub fn call_timeout(&self, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        if self.soundcloud.is_active() {
+            if method == "player.play" {
+                self.leave_soundcloud();
+            } else if method == "volume.set" {
+                // One volume for both.
+                let r = self.soundcloud.call(method, &args, &|u| self.known.get().and_then(|k| k(u)));
+                if !self.is_ready() {
+                    return r;
+                }
+            } else if method.starts_with("player.") || method.starts_with("queue.") {
+                return self.soundcloud.call(method, &args, &|u| self.known.get().and_then(|k| k(u)));
+            }
+        }
         if !self.is_ready() {
             crate::log::log(&format!("commande {method} refusée : lecteur pas prêt"));
             return Err("le lecteur Spotify n'est pas prêt".into());

@@ -52,8 +52,9 @@ fn fail(what: &str, e: impl std::fmt::Display) {
     let _ = std::fs::write(crate::cdp::data_dir().join("webview2-host.log"), format!("{what} : {e}"));
 }
 
-/// Runs the host: `Potify.exe --player-host <port> <profile>`. Returns when its window closes.
-pub fn run(port: u16, profile: std::path::PathBuf) {
+/// Runs the host: `Potify.exe --player-host <port> <profile> [page]`. Returns when its window
+/// closes. `page`: another page than Spotify's (SoundCloud's player or site), whose window is hidden at first.
+pub fn run(port: u16, profile: std::path::PathBuf, page: Option<String>) {
     let event_loop = EventLoopBuilder::<Mode>::with_user_event().build();
     // Potify's orders, on the host's input (nothing more once Potify is gone).
     let proxy = event_loop.create_proxy();
@@ -74,8 +75,9 @@ pub fn run(port: u16, profile: std::path::PathBuf) {
         }
     });
     let window = match WindowBuilder::new()
-        .with_title("MoodWave — lecteur Spotify")
-        .with_inner_size(LogicalSize::new(480.0, 720.0))
+        .with_title(if page.is_some() { "MoodWave — SoundCloud" } else { "MoodWave — lecteur Spotify" })
+        // SoundCloud's site needs a wider one than Spotify's sign-in.
+        .with_inner_size(if page.is_some() { LogicalSize::new(1040.0, 700.0) } else { LogicalSize::new(480.0, 720.0) })
         // Off the screen: Potify hides it at once, and shows it only to sign in.
         .with_position(LogicalPosition::new(-32000.0, -32000.0))
         .with_window_icon(tao::window::Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok())
@@ -105,7 +107,7 @@ IsolateOrigins,site-per-process,BackForwardCache \
          --js-flags=--optimize-for-size"
     );
     let webview = match WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(crate::cdp::WEB_PLAYER)
+        .with_url(page.as_deref().unwrap_or(crate::cdp::WEB_PLAYER))
         .with_autoplay(true)
         .with_additional_browser_args(args)
         // Sign-in with Google, Apple or Facebook opens a window of its own.
@@ -115,6 +117,9 @@ IsolateOrigins,site-per-process,BackForwardCache \
         Ok(v) => v,
         Err(e) => return fail("WebView2 impossible", e),
     };
+    if page.is_some() {
+        window.set_visible(false);
+    }
     // The mixer shows the player's sound as MoodWave, not as WebView2.
     crate::audioname::watch();
     event_loop.run(move |event, _, control_flow| {

@@ -178,6 +178,12 @@ impl Browser {
         self.control.as_mut().is_some_and(|c| writeln!(c, "trim").and_then(|_| c.flush()).is_ok())
     }
 
+    /// The page is in MoodWave's own window (webhost.rs), not in a browser's.
+    #[cfg(windows)]
+    pub fn is_own_window(&self) -> bool {
+        self.control.is_some()
+    }
+
     /// Tells the player host how much memory to hold. False when it has no such input.
     pub fn set_mode(&mut self, mode: HostMode) -> bool {
         use std::io::Write;
@@ -368,7 +374,7 @@ impl Browser {
                 crate::log::log(&format!("profil du navigateur libéré après {} ms", waiting.elapsed().as_millis()));
             }
             let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-            let mut child = launch(&exe, &profile)?;
+            let mut child = launch(&exe, &profile, WEB_PLAYER)?;
             #[cfg(windows)]
             tie_to_potify(&child);
             launches += 1;
@@ -417,7 +423,7 @@ fn start_webview2() -> Result<Browser, String> {
             crate::log::log(&format!("lecteur intégré : nouvel essai ({last})"));
             thread::sleep(Duration::from_secs(2));
         }
-        match start_webview2_once(&exe, &profile) {
+        match start_webview2_once(&exe, &profile, None) {
             Ok(b) => return Ok(b),
             Err(e) => last = e,
         }
@@ -426,13 +432,14 @@ fn start_webview2() -> Result<Browser, String> {
 }
 
 #[cfg(windows)]
-fn start_webview2_once(exe: &Path, profile: &Path) -> Result<Browser, String> {
+fn start_webview2_once(exe: &Path, profile: &Path, page: Option<&str>) -> Result<Browser, String> {
     let _ = std::fs::remove_file(data_dir().join("webview2-host.log"));
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
     let mut child = Command::new(exe)
         .arg(crate::webhost::ARG)
         .arg(port.to_string())
-        .arg(&profile)
+        .arg(profile)
+        .args(page)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -562,7 +569,7 @@ fn browser_command(port: u16, method: &str) -> Option<Value> {
 
 /// Starts the browser on Potify's profile, on the Web Player, on Windows its window off the screen: Potify
 /// puts it away as soon as it can, and nothing shows in between.
-fn launch(exe: &Path, profile: &Path) -> Result<Child, String> {
+fn launch(exe: &Path, profile: &Path, page: &str) -> Result<Child, String> {
     Command::new(exe)
             .arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -578,7 +585,7 @@ fn launch(exe: &Path, profile: &Path) -> Result<Child, String> {
                 "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
             ])
             .args(OFF_SCREEN)
-            .arg(format!("--app={WEB_PLAYER}"))
+            .arg(format!("--app={page}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -586,6 +593,78 @@ fn launch(exe: &Path, profile: &Path) -> Result<Child, String> {
 }
 
 impl Browser {
+    /// A player of its own for `url` (SoundCloud's), next to the Web Player: another process and
+    /// another profile (`name`), closed when dropped.
+    pub fn start_page(url: &str, name: &str) -> Result<Browser, String> {
+        #[cfg(windows)]
+        if std::env::var_os("POTIFY_CHROME").is_none() {
+            #[allow(unused_mut)]
+            let mut exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            // The tests are another program: MoodWave.exe is told to them.
+            #[cfg(test)]
+            if let Some(p) = std::env::var_os("MOODWAVE_EXE") {
+                exe = p.into();
+            }
+            let profile = data_dir().join(format!("{name}-webview2-profile"));
+            // The one just closed may still hold it.
+            let waited = Instant::now();
+            while profile_busy(&profile.join("EBWebView")) && waited.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            match start_webview2_once(&exe, &profile, Some(url)) {
+                Ok(b) => return Ok(b),
+                Err(e) => crate::log::log(&format!("lecteur {name} intégré (WebView2) impossible : {e} ; navigateur à la place")),
+            }
+        }
+        let exe = find_browser().ok_or("aucun navigateur compatible trouvé (Google Chrome ou Microsoft Edge)")?;
+        let profile = data_dir().join(format!("{name}-profile"));
+        let waited = Instant::now();
+        while profile_busy(&profile) && waited.elapsed() < Duration::from_secs(10) {
+            // Left behind by a MoodWave that was killed: closed, its page is an old one.
+            if let Some(port) = running_port(&profile) {
+                browser_command(port, "Browser.close");
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+        let child = launch(&exe, &profile, url)?;
+        #[cfg(windows)]
+        tie_to_potify(&child);
+        let mut b = Browser { port: 0, pid: Some(child.id()), child: Some(child), control: None };
+        let started = Instant::now();
+        loop {
+            if let Some(port) = running_port(&profile) {
+                b.port = port;
+                return Ok(b);
+            }
+            if started.elapsed() > Duration::from_secs(25) {
+                return Err("le navigateur ne répond pas sur le port DevTools".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The DevTools address of the tab that shows `url`.
+    pub fn page_target(&self, url: &str) -> Result<String, String> {
+        let agent = local_agent();
+        let started = Instant::now();
+        loop {
+            let list: Value = agent
+                .get(&format!("http://127.0.0.1:{}/json/list", self.port))
+                .call()
+                .and_then(|mut r| r.body_mut().read_json())
+                .map_err(|e| e.to_string())?;
+            let page = list.as_array().into_iter().flatten().find(|t| t["type"] == "page" && t["url"].as_str().is_some_and(|u| u.starts_with(url)));
+            if let Some(ws) = page.and_then(|p| p["webSocketDebuggerUrl"].as_str()) {
+                return Ok(ws.to_owned());
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err("la page du lecteur ne s'ouvre pas".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// The DevTools address of the Web Player tab (opened when there is none).
     pub fn web_player_target(&self) -> Result<String, String> {
         let agent = local_agent();
