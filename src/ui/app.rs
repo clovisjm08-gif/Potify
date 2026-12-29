@@ -93,7 +93,7 @@ type Device = (String, String, String, bool, bool);
 enum Msg {
     Started(Result<(), String>),
     SignedIn(bool, Option<String>),
-    /// The browser came back from SoundCloud's sign-in (false: another one was started).
+    /// The end of a sign-in on SoundCloud's site (false: given up).
     SoundCloudAccount(Result<bool, String>),
     /// The account's name, read after the sign-in is known.
     Name(Option<String>),
@@ -445,9 +445,7 @@ pub struct PotifyApp {
     sound_text: String,
     sound_asked: bool,
     sound_error: Option<String>,
-    /// The SoundCloud account: the key typed (id, secret), a sign-in under way in the browser,
-    /// what went wrong.
-    sound_key: (String, String),
+    /// The SoundCloud account: a sign-in under way on its site, what went wrong.
     sound_signing: bool,
     sound_refused: Option<String>,
     settings: crate::settings::Settings,
@@ -583,7 +581,6 @@ impl PotifyApp {
             sound_text: String::new(),
             sound_asked: false,
             sound_error: None,
-            sound_key: spotify.soundcloud.key(),
             sound_signing: false,
             sound_refused: None,
             settings: crate::settings::Settings::load(),
@@ -980,7 +977,7 @@ impl PotifyApp {
                 Dialog::Logout => {
                     ui.label(RichText::new(if sounds { "Se déconnecter de SoundCloud ?" } else { "Se déconnecter de Spotify ?" }).size(22.0).color(TEXT).strong());
                     ui.add_space(10.0);
-                    ui.label(RichText::new(if sounds { "La musique s'arrête. Ta clé reste ici, pour te reconnecter ou changer de compte." } else { "La musique s'arrête et la page de connexion de Spotify s'ouvre, pour te reconnecter ou changer de compte." }).color(SUBDUED).size(14.0));
+                    ui.label(RichText::new(if sounds { "La musique s'arrête. Tu pourras te reconnecter ou changer de compte." } else { "La musique s'arrête et la page de connexion de Spotify s'ouvre, pour te reconnecter ou changer de compte." }).color(SUBDUED).size(14.0));
                     ui.add_space(20.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let out = ui.add(egui::Button::new(RichText::new("Se déconnecter").color(on_accent()).strong()).fill(accent()).corner_radius(16).min_size(vec2(130.0, 34.0)));
@@ -1294,6 +1291,14 @@ impl PotifyApp {
                         self.user = name;
                     }
                 }
+                // Signed out on SoundCloud's side: back to the page to sign in.
+                Msg::Library(Err(e)) if self.with_sounds() && !self.spotify.soundcloud.is_signed_in() => {
+                    if self.status == Status::Ready {
+                        self.forget_account_pages();
+                        self.enter_soundcloud();
+                        self.toast(e);
+                    }
+                }
                 // A failed reading keeps what is shown (from the last launch).
                 Msg::Home(Err(e)) if matches!(self.home, Some(Load::Ready(_))) => crate::log::log(&format!("accueil : {e}")),
                 Msg::Library(Err(e)) if matches!(self.library, Some(Load::Ready(_))) => crate::log::log(&format!("bibliothèque : {e}")),
@@ -1475,6 +1480,7 @@ impl PotifyApp {
                     match crate::update::restart(&exe) {
                         Ok(()) => {
                             self.spotify.bridge.shutdown();
+                            self.spotify.soundcloud.site.close();
                             std::process::exit(0);
                         }
                         Err(e) => self.update = UpdateState::Failed(format!("{e}. La nouvelle version démarrera au prochain lancement.")),
@@ -2010,6 +2016,7 @@ impl eframe::App for PotifyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.volume.save(Instant::now(), true);
         self.spotify.bridge.shutdown();
+        self.spotify.soundcloud.site.close();
     }
 
     /// Also while the window is minimized or hidden: the player's news, and the taskbar's buttons.
@@ -4553,7 +4560,13 @@ impl PotifyApp {
         });
         self.sound_asked = false;
         self.sound_signing = false;
-        self.spotify.soundcloud.cancel();
+        let spotify = self.spotify.clone();
+        thread::spawn(move || {
+            spotify.soundcloud.cancel();
+            if service == Service::Spotify {
+                spotify.soundcloud.site.close();
+            }
+        });
         self.replay = false;
         *self.last_play.borrow_mut() = None;
         match service {
@@ -4629,73 +4642,33 @@ impl PotifyApp {
         self.ensure_loaded();
     }
 
-    /// Opens SoundCloud's sign-in in the user's browser, with the key typed.
+    /// Shows SoundCloud's site for the user to sign in, and waits for it.
     fn sign_in_soundcloud(&mut self) {
         self.sound_refused = None;
-        let (id, secret) = &self.sound_key;
-        match self.spotify.soundcloud.begin(id, secret) {
-            Ok((url, waiting)) => {
-                crate::log::log("connexion SoundCloud ouverte dans le navigateur");
-                self.sound_signing = true;
-                self.ctx.open_url(egui::OpenUrl::new_tab(url));
-                self.run(move |s| Msg::SoundCloudAccount(s.soundcloud.finish(waiting)));
-            }
-            Err(e) => self.sound_refused = Some(format!("Pas connecté : {e}.")),
-        }
+        self.sound_signing = true;
+        self.run(|s| Msg::SoundCloudAccount(s.soundcloud.sign_in()));
     }
 
-    /// The SoundCloud account: the key SoundCloud asks of an application, then the sign-in.
+    /// The SoundCloud account: the sign-in happens on SoundCloud's own site.
     fn soundcloud_account(&mut self, ui: &mut Ui) {
         Frame::new().fill(card_fill()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(20)).show(ui, |ui| {
             ui.set_width((ui.available_width()).min(720.0));
             ui.label(RichText::new("Connecter ton compte SoundCloud").font(bold(20.0)).color(TEXT));
             ui.add_space(4.0);
-            ui.label(RichText::new("Tes playlists, tes titres likés, la recherche et l'accueil s'affichent alors dans MoodWave, comme avec Spotify.").size(14.0).color(SUBDUED));
-            ui.add_space(12.0);
-            let step = |ui: &mut Ui, t: &str| {
-                ui.label(RichText::new(t).size(14.0).color(TEXT));
-            };
-            step(ui, "1. SoundCloud demande une clé à toi. Il ne la donne qu'avec l'abonnement Artist Pro (payant).");
-            ui.add_space(6.0);
-            if action_button(ui, Icon::Cloud, "Créer la clé sur SoundCloud", true).on_hover_text("https://soundcloud.com/you/apps").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://soundcloud.com/you/apps"));
-            }
-            ui.add_space(10.0);
-            step(ui, "2. Là-bas, dans « Redirect URI », mets exactement cette adresse :");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::scaccount::REDIRECT).monospace().size(13.0).color(TEXT));
-                if ui.button("Copier").clicked() {
-                    ui.ctx().copy_text(crate::scaccount::REDIRECT.into());
-                }
-            });
-            ui.add_space(10.0);
-            step(ui, "3. Recopie ici les deux codes que SoundCloud te donne :");
-            ui.add_space(4.0);
-            for (k, (hint, value)) in [("Client ID", &mut self.sound_key.0), ("Client Secret", &mut self.sound_key.1)].into_iter().enumerate() {
-                Frame::new().fill(bg()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(value)
-                            .id(egui::Id::unique(("soundcloud-key", k)))
-                            .password(k == 1)
-                            .hint_text(RichText::new(hint).color(SUBDUED))
-                            .frame(egui::Frame::NONE)
-                            .desired_width(ui.available_width().min(420.0))
-                            .font(egui::FontId::proportional(14.0)),
-                    );
-                });
-                ui.add_space(6.0);
-            }
-            ui.label(RichText::new("Ils restent sur cet ordinateur.").size(12.0).color(SUBDUED));
-            ui.add_space(10.0);
+            ui.label(RichText::new("Un compte gratuit suffit. Tes playlists, tes titres likés, la recherche et l'accueil s'affichent dans MoodWave, comme avec Spotify.").size(14.0).color(SUBDUED));
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if self.sound_signing {
                     ui.spinner();
-                    ui.label(RichText::new("Termine la connexion dans ton navigateur…").size(14.0).color(TEXT));
+                    ui.label(RichText::new("Connecte-toi dans la fenêtre de SoundCloud : MoodWave continue tout seul ensuite.").size(14.0).color(TEXT));
                     if ui.button("Annuler").clicked() {
-                        self.spotify.soundcloud.cancel();
                         self.sound_signing = false;
+                        self.run(|s| {
+                            s.soundcloud.cancel();
+                            Msg::Toast(String::new())
+                        });
                     }
-                } else if action_button(ui, Icon::Check, "Se connecter", false).clicked() {
+                } else if action_button(ui, Icon::Cloud, "Se connecter à SoundCloud", false).clicked() {
                     self.sign_in_soundcloud();
                 }
             });
@@ -5414,8 +5387,10 @@ impl PotifyApp {
             (self.status, self.route) = (Status::SoundCloud, Route::SoundCloud);
             self.run(|s| {
                 s.bridge.leave_soundcloud();
-                s.soundcloud.sign_out();
-                Msg::Toast("Compte SoundCloud déconnecté".into())
+                match s.soundcloud.sign_out() {
+                    Ok(()) => Msg::Toast("Compte SoundCloud déconnecté".into()),
+                    Err(e) => Msg::Toast(format!("Déconnexion pas terminée : {e}")),
+                }
             });
             return;
         }

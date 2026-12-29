@@ -94,9 +94,10 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   vider le cache, se déconnecter.
 - **Égaliseur** (dans les Réglages) : préréglages et six curseurs, pour la musique jouée sur ce PC.
   « Normal », le réglage par défaut, ne touche pas au son.
-- **SoundCloud** (page dans la barre de gauche) : colle le lien d'un titre, d'une playlist ou d'un artiste, il est lu par le lecteur
-  officiel de SoundCloud, sans compte ni clé, et gardé dans la liste. Le premier écran propose Spotify ou SoundCloud : avec SoundCloud, MoodWave s'ouvre
-  sans compte Spotify (modifiable dans les Réglages).
+- **SoundCloud** : le premier écran propose Spotify ou SoundCloud (à changer dans Réglages → Service de musique). Avec un compte SoundCloud,
+  même gratuit, les pages de MoodWave montrent ses playlists, ses titres likés, la recherche et l'accueil : la connexion se fait sur le site de
+  SoundCloud, ouvert en fond comme le lecteur web de Spotify, et le son sort du lecteur officiel de SoundCloud. Sans compte, la page SoundCloud
+  lit les liens qu'on y colle.
 - **Mini-lecteur** : petite fenêtre toujours au-dessus (pochette, titre, boutons, progression),
   activable par le bouton à côté des paroles ou dans les Réglages.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et

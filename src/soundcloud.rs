@@ -60,6 +60,8 @@ pub struct SoundCloud {
     /// Kept from one list to the next, as Spotify does.
     modes: Mutex<(bool, Repeat)>,
     volume: Mutex<Option<f32>>,
+    /// What to load for a song of the list, when its uri does not say it all.
+    sources: Mutex<std::collections::HashMap<String, String>>,
     on_news: OnceLock<OnNews>,
 }
 
@@ -114,6 +116,10 @@ impl SoundCloud {
         self.modes.lock().unwrap().0 = on;
     }
 
+    pub fn set_sources(&self, s: std::collections::HashMap<String, String>) {
+        *self.sources.lock().unwrap() = s;
+    }
+
     pub fn set_volume(&self, level: f32) {
         *self.volume.lock().unwrap() = Some(level);
     }
@@ -141,7 +147,8 @@ impl SoundCloud {
             *self.state.lock().unwrap() = Some(shown.clone());
             self.tell(News::State(shown));
             self.tell_queue();
-            let source = format!("https://api.soundcloud.com/tracks/{}", crate::models::id_of(&uri));
+            let known = self.sources.lock().unwrap().get(&uri).cloned();
+            let source = known.unwrap_or_else(|| format!("https://api.soundcloud.com/tracks/{}", crate::models::id_of(&uri)));
             let r = self.load(number, &source, start_ms, true);
             if self.asked.load(Ordering::SeqCst) != number {
                 return Ok(());

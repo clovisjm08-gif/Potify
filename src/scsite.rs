@@ -5,10 +5,13 @@
 
 use crate::cdp::{Browser, Cdp};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub const HOME: &str = "https://soundcloud.com/";
+const SIGN_IN: &str = "https://soundcloud.com/signin";
 const API: &str = "https://api-v2.soundcloud.com";
 
 /// What the page does for MoodWave: a request with the site's own identity.
@@ -17,11 +20,13 @@ const ASK: &str = r#"(async (method, path, body) => {
   const id = (h.find(x => x.hydratable === 'apiClient') || { data: {} }).data.id;
   if (!id) return { status: 0, why: 'le site ne se charge pas' };
   const token = (document.cookie.match(/(?:^|; )oauth_token=([^;]+)/) || [])[1];
+  const auth = token ? 'OAuth ' + decodeURIComponent(token) : window.__mwAuth;
+  if (!auth && /^\/me(\/|\?|$)/.test(path)) return { status: 401, body: null };
   const url = new URL(path, 'API');
   if (url.origin !== 'API') return { status: 0, why: 'adresse inattendue' };
   url.searchParams.set('client_id', id);
   const headers = { Accept: 'application/json' };
-  if (token) headers.Authorization = 'OAuth ' + decodeURIComponent(token);
+  if (auth) headers.Authorization = auth;
   if (body) headers['Content-Type'] = 'application/json';
   try {
     const r = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -32,34 +37,157 @@ const ASK: &str = r#"(async (method, path, body) => {
   } catch (e) { return { status: 0, why: String(e) }; }
 })"#;
 
+/// Should the site stop keeping its access in a cookie the page can read: what it sends with its
+/// own requests is kept in the page, for `ASK`.
+const WATCH: &str = r#"(() => {
+  const keep = (k, v) => { if (/^authorization$/i.test(k) && /^OAuth /.test(v)) window.__mwAuth = v; };
+  const set = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) { keep(k, v); return set.call(this, k, v); };
+  const f = window.fetch;
+  window.fetch = function (a, o) {
+    try { new Headers((o && o.headers) || (a instanceof Request ? a.headers : {})).forEach((v, k) => keep(k, v)); } catch (e) {}
+    return f.apply(this, arguments);
+  };
+})()"#;
+
 struct Page {
     cdp: Arc<Cdp>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     browser: Browser,
 }
+
+/// Unused this long, the site is closed (it is heavy), and opened again when needed.
+const KEPT_OPEN: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub struct Site {
     page: Mutex<Option<Page>>,
+    used: Mutex<Option<Instant>>,
     starting: Mutex<()>,
+    /// The user signed in before: their access is waited for.
+    pub expected: AtomicBool,
 }
 
 impl Site {
     /// The site's page, opened if it is not there.
-    fn open(&self) -> Result<Arc<Cdp>, String> {
+    fn open(self: &Arc<Self>) -> Result<Arc<Cdp>, String> {
         let _one = self.starting.lock().unwrap();
-        if let Some(p) = self.page.lock().unwrap().as_ref().filter(|p| p.cdp.is_alive()) {
-            return Ok(p.cdp.clone());
+        *self.used.lock().unwrap() = Some(Instant::now());
+        if let Some(c) = self.opened() {
+            return Ok(c);
         }
-        let old = self.page.lock().unwrap().take();
-        drop(old);
+        // One that crashed.
+        self.close();
         let started = Instant::now();
         let browser = Browser::start_page(HOME, "soundcloud-site")?;
         let target = browser.page_target(HOME)?;
         let cdp = Cdp::connect(&target, Box::new(|_, _| {}))?;
         cdp.send("Runtime.enable", json!({}))?;
+        cdp.send("Page.enable", json!({}))?;
+        cdp.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": WATCH}))?;
+        #[cfg(not(windows))]
+        let _ = crate::cdp::set_window_visible(&cdp, false);
+        // Hidden: not to be treated as a page nobody looks at.
+        let _ = cdp.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
+        while Self::evaluate(&cdp, "!!(window.__sc_hydration || []).find(x => x.hydratable === 'apiClient')") != Ok(Value::Bool(true)) {
+            if started.elapsed() > Duration::from_secs(30) || !cdp.is_alive() {
+                return Err("le site de SoundCloud ne s'ouvre pas".into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let known = "/(?:^|; )oauth_token=/.test(document.cookie) || !!window.__mwAuth";
+        if self.expected.load(Ordering::SeqCst) && Self::evaluate(&cdp, known) != Ok(Value::Bool(true)) {
+            // Its first requests left before they were watched: once more.
+            cdp.send("Page.reload", json!({}))?;
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(10) && Self::evaluate(&cdp, known) != Ok(Value::Bool(true)) {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
         crate::log::log(&format!("site SoundCloud ouvert en {} ms", started.elapsed().as_millis()));
         *self.page.lock().unwrap() = Some(Page { cdp: cdp.clone(), browser });
+        let weak = Arc::downgrade(self);
+        let mine = cdp.clone();
+        thread::spawn(move || {
+            while mine.is_alive() {
+                thread::sleep(Duration::from_secs(20));
+                let Some(me) = weak.upgrade() else { return };
+                // Held: nobody opens or asks for it at the same moment.
+                let _one = me.starting.lock().unwrap();
+                if me.used.lock().unwrap().is_some_and(|t| t.elapsed() > KEPT_OPEN) && me.opened().is_some_and(|c| Arc::ptr_eq(&c, &mine)) {
+                    crate::log::log("site SoundCloud fermé (plus utilisé)");
+                    me.close();
+                    return;
+                }
+            }
+        });
         Ok(cdp)
+    }
+
+    fn opened(&self) -> Option<Arc<Cdp>> {
+        self.page.lock().unwrap().as_ref().filter(|p| p.cdp.is_alive()).map(|p| p.cdp.clone())
+    }
+
+    pub fn close(&self) {
+        let old = self.page.lock().unwrap().take();
+        drop(old);
+    }
+
+    /// Shows the site's window on its sign-in page.
+    pub fn show_sign_in(self: &Arc<Self>) -> Result<(), String> {
+        let cdp = self.open()?;
+        cdp.send("Page.navigate", json!({"url": SIGN_IN}))?;
+        self.show(&cdp, true)
+    }
+
+    pub fn hide(&self) {
+        if let Some(c) = self.opened()
+            && let Err(e) = self.show(&c, false)
+        {
+            crate::log::log(&format!("fenêtre SoundCloud : {e}"));
+        }
+    }
+
+    fn show(&self, cdp: &Cdp, visible: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let pid = self.page.lock().unwrap().as_ref().and_then(|p| p.browser.pid);
+            // For a browser in WebView2's place; MoodWave's own window has no such id.
+            let bounds = if visible { json!({"left": 120, "top": 80, "width": 480, "height": 720}) } else { json!({"left": -32000, "top": -32000}) };
+            let w = cdp.send("Browser.getWindowForTarget", json!({})).unwrap_or_default();
+            if visible {
+                crate::winhide::show(pid);
+            }
+            let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": bounds}));
+            if !visible && !pid.is_some_and(crate::winhide::hide) {
+                return Err("introuvable".into());
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            if visible && let Ok(w) = cdp.send("Browser.getWindowForTarget", json!({})) {
+                let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": {"windowState": "normal"}}));
+                let _ = cdp.send("Browser.setWindowBounds", json!({"windowId": &w["windowId"], "bounds": {"left": 120, "top": 80, "width": 480, "height": 720}}));
+            }
+            crate::cdp::set_window_visible(cdp, visible)
+        }
+    }
+
+    /// While the user signs in: None once its window was closed, else whether they are in.
+    pub fn signed_in_yet(&self) -> Option<bool> {
+        let cdp = self.opened()?;
+        *self.used.lock().unwrap() = Some(Instant::now());
+        Some(self.ask_in(&cdp, "GET", "/me", None).is_ok_and(|(s, _)| s == 200))
+    }
+
+    /// Signs out: the site forgets the account.
+    pub fn sign_out(self: &Arc<Self>) -> Result<(), String> {
+        let cdp = self.open()?;
+        cdp.send("Network.clearBrowserCookies", json!({}))?;
+        cdp.send("Storage.clearDataForOrigin", json!({"origin": "https://soundcloud.com", "storageTypes": "all"}))?;
+        self.close();
+        Ok(())
     }
 
     fn evaluate(cdp: &Cdp, js: &str) -> Result<Value, String> {
@@ -71,10 +199,14 @@ impl Site {
     }
 
     /// (status, answer) of a request the page makes.
-    pub fn ask(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    pub fn ask(self: &Arc<Self>, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let cdp = self.open()?;
+        self.ask_in(&cdp, method, path, body)
+    }
+
+    fn ask_in(&self, cdp: &Cdp, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let js = format!("{}({}, {}, {})", ASK.replace("API", API), Value::from(method), Value::from(path), body.unwrap_or(&Value::Null));
-        let mut r = Self::evaluate(&cdp, &js)?;
+        let mut r = Self::evaluate(cdp, &js)?;
         match r["status"].as_u64().unwrap_or(0) {
             0 => Err(r["why"].as_str().unwrap_or("le site ne répond pas").to_owned()),
             s => Ok((s as u16, r["body"].take())),
@@ -86,39 +218,48 @@ impl Site {
 mod tests {
     use super::*;
 
+    /// SoundCloud's site for real, without an account: the public pages, in MoodWave's models.
     #[test]
     #[ignore = "ouvre le vrai site"]
     fn site_for_real() {
-        let s = Site::default();
-        let cdp = s.open().unwrap();
-        std::thread::sleep(Duration::from_secs(8));
-        let e = |js: &str| println!("{js} => {}", Site::evaluate(&cdp, js).map(|v| v.to_string()).unwrap_or_else(|e| e).chars().take(900).collect::<String>());
-        e("location.href + ' | ' + document.title");
-        e("(window.__sc_hydration||[]).map(h=>h.hydratable)");
-        e("document.cookie.split('; ').map(c=>c.split('=')[0])");
-        e("[...document.querySelectorAll('button,a')].map(b=>b.textContent.trim()+'>'+b.className).filter(t=>/sign|log|connect|accept|cookie/i.test(t)).slice(0,20)");
-        let shape = |v: &Value| -> String {
-            fn go(v: &Value, d: usize) -> String {
-                match v {
-                    Value::Object(m) if d > 0 => format!("{{{}}}", m.iter().map(|(k, v)| format!("{k}:{}", go(v, d - 1))).collect::<Vec<_>>().join(",")),
-                    Value::Array(a) => format!("[{}×{}]", a.len(), a.first().map(|x| go(x, d.saturating_sub(1))).unwrap_or_default()),
-                    Value::Object(_) => "{}".into(),
-                    Value::String(s) => format!("'{}'", s.chars().take(40).collect::<String>()),
-                    v => v.to_string(),
-                }
-            }
-            go(v, 4)
-        };
-        for p in [
-            "/me", "/tracks/293", "/playlists/18", "/tracks?ids=293,291", "/users/183", "/users/183/toptracks?limit=3", "/users/183/playlists?limit=2",
-            "/users/183/albums?limit=2", "/users/183/playlists_without_albums?limit=2", "/users/183/track_likes?limit=2", "/users/183/playlists/liked_and_owned?limit=2",
-            "/users/183/followings?limit=2", "/users/183/relatedartists?limit=2", "/tracks/293/related?limit=2", "/search/tracks?q=forss&limit=2", "/search/users?q=forss&limit=2",
-            "/search/playlists_without_albums?q=forss&limit=2", "/search/albums?q=forss&limit=2", "/mixed-selections?limit=2", "/me/track_likes/ids?limit=5", "/me/play-history/tracks?limit=2", "/stream?limit=2",
-        ] {
-            match s.ask("GET", p, None) {
-                Ok((c, v)) => println!("## {p} -> {c} {}", shape(&v).chars().take(2600).collect::<String>()),
-                Err(e) => println!("## {p} -> {e}"),
-            }
+        let a = crate::scaccount::Account::new();
+        let t = Instant::now();
+        let found = a.search("forss").unwrap();
+        println!("recherche en {} ms : {} titres, {} artistes, {} albums, {} playlists", t.elapsed().as_millis(), found.tracks.len(), found.artists.len(), found.albums.len(), found.playlists.len());
+        assert!(!found.tracks.is_empty() && !found.artists.is_empty() && !found.albums.is_empty() && !found.playlists.is_empty());
+        let who = a.artist("soundcloud:users:183").unwrap();
+        println!("artiste : {} · {:?} abonnés · {} titres · {} albums · {} proches", who.artist.name, who.artist.followers, who.top_tracks.len(), who.releases.len(), who.related.len());
+        assert!(who.artist.name == "Forss" && !who.top_tracks.is_empty() && !who.releases.is_empty());
+        let l = a.playlist("soundcloud:playlists:18").unwrap();
+        println!("album : {} · {} · {} titres", l.title, l.subtitle, l.tracks.len());
+        assert_eq!((l.tracks.len() as i64, l.editable), (l.total, false));
+        // A long one: the site gives only its first songs whole.
+        let long = found.playlists.iter().filter_map(|p| a.playlist(&p.uri).ok()).max_by_key(|l| l.total).unwrap();
+        println!("longue playlist : {} titres lus sur {}", long.tracks.len(), long.total);
+        assert!(long.tracks.len() > 5);
+        assert!(a.context_tracks("soundcloud:tracks:293").unwrap().len() > 1);
+        // Public lists in the sizes the account's pages ask.
+        for p in ["/users/183/track_likes?limit=200", "/users/183/followings?limit=200", "/users/183/playlists?limit=100"] {
+            let (s, v) = a.site.ask("GET", p, None).unwrap();
+            println!("{p} : {s}, {} lignes", v["collection"].as_array().map_or(0, Vec::len));
+            assert_eq!(s, 200);
         }
+        // What needs an account says so.
+        println!("{:?}", a.library().map(|l| l.len()));
+        assert!(a.library().is_err() && !a.is_signed_in());
+        // The sign-in window, shown then put away.
+        a.site.show_sign_in().unwrap();
+        thread::sleep(Duration::from_secs(6));
+        let cdp = a.site.opened().unwrap();
+        println!("connexion : {:?}", Site::evaluate(&cdp, "location.href + ' | ' + document.title + ' | ' + document.body.innerText.slice(0, 300) + ' | ' + [...document.querySelectorAll('iframe')].map(f => f.src.split('?')[0]) + ' | ' + [innerWidth, innerHeight, screenX, screenY, document.visibilityState]"));
+        if let Ok(shot) = cdp.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 40}))
+            && let Some(to) = std::env::var_os("SITE_SHOT")
+        {
+            let _ = std::fs::write(to, shot["data"].as_str().unwrap_or_default());
+        }
+        assert_eq!(a.site.signed_in_yet(), Some(false));
+        a.site.hide();
+        a.site.close();
+        assert_eq!(a.site.signed_in_yet(), None);
     }
 }

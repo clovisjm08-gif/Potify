@@ -134,7 +134,7 @@ impl Spotify {
             .unwrap_or_default();
         let me = Arc::new(Spotify {
             bridge,
-            soundcloud: crate::scaccount::Account::new(agent.clone()),
+            soundcloud: crate::scaccount::Account::new(),
             agent,
             ops: RwLock::new(ops),
             web: Mutex::new(None),
@@ -910,6 +910,8 @@ impl Spotify {
         };
         let first = first.ok_or(if asked.is_some() { "ce titre n'est pas disponible sur SoundCloud" } else { "aucun titre à lire" })?;
         let songs = kept.iter().map(|(_, t)| crate::scaccount::as_playing(t)).collect();
+        let sources = kept.iter().filter_map(|(_, t)| Some((t.uri.clone(), self.soundcloud.known(&t.uri)?.source))).collect();
+        self.bridge.soundcloud.set_sources(sources);
         self.bridge.soundcloud.play_list(context, songs, first, position_ms)
     }
 

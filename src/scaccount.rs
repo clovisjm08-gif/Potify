@@ -1,42 +1,23 @@
 // MoodWave — GPL-3.0-only.
-// The user's SoundCloud account, through SoundCloud's official API
-// (https://developers.soundcloud.com/docs/api): what the pages show when MoodWave runs with
-// SoundCloud, in the same models as Spotify's.
-//
-// SoundCloud gives an application its access with a key (client id and secret). MoodWave has none
-// of its own: the user enters theirs, kept on this computer only (soundcloud-account.json). The
-// sign-in happens in the user's own browser, which comes back to an address of this computer.
+// The user's SoundCloud account: what the pages show when MoodWave runs with SoundCloud, in the
+// same models as Spotify's. It comes from SoundCloud's site, open in the background and signed in
+// by the user (scsite.rs), as Spotify's comes from its Web Player.
 
 use crate::json::JsonPath;
 use crate::models::*;
+use crate::scsite::Site;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Where the browser comes back after the sign-in: to declare as it is in the application's
-/// settings at SoundCloud, so always the same port.
-const PORT: u16 = 47815;
-pub const REDIRECT: &str = "http://127.0.0.1:47815/soundcloud";
 /// The liked songs, as a list to play.
 pub const LIKED: &str = "soundcloud:me:collection";
 /// The songs read of one list at most.
 const MOST: usize = 2000;
-const SIGN_IN_WITHIN: Duration = Duration::from_secs(600);
-
-#[derive(Clone, Default, PartialEq)]
-struct Kept {
-    id: String,
-    secret: String,
-    access: String,
-    refresh: String,
-    expires_at_ms: i64,
-}
+const SIGN_IN_WITHIN: Duration = Duration::from_secs(900);
 
 /// What a song's uri does not say.
 #[derive(Clone, Debug, Default)]
@@ -44,19 +25,23 @@ pub struct Known {
     pub song: NowPlaying,
     /// Its page on SoundCloud.
     pub link: String,
+    /// What the player loads: a private song has a secret in its address.
+    pub source: String,
 }
 
+type Ask = Box<dyn Fn(&str, &str, Option<&Value>) -> Result<(u16, Value), String> + Send + Sync>;
+
 pub struct Account {
-    agent: ureq::Agent,
-    api: String,
-    secure: String,
-    file: Option<PathBuf>,
+    pub site: Arc<Site>,
+    ask: Ask,
+    /// There while the user is signed in on the site (None: in the tests).
+    flag: Option<std::path::PathBuf>,
     /// MoodWave runs with this account.
     on: AtomicBool,
-    kept: Mutex<Kept>,
+    signed_in: AtomicBool,
     /// The account's uri and name.
     me: Mutex<Option<(String, String)>>,
-    /// Every liked song (the API does not say it song by song).
+    /// Every liked song (the site does not say it song by song).
     liked: Mutex<Option<HashSet<String>>>,
     /// The songs read, and the pages on SoundCloud of lists and people.
     known: Mutex<HashMap<String, Known>>,
@@ -65,32 +50,31 @@ pub struct Account {
     sign_in: AtomicU64,
 }
 
-fn now() -> i64 {
-    crate::spotify::now_ms()
-}
-
 impl Account {
-    pub fn new(agent: ureq::Agent) -> Account {
-        let (mut api, mut secure) = ("https://api.soundcloud.com".to_owned(), "https://secure.soundcloud.com".to_owned());
-        // Development only: another server in SoundCloud's place.
-        #[cfg(debug_assertions)]
-        if let Ok(u) = std::env::var("MOODWAVE_SOUNDCLOUD_API") {
-            (api, secure) = (u.clone(), u);
-        }
-        Account::at(agent, api, secure, Some(crate::cdp::data_dir().join("soundcloud-account.json")))
+    pub fn new() -> Account {
+        let site: Arc<Site> = Arc::default();
+        let s = site.clone();
+        let ask: Ask = Box::new(move |method, path, body| {
+            // Development only: another server in SoundCloud's place.
+            #[cfg(debug_assertions)]
+            if let Ok(u) = std::env::var("MOODWAVE_SOUNDCLOUD_API") {
+                let v = ureq::get(format!("{u}{path}")).call().and_then(|mut r| r.body_mut().read_json()).map_err(|e| e.to_string())?;
+                return Ok((200, v));
+            }
+            s.ask(method, path, body)
+        });
+        Account::with(site, ask, Some(crate::cdp::data_dir().join("soundcloud-connected")))
     }
 
-    fn at(agent: ureq::Agent, api: String, secure: String, file: Option<PathBuf>) -> Account {
-        let v: Value = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        let text = |k: &str| v.str_at(k).unwrap_or_default();
-        let kept = Kept { id: text("id"), secret: text("secret"), access: text("access"), refresh: text("refresh"), expires_at_ms: v.i64_at("expires_at_ms").unwrap_or(0) };
+    fn with(site: Arc<Site>, ask: Ask, flag: Option<std::path::PathBuf>) -> Account {
+        let signed_in = flag.as_ref().is_some_and(|f| f.exists());
+        site.expected.store(signed_in, Ordering::SeqCst);
         Account {
-            agent,
-            api,
-            secure,
-            file,
+            site,
+            ask,
             on: AtomicBool::new(false),
-            kept: Mutex::new(kept),
+            signed_in: AtomicBool::new(signed_in),
+            flag,
             me: Mutex::default(),
             liked: Mutex::default(),
             known: Mutex::default(),
@@ -108,148 +92,50 @@ impl Account {
     }
 
     pub fn is_signed_in(&self) -> bool {
-        !self.kept.lock().unwrap().refresh.is_empty()
+        self.signed_in.load(Ordering::SeqCst)
     }
 
-    /// The key entered (id, secret).
-    pub fn key(&self) -> (String, String) {
-        let k = self.kept.lock().unwrap();
-        (k.id.clone(), k.secret.clone())
-    }
-
-    fn save(&self, k: &Kept) {
-        let Some(file) = &self.file else { return };
-        let v = json!({"id": k.id, "secret": k.secret, "access": k.access, "refresh": k.refresh, "expires_at_ms": k.expires_at_ms});
-        // Written aside first: a refresh token works once, losing the new one signs the user out.
-        let aside = file.with_extension("tmp");
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        let r = open.open(&aside).and_then(|mut f| f.write_all(v.to_string().as_bytes())).and_then(|_| std::fs::rename(&aside, file));
-        if let Err(e) = r {
-            crate::log::log(&format!("compte SoundCloud non enregistré : {e}"));
+    fn set_signed_in(&self, yes: bool) {
+        self.signed_in.store(yes, Ordering::SeqCst);
+        self.site.expected.store(yes, Ordering::SeqCst);
+        if let Some(f) = &self.flag {
+            let _ = if yes { std::fs::write(f, "") } else { std::fs::remove_file(f) };
         }
     }
 
     // --- Signing in ------------------------------------------------------------------------------
 
-    /// Starts a sign-in with this key: the address to open in the browser, and what to call (on a
-    /// thread) to wait for the browser to come back.
-    pub fn begin(&self, id: &str, secret: &str) -> Result<(String, SignIn), String> {
-        let (id, secret) = (id.trim().to_owned(), secret.trim().to_owned());
-        if id.is_empty() || secret.is_empty() {
-            return Err("il faut le Client ID et le Client Secret".into());
-        }
+    /// Shows the site's sign-in page and waits for the user to be in. Ok(false): given up, or
+    /// another sign-in was started meanwhile.
+    pub fn sign_in(&self) -> Result<bool, String> {
         let number = self.sign_in.fetch_add(1, Ordering::SeqCst) + 1;
-        // One still waiting lets go of the port within a moment.
+        self.site.show_sign_in()?;
         let since = Instant::now();
-        let listener = loop {
-            match TcpListener::bind(("127.0.0.1", PORT)) {
-                Ok(l) => break l,
-                Err(e) if since.elapsed() > Duration::from_secs(1) => return Err(format!("le port {PORT} est déjà pris ({e})")),
-                Err(_) => thread::sleep(Duration::from_millis(50)),
-            }
-        };
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let random = || format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-        let (verifier, state) = (random(), random());
-        let url = format!(
-            "{}/authorize?client_id={}&redirect_uri={}&response_type=code&code_challenge={}&code_challenge_method=S256&state={state}",
-            self.secure,
-            urlencoding::encode(&id),
-            urlencoding::encode(REDIRECT),
-            challenge(&verifier)
-        );
-        Ok((url, SignIn { number, listener, verifier, state, id, secret }))
-    }
-
-    /// Waits for the browser, then signs in. Ok(false): another sign-in was started meanwhile.
-    pub fn finish(&self, s: SignIn) -> Result<bool, String> {
-        let since = Instant::now();
-        let code = loop {
-            if self.sign_in.load(Ordering::SeqCst) != s.number {
+        loop {
+            thread::sleep(Duration::from_millis(1500));
+            if self.sign_in.load(Ordering::SeqCst) != number {
                 return Ok(false);
             }
-            if since.elapsed() > SIGN_IN_WITHIN {
-                return Err("la connexion n'a pas été terminée dans le navigateur".into());
-            }
-            match s.listener.accept() {
-                Ok((stream, _)) => {
-                    if let Some(r) = came_back(stream, &s.state) {
-                        break r?;
-                    }
+            match self.site.signed_in_yet() {
+                Some(true) => break,
+                Some(false) if since.elapsed() < SIGN_IN_WITHIN => {}
+                Some(false) => {
+                    self.site.hide();
+                    return Err("la connexion n'a pas été terminée".into());
                 }
-                Err(_) => thread::sleep(Duration::from_millis(100)),
+                None => return Err("la fenêtre de SoundCloud a été fermée".into()),
             }
-        };
-        let form = [
-            ("grant_type", "authorization_code"),
-            ("client_id", s.id.as_str()),
-            ("client_secret", s.secret.as_str()),
-            ("redirect_uri", REDIRECT),
-            ("code_verifier", s.verifier.as_str()),
-            ("code", code.as_str()),
-        ];
-        let mut k = Kept { id: s.id.clone(), secret: s.secret.clone(), ..Default::default() };
-        self.token(&form, &mut k)?;
+        }
+        self.site.hide();
         self.forget();
-        self.save(&k);
-        *self.kept.lock().unwrap() = k;
+        self.set_signed_in(true);
         Ok(true)
     }
 
-    /// Stops waiting for the browser.
+    /// Stops waiting for the sign-in, its window put away.
     pub fn cancel(&self) {
         self.sign_in.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn token(&self, form: &[(&str, &str)], k: &mut Kept) -> Result<(), String> {
-        let mut r = self
-            .agent
-            .post(format!("{}/oauth/token", self.secure))
-            .header("accept", "application/json; charset=utf-8")
-            .send_form(form.iter().copied())
-            .map_err(|e| format!("SoundCloud injoignable : {e}"))?;
-        let code = r.status().as_u16();
-        let v: Value = r.body_mut().read_json().unwrap_or(Value::Null);
-        if code != 200 {
-            let why = v.str_at("error_description").or_else(|| v.str_at("error")).or_else(|| v.str_at("message")).unwrap_or_default();
-            // 400 and 401 are about the key or the token: asking again changes nothing.
-            return Err(if code == 400 || code == 401 { format!("{REFUSED} ({code} {why})") } else { format!("SoundCloud a répondu HTTP {code} {why}") });
-        }
-        k.access = v.str_at("access_token").ok_or("SoundCloud n'a pas donné d'accès")?;
-        if let Some(r) = v.str_at("refresh_token") {
-            k.refresh = r;
-        }
-        k.expires_at_ms = now() + v.i64_at("expires_in").unwrap_or(3600) * 1000;
-        Ok(())
-    }
-
-    /// The access of the moment, renewed when it ends (`not`: one SoundCloud just refused).
-    fn access(&self, not: Option<&str>) -> Result<String, String> {
-        // Held while renewing: a refresh token works once.
-        let mut kept = self.kept.lock().unwrap();
-        if kept.refresh.is_empty() {
-            return Err("compte SoundCloud non connecté".into());
-        }
-        if kept.expires_at_ms - now() > 60_000 && not != Some(kept.access.as_str()) {
-            return Ok(kept.access.clone());
-        }
-        let old = kept.clone();
-        let form = [("grant_type", "refresh_token"), ("client_id", old.id.as_str()), ("client_secret", old.secret.as_str()), ("refresh_token", old.refresh.as_str())];
-        let mut new = old.clone();
-        if let Err(e) = self.token(&form, &mut new) {
-            if e.starts_with(REFUSED) {
-                (kept.access, kept.refresh) = Default::default();
-                self.save(&kept);
-                return Err("SoundCloud demande de te reconnecter (Réglages → Compte)".into());
-            }
-            return Err(e);
-        }
-        self.save(&new);
-        *kept = new;
-        Ok(kept.access.clone())
+        self.site.hide();
     }
 
     fn forget(&self) {
@@ -259,69 +145,46 @@ impl Account {
         self.links.lock().unwrap().clear();
     }
 
-    /// Signs out, here and at SoundCloud. The key stays, for the next sign-in.
-    pub fn sign_out(&self) {
-        let access = {
-            let mut k = self.kept.lock().unwrap();
-            k.refresh.clear();
-            k.expires_at_ms = 0;
-            let access = std::mem::take(&mut k.access);
-            self.save(&k);
-            access
-        };
+    pub fn sign_out(&self) -> Result<(), String> {
+        self.set_signed_in(false);
         self.forget();
-        if !access.is_empty() {
-            let r = self.agent.post(format!("{}/sign-out", self.secure)).send_json(json!({"access_token": access}));
-            if let Err(e) = r {
-                crate::log::log(&format!("SoundCloud : déconnexion : {e}"));
-            }
-        }
+        self.site.sign_out()
     }
 
     // --- Requests --------------------------------------------------------------------------------
 
-    fn request(&self, method: &str, url: &str, body: Option<&Value>) -> Result<Value, String> {
-        // The access goes to SoundCloud's API only, wherever an answer's next page points.
-        if !url.starts_with(&format!("{}/", self.api)) {
-            return Err("adresse inattendue".into());
-        }
-        let mut refused = None;
-        loop {
-            let access = self.access(refused.as_deref())?;
-            let auth = format!("OAuth {access}");
-            let accept = "application/json; charset=utf-8";
-            let r = match (method, body) {
-                ("GET", _) => self.agent.get(url).header("authorization", &auth).header("accept", accept).call(),
-                ("DELETE", _) => self.agent.delete(url).header("authorization", &auth).header("accept", accept).call(),
-                ("PUT", Some(b)) => self.agent.put(url).header("authorization", &auth).header("accept", accept).send_json(b),
-                (_, Some(b)) => self.agent.post(url).header("authorization", &auth).header("accept", accept).send_json(b),
-                (_, None) => self.agent.post(url).header("authorization", &auth).header("accept", accept).send_empty(),
-            };
-            let mut r = r.map_err(|e| format!("SoundCloud injoignable : {e}"))?;
-            match r.status().as_u16() {
-                200..300 => return Ok(r.body_mut().with_config().limit(50 * 1024 * 1024).read_json().unwrap_or(Value::Null)),
-                401 if refused.is_none() => refused = Some(access),
-                401 => return Err("SoundCloud refuse l'accès au compte".into()),
-                403 => return Err("SoundCloud ne le permet pas".into()),
-                404 => return Err("introuvable sur SoundCloud".into()),
-                429 => return Err("trop de demandes à SoundCloud, réessaie un peu plus tard".into()),
-                c => return Err(format!("SoundCloud a répondu HTTP {c}")),
+    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let (status, v) = (self.ask)(method, path, body)?;
+        match status {
+            200..300 => Ok(v),
+            401 => {
+                if self.is_signed_in() && path.starts_with("/me") {
+                    self.set_signed_in(false);
+                }
+                Err("SoundCloud demande de te reconnecter".into())
             }
+            // Also when the site wants to check that a person asks: only its own window can answer.
+            403 => Err("SoundCloud ne le permet pas depuis MoodWave".into()),
+            404 => Err("introuvable sur SoundCloud".into()),
+            429 => Err("trop de demandes à SoundCloud, réessaie un peu plus tard".into()),
+            c => Err(format!("SoundCloud a répondu HTTP {c}")),
         }
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
-        self.request("GET", &format!("{}{path}", self.api), None)
+        self.request("GET", path, None)
     }
 
     /// Every item of a paged answer, `most` at most; and whether that is all of them.
     fn all(&self, path: &str, most: usize) -> Result<(Vec<Value>, bool), String> {
         let mut out = Vec::new();
-        let mut url = format!("{}{path}", self.api);
+        let mut url = path.to_owned();
         loop {
-            let page = self.request("GET", &url, None)?;
+            let page = self.get(&url)?;
             out.extend(items(&page).iter().cloned());
             match page.str_at("next_href") {
+                // The site gives a next page, empty, after the last one.
+                Some(_) if items(&page).is_empty() => return Ok((out, true)),
                 Some(_) if out.len() >= most => return Ok((out, false)),
                 // The same page again would never end.
                 Some(next) if next != url => url = next,
@@ -343,6 +206,10 @@ impl Account {
         let m = (urn(&v, "users").ok_or("compte SoundCloud illisible")?, v.str_at("username").unwrap_or_default());
         *self.me.lock().unwrap() = Some(m.clone());
         Ok(m)
+    }
+
+    fn my_id(&self) -> Result<String, String> {
+        self.me().map(|m| id_of(&m.0).to_owned())
     }
 
     // --- What SoundCloud says, in MoodWave's models ----------------------------------------------
@@ -387,10 +254,14 @@ impl Account {
             // No albums on SoundCloud's songs: this one, without a name, carries the cover.
             album: Some(AlbumRef { images: images(art.as_deref()), ..Default::default() }),
             explicit: false,
-            playable: v.str_at("access").as_deref() != Some("blocked") && v.bool_at("streamable") != Some(false),
+            playable: v.str_at("policy").as_deref() != Some("BLOCK") && v.bool_at("streamable") != Some(false) && v.str_at("embeddable_by").as_deref() != Some("none"),
             added_at: None,
         };
-        self.known.lock().unwrap().insert(uri, Known { song: as_playing(&t), link });
+        let mut source = format!("https://api.soundcloud.com/tracks/{}", id_of(&uri));
+        if let Some(s) = v.str_at("secret_token") {
+            source.push_str(&format!("?secret_token={}", urlencoding::encode(&s)));
+        }
+        self.known.lock().unwrap().insert(uri, Known { song: as_playing(&t), link, source });
         Some(t)
     }
 
@@ -421,15 +292,15 @@ impl Account {
     // --- Pages -----------------------------------------------------------------------------------
 
     pub fn home(&self) -> Result<HomeFeed, String> {
-        let (recent, fresh, people) = thread::scope(|s| {
-            let recent = s.spawn(|| self.some("/me/recently-played/tracks?access=playable,preview"));
-            let fresh = s.spawn(|| self.some("/me/followings/tracks?access=playable,preview&limit=20"));
-            let people = s.spawn(|| self.some("/me/followings?limit=20"));
-            (recent.join().unwrap(), fresh.join().unwrap(), people.join().unwrap())
+        // First: signed out, it says so.
+        let me = self.my_id()?;
+        let (recent, stream, picks, people) = thread::scope(|s| {
+            let recent = s.spawn(|| self.some("/me/play-history/tracks?limit=25"));
+            let stream = s.spawn(|| self.some("/stream?limit=30"));
+            let picks = s.spawn(|| self.some("/mixed-selections?limit=10"));
+            let people = s.spawn(|| self.some(&format!("/users/{me}/followings?limit=20")));
+            (recent.join().unwrap(), stream.join().unwrap(), picks.join().unwrap(), people.join().unwrap())
         });
-        if let (Err(e), Err(_), Err(_)) = (&recent, &fresh, &people) {
-            return Err(e.clone());
-        }
         let say = |what: &str, r: Result<Vec<Value>, String>| {
             r.unwrap_or_else(|e| {
                 crate::log::log(&format!("SoundCloud, {what} : {e}"));
@@ -437,44 +308,62 @@ impl Account {
             })
         };
         let recent = self.tracks(&say("écoutes récentes", recent));
-        let fresh = self.tracks(&say("nouveautés", fresh));
+        let fresh: Vec<MediaCard> = say("nouveautés", stream).iter().filter_map(|x| self.any_card(x)).collect();
+        let picks = say("sélections", picks);
         let people: Vec<MediaCard> = say("abonnements", people).iter().filter_map(|p| self.person_card(p)).collect();
         let seed = match recent.first() {
             Some(t) => Some(t.clone()),
-            None => say("titres likés", self.some("/me/likes/tracks?limit=1&linked_partitioning=true")).first().and_then(|t| self.track(t)),
+            None => say("titres likés", self.some(&format!("/users/{me}/track_likes?limit=1"))).first().and_then(|t| self.track(t)),
         };
         let close = seed.as_ref().map(|t| self.tracks(&say("titres proches", self.related(&t.uri, 20)))).unwrap_or_default();
-        let shelf = |title: String, items: Vec<MediaCard>| Shelf { title, subtitle: None, items, shortcuts: false };
-        let songs = |l: &[Track]| {
+        let shelf = |title: String, items: Vec<MediaCard>| {
             let mut seen = HashSet::new();
-            l.iter().filter(|t| t.playable && seen.insert(t.uri.clone())).take(20).map(song_card).collect::<Vec<_>>()
+            Shelf { title, subtitle: None, items: items.into_iter().filter(|c| seen.insert(c.uri.clone())).take(20).collect(), shortcuts: false }
         };
-        let mut shelves = vec![shelf("Écoutés récemment".into(), songs(&recent)), shelf("Nouveautés de tes abonnements".into(), songs(&fresh))];
+        let songs = |l: &[Track]| l.iter().filter(|t| t.playable).map(song_card).collect::<Vec<_>>();
+        let mut shelves = vec![shelf("Écoutés récemment".into(), songs(&recent)), shelf("Nouveautés de tes abonnements".into(), fresh)];
         if let Some(t) = &seed {
             shelves.push(shelf(format!("Dans l'esprit de « {} »", t.name), songs(&close)));
         }
         shelves.push(shelf("Artistes que tu suis".into(), people));
-        shelves.retain(|s| !s.items.is_empty());
+        // SoundCloud's own shelves.
+        for p in &picks {
+            let cards = p.at("items").map(items).unwrap_or_default().iter().filter_map(|x| self.any_card(x)).collect();
+            shelves.push(shelf(p.str_at("title").unwrap_or_default(), cards));
+        }
+        shelves.retain(|s| !s.items.is_empty() && !s.title.is_empty());
         Ok(HomeFeed { shelves })
     }
 
+    /// A song, a list or someone, alone or in {"track": …} or {"playlist": …}.
+    fn any_card(&self, v: &Value) -> Option<MediaCard> {
+        match v.str_at("kind").as_deref() {
+            Some("user") => self.person_card(v),
+            Some("playlist") => self.list_card(v),
+            Some("track") => self.track(v).filter(|t| t.playable).map(|t| song_card(&t)),
+            _ if v.at("playlist").is_some() => self.list_card(v),
+            _ => v.at("track").and_then(|t| self.track(t)).filter(|t| t.playable).map(|t| song_card(&t)),
+        }
+    }
+
     fn related(&self, uri: &str, limit: usize) -> Result<Vec<Value>, String> {
-        self.some(&format!("/tracks/{uri}/related?access=playable,preview&limit={limit}"))
+        self.some(&format!("/tracks/{}/related?limit={limit}", id_of(uri)))
     }
 
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
         let q = urlencoding::encode(query);
-        let (t, p, l) = thread::scope(|s| {
-            let t = s.spawn(|| self.some(&format!("/tracks?q={q}&access=playable,preview&limit=20&linked_partitioning=true")));
-            let p = s.spawn(|| self.some(&format!("/users?q={q}&limit=12&linked_partitioning=true")));
-            let l = s.spawn(|| self.some(&format!("/playlists?q={q}&show_tracks=false&limit=24&linked_partitioning=true")));
-            (t.join().unwrap(), p.join().unwrap(), l.join().unwrap())
+        let (t, p, a, l) = thread::scope(|s| {
+            let t = s.spawn(|| self.some(&format!("/search/tracks?q={q}&limit=20")));
+            let p = s.spawn(|| self.some(&format!("/search/users?q={q}&limit=12")));
+            let a = s.spawn(|| self.some(&format!("/search/albums?q={q}&limit=12")));
+            let l = s.spawn(|| self.some(&format!("/search/playlists_without_albums?q={q}&limit=12")));
+            (t.join().unwrap(), p.join().unwrap(), a.join().unwrap(), l.join().unwrap())
         });
         if let (Err(e), Err(_), Err(_)) = (&t, &p, &l) {
             return Err(e.clone());
         }
-        let lists: Vec<MediaCard> = l.unwrap_or_default().iter().filter_map(|x| self.list_card(x)).collect();
-        let (albums, playlists) = lists.into_iter().partition(|c| c.kind == MediaKind::Album);
+        let lists = |r: Result<Vec<Value>, String>| r.unwrap_or_default().iter().filter_map(|x| self.list_card(x)).collect();
+        let (albums, playlists) = (lists(a), lists(l));
         Ok(SearchResults {
             tracks: self.tracks(&t.unwrap_or_default()),
             artists: p.unwrap_or_default().iter().filter_map(|x| self.person_card(x)).collect(),
@@ -485,9 +374,9 @@ impl Account {
 
     /// A playlist or an album. SoundCloud calls both "playlists".
     pub fn playlist(&self, uri: &str) -> Result<TrackList, String> {
-        let head = self.get(&format!("/playlists/{uri}?show_tracks=false"))?;
+        let head = self.get(&format!("/playlists/{}", id_of(uri)))?;
         self.link(uri, &head);
-        let (rows, _) = self.playlist_rows(uri)?;
+        let rows = self.whole_songs(head.list("tracks"))?;
         let tracks: Vec<Track> = rows
             .iter()
             .enumerate()
@@ -498,7 +387,7 @@ impl Account {
             })
             .collect();
         let album = is_album(&head);
-        let mine = head.at("user").and_then(|u| urn(u, "users")).is_some_and(|u| self.me().is_ok_and(|m| m.0 == u));
+        let mine = head.at("user").and_then(|u| urn(u, "users")).is_some_and(|u| self.is_signed_in() && self.me().is_ok_and(|m| m.0 == u));
         let count = head.i64_at("track_count").unwrap_or(tracks.len() as i64);
         let total: i64 = tracks.iter().map(|t| t.duration_ms).sum();
         let cover = cover_of(&head).map(|c| images(Some(&c))).or_else(|| tracks.first().and_then(|t| t.album.as_ref()).map(|a| a.images.clone())).unwrap_or_default();
@@ -518,12 +407,25 @@ impl Account {
         })
     }
 
-    fn playlist_rows(&self, uri: &str) -> Result<(Vec<Value>, bool), String> {
-        self.all(&format!("/playlists/{uri}/tracks?access=playable,preview,blocked&linked_partitioning=true&limit=200"), MOST)
+    /// The site gives a list's first songs whole, and only the numbers of the others: read too, in
+    /// their place.
+    fn whole_songs(&self, rows: &[Value]) -> Result<Vec<Value>, String> {
+        let missing: Vec<i64> = rows.iter().take(MOST).filter(|r| r.str_at("title").is_none()).filter_map(|r| r.i64_at("id")).collect();
+        let mut read: HashMap<i64, Value> = HashMap::new();
+        for part in missing.chunks(50) {
+            let ids = part.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            for v in self.some(&format!("/tracks?ids={ids}"))? {
+                if let Some(id) = v.i64_at("id") {
+                    read.insert(id, v);
+                }
+            }
+        }
+        // One it does not give (removed, or not for this country) stays a number: not shown.
+        Ok(rows.iter().map(|r| r.i64_at("id").and_then(|id| read.get(&id)).unwrap_or(r).clone()).collect())
     }
 
     pub fn liked_songs(&self) -> Result<TrackList, String> {
-        let (rows, all) = self.all("/me/likes/tracks?access=playable,preview,blocked&limit=200&linked_partitioning=true", MOST)?;
+        let (rows, all) = self.all(&format!("/users/{}/track_likes?limit=200", self.my_id()?), MOST)?;
         let tracks = self.tracks(&rows);
         if all {
             *self.liked.lock().unwrap() = Some(tracks.iter().map(|t| t.uri.clone()).collect());
@@ -542,18 +444,20 @@ impl Account {
 
     /// Someone's songs, the most played first.
     fn songs_of(&self, uri: &str) -> Result<Vec<(Track, Option<i64>)>, String> {
-        let mut rows = self.some(&format!("/users/{uri}/tracks?access=playable,preview&limit=100&linked_partitioning=true"))?;
+        let mut rows = self.some(&format!("/users/{}/toptracks?limit=50", id_of(uri)))?;
         rows.sort_by_key(|r| std::cmp::Reverse(r.i64_at("playback_count").unwrap_or(0)));
         Ok(rows.iter().filter_map(|r| Some((self.track(r)?, r.i64_at("playback_count")))).collect())
     }
 
     pub fn artist(&self, uri: &str) -> Result<ArtistPage, String> {
-        let (who, songs, lists, related) = thread::scope(|s| {
-            let who = s.spawn(|| self.get(&format!("/users/{uri}")));
+        let id = id_of(uri);
+        let (who, songs, albums, lists, related) = thread::scope(|s| {
+            let who = s.spawn(|| self.get(&format!("/users/{id}")));
             let songs = s.spawn(|| self.songs_of(uri));
-            let lists = s.spawn(|| self.some(&format!("/users/{uri}/playlists?show_tracks=false&limit=50&linked_partitioning=true")));
-            let related = s.spawn(|| self.some(&format!("/users/{uri}/related?limit=12&linked_partitioning=true")));
-            (who.join().unwrap(), songs.join().unwrap(), lists.join().unwrap(), related.join().unwrap())
+            let albums = s.spawn(|| self.some(&format!("/users/{id}/albums?limit=30")));
+            let lists = s.spawn(|| self.some(&format!("/users/{id}/playlists_without_albums?limit=30")));
+            let related = s.spawn(|| self.some(&format!("/users/{id}/relatedartists?limit=12")));
+            (who.join().unwrap(), songs.join().unwrap(), albums.join().unwrap(), lists.join().unwrap(), related.join().unwrap())
         });
         let who = who?;
         self.link(uri, &who);
@@ -564,31 +468,31 @@ impl Account {
                 images: images(who.str_at("avatar_url").as_deref()),
                 followers: who.i64_at("followers_count"),
                 monthly_listeners: None,
-                verified: false,
+                verified: who.bool_at("verified") == Some(true),
             },
-            header_image: None,
+            header_image: who.at("visuals").and_then(|v| v.list("visuals").first()).and_then(|v| v.str_at("visual_url")).filter(|u| u.starts_with("https://")),
             biography: who.str_at("description").filter(|d| !d.trim().is_empty()),
             top_tracks: songs?.into_iter().take(10).collect(),
-            releases: lists.unwrap_or_default().iter().filter_map(|l| self.list_card(l)).collect(),
+            releases: albums.unwrap_or_default().iter().chain(&lists.unwrap_or_default()).filter_map(|l| self.list_card(l)).collect(),
             appears_on: vec![],
             related: related.unwrap_or_default().iter().filter_map(|p| self.person_card(p)).collect(),
         })
     }
 
     pub fn library(&self) -> Result<Vec<LibraryItem>, String> {
-        let (mine, liked, people) = thread::scope(|s| {
-            let mine = s.spawn(|| self.all("/me/playlists?show_tracks=false&linked_partitioning=true&limit=200", 500));
-            let liked = s.spawn(|| self.all("/me/likes/playlists?limit=200&linked_partitioning=true", 500));
-            let people = s.spawn(|| self.all("/me/followings?limit=200", 500));
-            (mine.join().unwrap(), liked.join().unwrap(), people.join().unwrap())
+        let me = self.my_id()?;
+        let (lists, people) = thread::scope(|s| {
+            let lists = s.spawn(|| self.lists());
+            let people = s.spawn(|| self.all(&format!("/users/{me}/followings?limit=200"), 500));
+            (lists.join().unwrap(), people.join().unwrap())
         });
-        // The user's own playlists are what matters: without them, it is said.
-        let (mine, _) = mine?;
-        let rest = |r: Result<(Vec<Value>, bool), String>| r.map(|r| r.0).unwrap_or_default();
+        // The playlists are what matters: without them, it is said.
+        let lists = lists?;
+        let people = people.map(|r| r.0).unwrap_or_default();
         let mut out = vec![LibraryItem { uri: LIKED.into(), kind: MediaKind::Collection, name: "Titres likés".into(), subtitle: Some("Playlist".into()), images: vec![], pinned: true }];
         let mut seen = HashSet::new();
-        let cards = mine.iter().chain(&rest(liked)).filter_map(|l| self.list_card(l)).collect::<Vec<_>>();
-        let people: Vec<MediaCard> = rest(people).iter().filter_map(|p| self.person_card(p)).collect();
+        let cards = lists.iter().filter_map(|l| self.list_card(l)).collect::<Vec<_>>();
+        let people: Vec<MediaCard> = people.iter().filter_map(|p| self.person_card(p)).collect();
         for c in cards.into_iter().chain(people).filter(|c| seen.insert(c.uri.clone())) {
             let subtitle = match (c.kind, &c.subtitle) {
                 (MediaKind::Artist, _) | (_, None) => c.kind.label().to_owned(),
@@ -607,7 +511,7 @@ impl Account {
             MediaKind::Playlist | MediaKind::Album => self.playlist(context).map(|l| l.tracks),
             MediaKind::Artist => self.songs_of(context).map(|l| l.into_iter().map(|(t, _)| t).collect()),
             MediaKind::Track => {
-                let first = self.track(&self.get(&format!("/tracks/{context}"))?).ok_or("titre illisible")?;
+                let first = self.track(&self.get(&format!("/tracks/{}", id_of(context)))?).ok_or("titre illisible")?;
                 let mut out = vec![first];
                 if let Ok(close) = self.related(context, 30) {
                     out.extend(self.tracks(&close).into_iter().filter(|t| t.uri != context));
@@ -624,15 +528,15 @@ impl Account {
         let mut liked = self.liked.lock().unwrap();
         if liked.is_none() {
             // Read once, under the lock: the rows of a page ask all at the same time.
-            let (rows, _) = self.all("/me/likes/tracks?access=playable,preview,blocked&limit=200&linked_partitioning=true", 5000)?;
-            *liked = Some(rows.iter().map(|r| r.at("track").unwrap_or(r)).filter_map(|r| urn(r, "tracks")).collect());
+            let (rows, _) = self.all("/me/track_likes/ids?limit=5000", 20_000)?;
+            *liked = Some(rows.iter().filter_map(|r| r.as_i64()).map(|id| format!("soundcloud:tracks:{id}")).collect());
         }
         let known = liked.as_ref().unwrap();
         Ok(uris.iter().map(|u| (u.clone(), known.contains(u))).collect())
     }
 
     pub fn set_liked(&self, uri: &str, on: bool) -> Result<(), String> {
-        self.request(if on { "POST" } else { "DELETE" }, &format!("{}/likes/tracks/{uri}", self.api), None)?;
+        self.request(if on { "PUT" } else { "DELETE" }, &format!("/users/{}/track_likes/{}", self.my_id()?, id_of(uri)), None)?;
         if let Some(l) = self.liked.lock().unwrap().as_mut() {
             if on {
                 l.insert(uri.to_owned());
@@ -643,21 +547,29 @@ impl Account {
         Ok(())
     }
 
+    /// The account's playlists, its own and the ones it likes.
+    fn lists(&self) -> Result<Vec<Value>, String> {
+        let (rows, _) = self.all(&format!("/users/{}/playlists/liked_and_owned?limit=100", self.my_id()?), 1000)?;
+        Ok(rows.into_iter().map(|r| r.at("playlist").cloned().unwrap_or(r)).collect())
+    }
+
     /// The account's own playlists: the ones songs can be added to.
     pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {
-        let (rows, _) = self.all("/me/playlists?show_tracks=false&linked_partitioning=true&limit=200", 500)?;
-        Ok(rows.iter().filter_map(|v| Some((urn(v, "playlists")?, v.str_at("title").unwrap_or_default()))).collect())
+        let me = self.me()?.0;
+        let lists = self.lists()?;
+        let own = lists.iter().filter(|v| v.at("user").and_then(|u| urn(u, "users")).as_ref() == Some(&me));
+        Ok(own.filter_map(|v| Some((urn(v, "playlists")?, v.str_at("title").unwrap_or_default()))).collect())
     }
 
     pub fn create_playlist(&self, name: &str) -> Result<String, String> {
         // Private, as a new playlist is for nobody else until its owner says so.
-        let v = self.request("POST", &format!("{}/playlists", self.api), Some(&json!({"playlist": {"title": name, "sharing": "private"}})))?;
+        let v = self.request("POST", "/playlists", Some(&json!({"playlist": {"title": name, "sharing": "private", "tracks": []}})))?;
         self.link(&urn(&v, "playlists").unwrap_or_default(), &v);
         urn(&v, "playlists").ok_or_else(|| "SoundCloud n'a pas créé la playlist".into())
     }
 
     fn change(&self, uri: &str, what: Value) -> Result<(), String> {
-        self.request("PUT", &format!("{}/playlists/{uri}", self.api), Some(&json!({"playlist": what}))).map(|_| ())
+        self.request("PUT", &format!("/playlists/{}", id_of(uri)), Some(&json!({"playlist": what}))).map(|_| ())
     }
 
     pub fn edit_playlist(&self, uri: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
@@ -673,27 +585,28 @@ impl Account {
 
     /// Deletes an own playlist; takes a liked one out of the library.
     pub fn delete_playlist(&self, uri: &str) -> Result<(), String> {
-        let head = self.get(&format!("/playlists/{uri}?show_tracks=false"))?;
-        let owner = head.at("user").and_then(|u| urn(u, "users"));
-        let path = if owner.is_some() && owner == Some(self.me()?.0) { "playlists" } else { "likes/playlists" };
-        self.request("DELETE", &format!("{}/{path}/{uri}", self.api), None).map(|_| ())
+        let (me, id) = (self.me()?.0, id_of(uri));
+        let head = self.get(&format!("/playlists/{id}"))?;
+        let own = head.at("user").and_then(|u| urn(u, "users")).as_ref() == Some(&me);
+        let path = if own { format!("/playlists/{id}") } else { format!("/users/{}/playlist_likes/{id}", id_of(&me)) };
+        self.request("DELETE", &path, None).map(|_| ())
     }
 
     /// The songs of an own playlist, for a change: SoundCloud takes the whole new list, so one that
     /// was not read whole is never written back (the missing songs would be lost).
     fn whole(&self, uri: &str) -> Result<Vec<String>, String> {
-        let head = self.get(&format!("/playlists/{uri}?show_tracks=false"))?;
-        let (rows, all) = self.playlist_rows(uri)?;
+        let head = self.get(&format!("/playlists/{}", id_of(uri)))?;
+        let rows = head.list("tracks");
         let songs: Vec<String> = rows.iter().filter_map(|r| urn(r, "tracks")).collect();
         let count = head.i64_at("track_count").ok_or("playlist illisible")?;
-        if !all || songs.len() != rows.len() || songs.len() as i64 != count {
+        if songs.len() != rows.len() || songs.len() as i64 != count {
             return Err("SoundCloud n'a pas donné tous les titres de la playlist : rien n'a été changé, pour ne pas en perdre".into());
         }
         Ok(songs)
     }
 
     fn write_songs(&self, uri: &str, songs: &[String]) -> Result<(), String> {
-        self.change(uri, json!({"tracks": songs.iter().map(|s| json!({"urn": s})).collect::<Vec<_>>()}))
+        self.change(uri, json!({"tracks": songs.iter().filter_map(|s| id_of(s).parse::<i64>().ok()).collect::<Vec<_>>()}))
     }
 
     pub fn add_to_playlist(&self, uri: &str, uris: &[String]) -> Result<(), String> {
@@ -718,60 +631,6 @@ impl Account {
     }
 }
 
-const REFUSED: &str = "SoundCloud refuse la clé ou la connexion";
-
-/// A sign-in under way.
-pub struct SignIn {
-    number: u64,
-    listener: TcpListener,
-    verifier: String,
-    state: String,
-    id: String,
-    secret: String,
-}
-
-/// Reads what the browser asks: Some once it is the end of the sign-in (the code, or a refusal).
-fn came_back(mut s: std::net::TcpStream, state: &str) -> Option<Result<String, String>> {
-    s.set_nonblocking(false).ok();
-    s.set_read_timeout(Some(Duration::from_millis(1500))).ok();
-    let mut buf = [0u8; 8192];
-    let n = s.read(&mut buf).unwrap_or(0);
-    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-    let r = read_return(text.lines().next().unwrap_or_default(), state);
-    let (code, words) = match &r {
-        Some(Ok(_)) => ("200 OK", "Compte SoundCloud connecté. Tu peux fermer cet onglet et revenir dans MoodWave."),
-        Some(Err(_)) => ("200 OK", "La connexion n'a pas abouti. Tu peux fermer cet onglet et réessayer dans MoodWave."),
-        None => ("404 Not Found", ""),
-    };
-    let body = format!("<!DOCTYPE html><html lang=\"fr\"><meta charset=\"utf-8\"><title>MoodWave</title><body style=\"background:#121212;color:#fff;font:18px sans-serif;text-align:center;padding-top:20vh\">{words}</body></html>");
-    let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    r
-}
-
-/// "GET /soundcloud?code=…&state=… HTTP/1.1". Anything without our `state` is not our sign-in.
-fn read_return(line: &str, state: &str) -> Option<Result<String, String>> {
-    let query = line.strip_prefix("GET /soundcloud?")?.split(' ').next()?;
-    let field = |k: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == k).and_then(|(_, v)| urlencoding::decode(v).ok()).map(|v| v.into_owned());
-    if field("state").as_deref() != Some(state) {
-        return None;
-    }
-    Some(field("code").filter(|c| !c.is_empty()).ok_or_else(|| format!("connexion refusée ({})", field("error").unwrap_or_default())))
-}
-
-/// PKCE: the base64url of the verifier's SHA-256.
-fn challenge(verifier: &str) -> String {
-    use aws_lc_rs::digest::{SHA256, digest};
-    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for c in digest(&SHA256, verifier.as_bytes()).as_ref().chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..=c.len() {
-            out.push(ABC[(n >> (18 - 6 * i)) as usize & 63] as char);
-        }
-    }
-    out
-}
-
 /// The items of an answer, paged or not.
 fn items(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_else(|| v.list("collection"))
@@ -784,7 +643,7 @@ fn urn(v: &Value, kind: &str) -> Option<String> {
 }
 
 fn is_album(v: &Value) -> bool {
-    v.str_at("playlist_type").or_else(|| v.str_at("type")).is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "album" | "ep" | "single" | "compilation"))
+    v.bool_at("is_album") == Some(true) || v.str_at("set_type").is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "album" | "ep" | "single" | "compilation"))
 }
 
 fn cover_of(v: &Value) -> Option<String> {
@@ -820,144 +679,76 @@ pub fn as_playing(t: &Track) -> NowPlaying {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
-    /// A server in SoundCloud's place: `answer` gives (status, body) from (method, path, body).
-    /// The body has "HOST" where its own address goes.
-    fn server(answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> String {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = format!("http://{}", l.local_addr().unwrap());
-        let me = host.clone();
-        thread::spawn(move || {
-            for s in l.incoming() {
-                let mut s = s.unwrap();
-                let mut got = Vec::new();
-                let mut buf = [0u8; 4096];
-                let (head, body) = loop {
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).into_owned();
-                    if let Some((h, b)) = text.split_once("\r\n\r\n") {
-                        let len = h.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
-                        if b.len() >= len {
-                            break (h.to_owned(), b.to_owned());
-                        }
-                    }
-                    if n == 0 {
-                        break (text, String::new());
-                    }
-                };
-                let mut line = head.split(' ');
-                let (method, path) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
-                let (code, body) = answer(method, path, &body);
-                let body = body.replace("HOST", &me);
-                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            }
-        });
-        host
-    }
-
-    fn account(host: &str) -> Account {
-        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
-        let a = Account::at(agent, host.to_owned(), host.to_owned(), None);
-        *a.kept.lock().unwrap() = Kept { id: "i".into(), secret: "s".into(), access: "good".into(), refresh: "r0".into(), expires_at_ms: now() + 3_600_000 };
+    fn account(answer: impl Fn(&str, &str, Option<&Value>) -> (u16, Value) + Send + Sync + 'static) -> Account {
+        let a = Account::with(Arc::default(), Box::new(move |m, p, b| Ok(answer(m, p, b))), None);
+        a.set_signed_in(true);
         a
     }
 
+    fn user(id: u32) -> Value {
+        json!({"id": id, "urn": format!("soundcloud:users:{id}"), "kind": "user", "username": format!("U{id}"), "permalink_url": "https://soundcloud.com/a"})
+    }
+
     fn song(id: u32) -> Value {
-        json!({"urn": format!("soundcloud:tracks:{id}"), "title": format!("T{id}"), "duration": 1000, "access": "playable", "permalink_url": format!("https://soundcloud.com/a/t{id}"),
-            "artwork_url": "https://i1.sndcdn.com/artworks-x-large.jpg", "user": {"urn": "soundcloud:users:7", "username": "A", "permalink_url": "https://soundcloud.com/a"}})
-    }
-
-    #[test]
-    fn pkce_as_in_the_rfc() {
-        // RFC 7636, appendix B.
-        assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
-    }
-
-    #[test]
-    fn only_our_own_sign_in_is_taken() {
-        assert_eq!(read_return("GET /soundcloud?code=a%2Fb&state=xy HTTP/1.1", "xy"), Some(Ok("a/b".into())));
-        assert_eq!(read_return("GET /soundcloud?code=a&state=other HTTP/1.1", "xy"), None);
-        assert_eq!(read_return("GET /favicon.ico HTTP/1.1", "xy"), None);
-        assert!(read_return("GET /soundcloud?error=access_denied&state=xy HTTP/1.1", "xy").unwrap().is_err());
-    }
-
-    #[test]
-    fn signs_in_through_the_browser() {
-        let asked = Arc::new(Mutex::new(String::new()));
-        let a2 = asked.clone();
-        let host = server(move |m, p, b| {
-            assert_eq!((m, p), ("POST", "/oauth/token"));
-            *a2.lock().unwrap() = b.to_owned();
-            (200, json!({"access_token": "A", "refresh_token": "R", "expires_in": 3600}).to_string())
-        });
-        let a = Arc::new(account(&host));
-        *a.kept.lock().unwrap() = Kept::default();
-        assert!(!a.is_signed_in());
-        let (url, s) = a.begin(" id ", "se cret").unwrap();
-        assert!(url.contains("client_id=id&redirect_uri=http%3A%2F%2F127.0.0.1%3A47815%2Fsoundcloud&") && url.contains("code_challenge_method=S256"), "{url}");
-        let state = url.rsplit("state=").next().unwrap().to_owned();
-        let b = a.clone();
-        let done = thread::spawn(move || b.finish(s));
-        let mut c = std::net::TcpStream::connect(("127.0.0.1", PORT)).unwrap();
-        write!(c, "GET /soundcloud?code=C0&state={state} HTTP/1.1\r\n\r\n").unwrap();
-        let mut page = String::new();
-        c.read_to_string(&mut page).unwrap();
-        assert!(page.contains("connecté"), "{page}");
-        assert_eq!(done.join().unwrap(), Ok(true));
-        assert!(a.is_signed_in() && a.key() == ("id".into(), "se cret".into()));
-        let body = asked.lock().unwrap().clone();
-        assert!(body.contains("grant_type=authorization_code") && body.contains("code=C0") && body.contains("code_verifier="), "{body}");
-    }
-
-    #[test]
-    fn an_ended_access_is_renewed_once() {
-        let renewed = Arc::new(AtomicU64::new(0));
-        let r2 = renewed.clone();
-        let host = server(move |_, p, b| {
-            if p == "/oauth/token" {
-                let n = r2.fetch_add(1, Ordering::SeqCst);
-                assert!(b.contains(&format!("refresh_token=r{n}")), "{b}");
-                return (200, json!({"access_token": "new", "refresh_token": format!("r{}", n + 1), "expires_in": 3600}).to_string());
-            }
-            (200, json!({"urn": "soundcloud:users:7", "username": "A"}).to_string())
-        });
-        let a = account(&host);
-        a.kept.lock().unwrap().expires_at_ms = 0;
-        thread::scope(|s| (0..4).for_each(|_| { s.spawn(|| a.get("/me").unwrap()); }));
-        assert_eq!(renewed.load(Ordering::SeqCst), 1);
-        // The access never leaves for another site.
-        assert!(a.request("GET", "https://example.com/x", None).is_err());
+        json!({"id": id, "urn": format!("soundcloud:tracks:{id}"), "kind": "track", "title": format!("T{id}"), "duration": 1000, "policy": "ALLOW", "permalink_url": format!("https://soundcloud.com/a/t{id}"),
+            "artwork_url": "https://i1.sndcdn.com/artworks-x-large.jpg", "user": user(7)})
     }
 
     #[test]
     fn a_playlist_is_changed_only_when_read_whole() {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let s2 = sent.clone();
-        let host = server(move |m, p, b| {
+        let a = account(move |m, p, b| {
             let r = match (m, p) {
                 ("PUT", _) => {
-                    s2.lock().unwrap().push(b.to_owned());
+                    s2.lock().unwrap().push((p.to_owned(), b.unwrap()["playlist"]["tracks"].to_string()));
                     json!({})
                 }
-                ("GET", "/me") => json!({"urn": "soundcloud:users:7", "username": "A"}),
-                ("GET", p) if p.contains("page2") => json!({"collection": [song(3)]}),
-                ("GET", p) if p.contains("/tracks?") => json!({"collection": [song(1), song(2)], "next_href": "HOST/playlists/page2"}),
-                // One song hidden by SoundCloud in the second list.
-                (_, p) => json!({"urn": "soundcloud:playlists:1", "title": "P", "track_count": if p.contains("playlists:1") { 3 } else { 4 }, "user": {"urn": "soundcloud:users:7", "username": "A"}}),
+                ("GET", "/me") => user(7),
+                // Song 2 is not given: removed, or not for this country.
+                ("GET", "/tracks?ids=2,3") => json!([song(3)]),
+                ("GET", p) => json!({"id": 1, "title": "P", "track_count": if p.ends_with("/1") { 3 } else { 4 }, "user": user(7), "tracks": [song(1), {"id": 2, "kind": "track"}, {"id": 3, "kind": "track"}]}),
+                _ => panic!("{m} {p}"),
             };
-            (200, r.to_string())
+            (200, r)
         });
-        let a = account(&host);
         let l = a.playlist("soundcloud:playlists:1").unwrap();
-        assert_eq!((l.tracks.len(), l.editable, l.images.len()), (3, true, 3));
-        assert_eq!(a.link_of("soundcloud:tracks:2"), "https://soundcloud.com/a/t2");
-        a.remove_from_playlist("soundcloud:playlists:1", &["1/soundcloud:tracks:2".into()]).unwrap();
+        assert_eq!(l.tracks.iter().map(|t| (t.name.as_str(), t.uid.as_deref().unwrap())).collect::<Vec<_>>(), [("T1", "0/soundcloud:tracks:1"), ("T3", "2/soundcloud:tracks:3")]);
+        assert_eq!((l.editable, l.images.len(), l.total), (true, 3, 3));
+        assert_eq!(a.link_of("soundcloud:tracks:3"), "https://soundcloud.com/a/t3");
+        a.remove_from_playlist("soundcloud:playlists:1", &["2/soundcloud:tracks:3".into()]).unwrap();
         a.add_to_playlist("soundcloud:playlists:1", &["soundcloud:tracks:9".into()]).unwrap();
-        let ids = |b: &str| serde_json::from_str::<Value>(b).unwrap()["playlist"]["tracks"].as_array().unwrap().iter().map(|t| id_of(t["urn"].as_str().unwrap()).to_owned()).collect::<Vec<_>>().join(" ");
-        assert_eq!(sent.lock().unwrap().iter().map(|b| ids(b)).collect::<Vec<_>>(), ["1 3", "1 2 3 9"]);
+        // The song not shown is still in the list written back.
+        assert_eq!(*sent.lock().unwrap(), [("/playlists/1".to_owned(), "[1,2]".to_owned()), ("/playlists/1".to_owned(), "[1,2,3,9]".to_owned())]);
         assert!(a.add_to_playlist("soundcloud:playlists:2", &["soundcloud:tracks:9".into()]).is_err());
         assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_library_has_the_account_s_lists() {
+        let a = account(|m, p, _| {
+            assert_eq!(m, "GET");
+            let list = |id: u32, by: u32, album: bool| json!({"created_at": "x", "type": "playlist", "playlist": {"id": id, "kind": "playlist", "title": format!("P{id}"), "is_album": album, "user": user(by)}});
+            (200, match p {
+                "/me" => user(7),
+                "/users/7/playlists/liked_and_owned?limit=100" => json!({"collection": [list(1, 7, false), list(2, 8, true)], "next_href": "https://api-v2.soundcloud.com/more"}),
+                "https://api-v2.soundcloud.com/more" => json!({"collection": [list(3, 7, false)], "next_href": "https://api-v2.soundcloud.com/end"}),
+                "https://api-v2.soundcloud.com/end" => json!({"collection": [], "next_href": "https://api-v2.soundcloud.com/end2"}),
+                "/users/7/followings?limit=200" => json!({"collection": [user(9)], "next_href": null}),
+                "/me/track_likes/ids?limit=5000" => json!({"collection": [5, 6], "next_href": null}),
+                p => panic!("{p}"),
+            })
+        });
+        let l = a.library().unwrap();
+        assert_eq!(l.iter().map(|i| (i.name.as_str(), i.kind)).collect::<Vec<_>>(), [("Titres likés", MediaKind::Collection), ("P1", MediaKind::Playlist), ("P2", MediaKind::Album), ("P3", MediaKind::Playlist), ("U9", MediaKind::Artist)]);
+        assert_eq!(a.my_playlists().unwrap().len(), 2);
+        assert_eq!(a.are_liked(&["soundcloud:tracks:5".into(), "soundcloud:tracks:1".into()]).unwrap().iter().map(|x| x.1).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn signed_out_on_the_site_is_signed_out_here() {
+        let a = account(|_, _, _| (401, Value::Null));
+        assert!(a.library().is_err() && !a.is_signed_in());
     }
 }
