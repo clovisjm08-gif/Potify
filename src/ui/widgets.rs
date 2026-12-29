@@ -391,6 +391,17 @@ pub enum Icon {
     /// Sharing: an arrow going up out of a box.
     Share,
     Close,
+    // The Settings page's.
+    Palette,
+    Drop,
+    Picture,
+    /// Two panes of glass, one over the other.
+    Layers,
+    Sliders,
+    Keyboard,
+    Power,
+    Refresh,
+    Trash,
 }
 
 /// Paints `icon` in `rect` with `color`.
@@ -573,6 +584,72 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Close => {
             painter.line_segment([p(-0.3, -0.3), p(0.3, 0.3)], stroke);
             painter.line_segment([p(-0.3, 0.3), p(0.3, -0.3)], stroke);
+        }
+        Icon::Palette => {
+            painter.circle_stroke(c, 0.42 * s, stroke);
+            for (x, y) in [(-0.2, -0.02), (-0.06, -0.22), (0.18, -0.14)] {
+                painter.circle_filled(p(x, y), 0.07 * s, color);
+            }
+            painter.circle_filled(p(0.13, 0.17), 0.12 * s, color);
+        }
+        Icon::Drop => {
+            let mut pts = vec![p(0.0, -0.44)];
+            // The round part, from the right side to the left one.
+            pts.extend((0..=16).map(|i| {
+                let a = -0.45 + (std::f32::consts::PI + 0.9) * i as f32 / 16.0;
+                p(0.29 * a.cos(), 0.13 + 0.29 * a.sin())
+            }));
+            painter.add(Shape::closed_line(pts, stroke));
+        }
+        Icon::Picture => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(0.84 * s, 0.7 * s)), 0.1 * s, stroke, StrokeKind::Middle);
+            painter.circle_filled(p(-0.18, -0.12), 0.07 * s, color);
+            painter.add(Shape::line(vec![p(-0.36, 0.26), p(-0.1, 0.04), p(0.04, 0.16), p(0.2, -0.02), p(0.38, 0.18)], stroke));
+        }
+        Icon::Layers => {
+            painter.add(Shape::closed_line(vec![p(0.0, -0.4), p(0.42, -0.14), p(0.0, 0.12), p(-0.42, -0.14)], stroke));
+            painter.add(Shape::line(vec![p(-0.42, 0.12), p(0.0, 0.38), p(0.42, 0.12)], stroke));
+        }
+        Icon::Sliders => {
+            for (x, y) in [(-0.3, 0.12), (0.0, -0.16), (0.3, 0.04)] {
+                painter.line_segment([p(x, -0.4), p(x, 0.4)], stroke);
+                painter.circle_filled(p(x, y), 0.11 * s, color);
+            }
+        }
+        Icon::Keyboard => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(0.92 * s, 0.6 * s)), 0.1 * s, stroke, StrokeKind::Middle);
+            for x in [-0.26, 0.0, 0.26] {
+                painter.circle_filled(p(x, -0.1), 0.05 * s, color);
+            }
+            painter.line_segment([p(-0.2, 0.12), p(0.2, 0.12)], stroke);
+        }
+        Icon::Power | Icon::Refresh => {
+            // An arc open at the top (power), or at the upper right with an arrow (refresh).
+            let (from, turn) = if icon == Icon::Power { (-0.9, 4.95) } else { (-0.35, 5.0) };
+            let r = if icon == Icon::Power { 0.36 } else { 0.35 };
+            let arc: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a: f32 = from + turn * i as f32 / 24.0;
+                    p(r * a.cos(), 0.04 + r * a.sin())
+                })
+                .collect();
+            let (tip, before) = (arc[24], arc[22]);
+            painter.add(Shape::line(arc, stroke));
+            if icon == Icon::Power {
+                painter.line_segment([p(0.0, -0.42), p(0.0, 0.0)], stroke);
+            } else {
+                let along = (tip - before).normalized() * 0.2 * s;
+                let across = vec2(-along.y, along.x) * 0.85;
+                painter.add(Shape::convex_polygon(vec![tip + along, tip + across, tip - across], color, Stroke::NONE));
+            }
+        }
+        Icon::Trash => {
+            painter.line_segment([p(-0.36, -0.24), p(0.36, -0.24)], stroke);
+            painter.add(Shape::line(vec![p(-0.13, -0.26), p(-0.13, -0.4), p(0.13, -0.4), p(0.13, -0.26)], stroke));
+            painter.add(Shape::line(vec![p(-0.27, -0.22), p(-0.22, 0.4), p(0.22, 0.4), p(0.27, -0.22)], stroke));
+            for x in [-0.08, 0.08] {
+                painter.line_segment([p(x, -0.06), p(x, 0.24)], stroke);
+            }
         }
         Icon::Clock => {
             painter.circle_stroke(c, 0.36 * s, stroke);
@@ -863,21 +940,16 @@ pub fn pill_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     resp
 }
 
-/// An on/off switch (Settings page), green when on. Clicking it flips `on`.
-pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
-    if enabled && resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let off = if resp.hovered() && enabled { Color32::from_gray(140) } else { Color32::from_gray(110) };
-    let fill = lerp_color(off, accent(), t);
-    let fill = if enabled { fill } else { fill.gamma_multiply(0.4) };
-    ui.painter().rect_filled(rect, 11.0, fill);
+/// An on/off switch (Settings page), in the accent when on; the line it is on takes the clicks.
+pub fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool, enabled: bool, hovered: bool) {
+    let t = ui.ctx().animate_bool_with_time(id.with("switch"), on, 0.12);
+    let off = Color32::from_white_alpha(if hovered && enabled { 84 } else { 56 });
+    let [a, b] = [off, accent()].map(|c| c.to_array());
+    let [r, g, b, a] = std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8);
+    let fill = Color32::from_rgba_premultiplied(r, g, b, a);
+    ui.painter().rect_filled(rect, 11.0, if enabled { fill } else { fill.gamma_multiply(0.4) });
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, if enabled { lerp_color(Color32::BLACK, on_accent(), t) } else { Color32::from_gray(60) });
-    resp
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0 + t, if enabled { lerp_color(TEXT, on_accent(), t) } else { DIM });
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
