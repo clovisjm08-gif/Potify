@@ -1,9 +1,14 @@
-## MoodWave 0.5.3
+## MoodWave 0.5.4
 
-### Barre de son
+### Réglages
+- **Les thèmes en flaques** : dans Réglages → Apparence, chaque thème est maintenant une flaque de ses deux couleurs, qui grossit et tourne doucement sous la souris. Les neuf thèmes et leurs couleurs ne changent pas, et rien ne bouge quand la souris est ailleurs ou que « Petites animations » est désactivé.
+
+### Déjà dans la 0.5.3
+
+#### Barre de son
 - **Le vrai volume** : à la réouverture de MoodWave, la barre de son retrouve ton dernier niveau, au lieu de s'afficher au maximum. Elle se recale aussi quand une chanson se lance et quand tu reviens sur la fenêtre.
 
-### Linux
+#### Linux
 - **Démarrage réparé** : MoodWave s'ouvre aussi sur les systèmes qui n'ont pas `libxkbcommon-x11`. Avant, il s'arrêtait sans rien dire.
 - **Connexion gardée** : fermer MoodWave juste après s'être connecté à Spotify ne fait plus perdre la connexion.
 - **Un message en cas de problème** : si la fenêtre ne peut pas s'ouvrir, MoodWave dit pourquoi et ferme le navigateur qu'il avait lancé.

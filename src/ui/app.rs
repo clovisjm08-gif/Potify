@@ -5434,17 +5434,11 @@ impl PotifyApp {
         ui.add_space(4.0);
         ui.label(RichText::new("Thèmes").size(15.0).color(TEXT));
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-            for p in super::theme::PRESETS {
-                let selected = self.settings.accent == p.accent && self.settings.background == p.background;
-                if theme_swatch(ui, p.name, p.accent, p.background, selected).clicked() {
-                    self.settings.accent = p.accent;
-                    self.settings.background = p.background;
-                    changed = true;
-                }
-            }
-        });
+        if let Some(p) = super::palettes::view(ui, self.settings.accent, self.settings.background, self.settings.motion) {
+            self.settings.accent = p.accent;
+            self.settings.background = p.background;
+            changed = true;
+        }
         ui.add_space(14.0);
 
         let mut accent = self.settings.accent;
@@ -5512,29 +5506,6 @@ impl PotifyApp {
             let _ = bridge.reload();
         });
     }
-}
-
-/// A preset of the Settings page: its background, a disc of its accent and its name.
-fn theme_swatch(ui: &mut Ui, name: &str, accent: [u8; 3], background: [u8; 3], selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(132.0, 64.0), Sense::click());
-    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-    let bgc = rgb(background);
-    let panel = Color32::from_rgb(background[0].saturating_add(18), background[1].saturating_add(18), background[2].saturating_add(18));
-    let p = ui.painter();
-    p.rect_filled(rect, 10.0, bgc);
-    p.rect_filled(rect.shrink(5.0), 7.0, panel);
-    let disc = pos2(rect.left() + 26.0, rect.center().y);
-    p.circle_filled(disc, if resp.hovered() { 13.0 } else { 12.0 }, rgb(accent));
-    paint_icon(p, Rect::from_center_size(disc, vec2(10.0, 10.0)), Icon::Play, if luminance_dark(accent) { Color32::WHITE } else { Color32::BLACK });
-    text_trunc(ui, pos2(rect.left() + 46.0, rect.center().y - 9.0), name, 13.0, TEXT, rect.width() - 54.0);
-    let stroke = if selected { egui::Stroke::new(2.0, rgb(accent)) } else if resp.hovered() { egui::Stroke::new(1.0, SUBDUED) } else { egui::Stroke::new(1.0, Color32::from_gray(60)) };
-    p.rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
-    resp.on_hover_text(name)
-}
-
-/// A colour on which white reads better than black.
-fn luminance_dark(c: [u8; 3]) -> bool {
-    (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) < 140.0
 }
 
 fn settings_section(ui: &mut Ui, text: &str) {
