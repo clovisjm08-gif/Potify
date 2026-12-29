@@ -47,7 +47,7 @@ impl Rng {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }
@@ -272,7 +272,7 @@ pub fn interleave(own: Vec<String>, picks: &[String]) -> Vec<String> {
 /// The lists the smart shuffle can play in its own order (an artist's page, a single song or a
 /// podcast are left to Spotify's shuffle).
 pub fn can_order(context_uri: &str) -> bool {
-    context_uri.starts_with("spotify:playlist:") || context_uri.starts_with("spotify:album:") || context_uri.ends_with(":collection")
+    ["spotify:playlist:", "spotify:album:", "soundcloud:playlists:"].iter().any(|p| context_uri.starts_with(p)) || context_uri.ends_with(":collection")
 }
 
 #[cfg(test)]

@@ -27,6 +27,8 @@ const START_WITHIN: Duration = Duration::from_secs(25);
 pub enum News {
     State(PlayerState),
     Queue(Queue),
+    /// The list could not go on.
+    Stopped(String),
 }
 
 type OnNews = Box<dyn Fn(News) + Send + Sync>;
@@ -53,6 +55,11 @@ pub struct SoundCloud {
     link: Mutex<String>,
     state: Mutex<Option<PlayerState>>,
     queue: Mutex<Queue>,
+    /// The list playing, kept here (None: a link, whose list the Widget keeps).
+    list: Mutex<Option<List>>,
+    /// Kept from one list to the next, as Spotify does.
+    modes: Mutex<(bool, Repeat)>,
+    volume: Mutex<Option<f32>>,
     on_news: OnceLock<OnNews>,
 }
 
@@ -81,6 +88,8 @@ impl SoundCloud {
         let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         *self.link.lock().unwrap() = sound.link.clone();
         *self.queue.lock().unwrap() = Queue::default();
+        *self.list.lock().unwrap() = None;
+        self.set_volume(volume);
         self.playing.store(false, Ordering::SeqCst);
         self.failed.store(false, Ordering::SeqCst);
         self.active.store(true, Ordering::SeqCst);
@@ -90,7 +99,7 @@ impl SoundCloud {
         self.tell(News::State(shown));
         self.tell(News::Queue(Queue::default()));
 
-        let r = self.load(number, &sound.source, volume);
+        let r = self.load(number, &sound.source, 0, false);
         if self.asked.load(Ordering::SeqCst) != number {
             return Ok(());
         }
@@ -100,9 +109,179 @@ impl SoundCloud {
         r
     }
 
-    fn load(self: &Arc<Self>, number: u64, source: &str, volume: f32) -> Result<(), String> {
+    /// The shuffle the next list starts with.
+    pub fn set_shuffle_mode(&self, on: bool) {
+        self.modes.lock().unwrap().0 = on;
+    }
+
+    pub fn set_volume(&self, level: f32) {
+        *self.volume.lock().unwrap() = Some(level);
+    }
+
+    /// Plays `songs` from the one at `first`, at `start_ms` in it. As `play`, returns once it plays.
+    pub fn play_list(self: &Arc<Self>, context: &str, songs: Vec<NowPlaying>, first: usize, start_ms: i64) -> Result<(), String> {
+        let (shuffle, repeat) = *self.modes.lock().unwrap();
+        let list = List::new(context, songs, first, shuffle, repeat).ok_or("aucun titre à lire")?;
+        *self.list.lock().unwrap() = Some(list);
+        self.active.store(true, Ordering::SeqCst);
+        self.play_current(start_ms)
+    }
+
+    /// The song the list is at. One that cannot be played is passed over, a few times.
+    fn play_current(self: &Arc<Self>, mut start_ms: i64) -> Result<(), String> {
+        let mut tries = 0;
+        loop {
+            let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+            self.playing.store(false, Ordering::SeqCst);
+            self.failed.store(false, Ordering::SeqCst);
+            let Some(mut shown) = self.list.lock().unwrap().as_ref().map(List::state) else { return Ok(()) };
+            shown.is_buffering = true;
+            shown.position_ms = start_ms;
+            let uri = shown.item.as_ref().map(|i| i.uri.clone()).unwrap_or_default();
+            *self.state.lock().unwrap() = Some(shown.clone());
+            self.tell(News::State(shown));
+            self.tell_queue();
+            let source = format!("https://api.soundcloud.com/tracks/{}", crate::models::id_of(&uri));
+            let r = self.load(number, &source, start_ms, true);
+            if self.asked.load(Ordering::SeqCst) != number {
+                return Ok(());
+            }
+            let Err(e) = r else { return Ok(()) };
+            crate::log::log(&format!("SoundCloud : {uri} ne se lit pas : {e}"));
+            tries += 1;
+            start_ms = 0;
+            let more = self.failed.load(Ordering::SeqCst) && tries < 5 && self.list.lock().unwrap().as_mut().is_some_and(|l| l.next(false));
+            if !more {
+                self.leave();
+                return Err(e);
+            }
+        }
+    }
+
+    fn play_soon(self: &Arc<Self>) {
+        let me = self.clone();
+        thread::spawn(move || {
+            if let Err(e) = me.play_current(0) {
+                crate::log::log(&format!("SoundCloud : la suite ne se lit pas : {e}"));
+                me.tell(News::Stopped(e));
+            }
+        });
+    }
+
+    /// The list's queue, told to the interface.
+    fn tell_queue(&self) {
+        let Some(q) = self.list.lock().unwrap().as_ref().map(|l| l.queue.clone()) else { return };
+        *self.queue.lock().unwrap() = q.clone();
+        self.tell(News::Queue(q));
+    }
+
+    /// The song ended, or "Suivant".
+    fn go_on(self: &Arc<Self>, ended: bool) {
+        let more = self.list.lock().unwrap().as_mut().is_some_and(|l| l.next(ended));
+        if more {
+            self.play_soon();
+        } else if ended {
+            // The end of the list: paused on its last song.
+            let last = self.state.lock().unwrap().as_mut().map(|s| {
+                s.is_paused = true;
+                s.position_ms = 0;
+                s.clone()
+            });
+            if let Some(s) = last {
+                self.tell(News::State(s));
+            }
+        }
+    }
+
+    /// A command about the list, when MoodWave keeps it (None: not one of those).
+    fn call_list(self: &Arc<Self>, method: &str, args: &Value, known: &dyn Fn(&str) -> Option<NowPlaying>) -> Option<Result<Value, String>> {
+        let mut held = self.list.lock().unwrap();
+        let list = held.as_mut()?;
+        let uid = |v: &Value| v["uid"].as_str().unwrap_or_default().to_owned();
+        let ok = Some(Ok(Value::Null));
+        match method {
+            "player.next" => {
+                drop(held);
+                self.go_on(false);
+                return ok;
+            }
+            "player.previous" => {
+                let at = self.state.lock().unwrap().as_ref().map_or(0, |s| s.position_now(crate::spotify::now_ms()));
+                // Back past the first 3 seconds: the same song from its start, as with Spotify.
+                if at > 3000 || !list.previous() {
+                    drop(held);
+                    return Some(self.page_call("seek(0)"));
+                }
+                drop(held);
+                self.play_soon();
+                return ok;
+            }
+            "queue.skipTo" => {
+                if !list.skip_to(&uid(args)) {
+                    return Some(Err("titre introuvable dans la file".into()));
+                }
+                drop(held);
+                self.play_soon();
+                return ok;
+            }
+            "player.setRepeat" => {
+                list.repeat = match args["mode"].as_i64() {
+                    Some(1) => Repeat::Context,
+                    Some(2) => Repeat::Track,
+                    _ => Repeat::Off,
+                };
+                self.modes.lock().unwrap().1 = list.repeat;
+            }
+            "player.setShuffle" => {
+                list.set_shuffle(args["on"] == true);
+                self.modes.lock().unwrap().0 = list.shuffle;
+            }
+            "queue.add" => {
+                let uris = args["uris"].as_array().cloned().unwrap_or_default();
+                let songs: Vec<NowPlaying> = uris.iter().filter_map(|u| known(u.as_str()?)).collect();
+                if songs.is_empty() {
+                    return Some(Err("ce titre ne peut pas aller dans la file de SoundCloud".into()));
+                }
+                list.add(songs);
+            }
+            "queue.clear" => list.queue.queued.clear(),
+            "queue.remove" => args["items"].as_array().into_iter().flatten().for_each(|i| list.queue.remove(&uid(i))),
+            "queue.reorder" => {
+                let after = !args["after"].is_null();
+                let target = uid(if after { &args["after"] } else { &args["before"] });
+                for i in args["items"].as_array().into_iter().flatten() {
+                    list.queue.move_next_to(&uid(i), &target, after);
+                }
+            }
+            _ => return None,
+        }
+        let shown = list.state();
+        drop(held);
+        // What the list says of the state (modes, the songs around) is told at once.
+        let state = {
+            let mut s = self.state.lock().unwrap();
+            s.as_mut().map(|s| {
+                (s.shuffle, s.repeat, s.previous, s.next) = (shown.shuffle, shown.repeat, shown.previous, shown.next);
+                s.clone()
+            })
+        };
+        if let Some(s) = state {
+            self.tell(News::State(s));
+        }
+        self.tell_queue();
+        ok
+    }
+
+    fn page_call(&self, js: &str) -> Result<Value, String> {
+        let cdp = self.page.lock().unwrap().as_ref().map(|p| p.cdp.clone()).ok_or("SoundCloud démarre encore")?;
+        crate::log::log(&format!("SoundCloud : {js}"));
+        evaluate(&cdp, &format!("window.MoodWave.{js}"))
+    }
+
+    fn load(self: &Arc<Self>, number: u64, source: &str, start_ms: i64, listed: bool) -> Result<(), String> {
         let cdp = self.start()?;
-        let call = format!("window.MoodWave.load({number}, {}, {})", Value::from(source), percent(volume));
+        let volume = self.volume.lock().unwrap().unwrap_or(1.0);
+        let call = format!("window.MoodWave.load({number}, {}, {}, {start_ms}, {listed})", Value::from(source), percent(volume));
         evaluate(&cdp, &call)?;
         let since = Instant::now();
         while since.elapsed() < START_WITHIN {
@@ -194,13 +373,21 @@ impl SoundCloud {
         if was {
             self.asked.fetch_add(1, Ordering::SeqCst);
             *self.state.lock().unwrap() = None;
+            *self.list.lock().unwrap() = None;
             self.close();
         }
         was
     }
 
     /// A player command (the Spotify bridge's names), for SoundCloud.
-    pub fn call(&self, method: &str, args: &Value) -> Result<Value, String> {
+    /// `known`: a song read before, from its uri (for the queue).
+    pub fn call(self: &Arc<Self>, method: &str, args: &Value, known: &dyn Fn(&str) -> Option<NowPlaying>) -> Result<Value, String> {
+        if let Some(r) = self.call_list(method, args, known) {
+            return r;
+        }
+        if method == "volume.set" {
+            self.set_volume(args["level"].as_f64().unwrap_or(1.0) as f32);
+        }
         let js = match method {
             "player.pause" => "pause()".to_owned(),
             "player.resume" => "play()".to_owned(),
@@ -218,12 +405,10 @@ impl SoundCloud {
             "player.setShuffle" => return Err("la lecture aléatoire n'existe pas avec SoundCloud".into()),
             _ => return Err("pas possible pendant la lecture de SoundCloud".into()),
         };
-        let cdp = self.page.lock().unwrap().as_ref().map(|p| p.cdp.clone()).ok_or("SoundCloud démarre encore")?;
-        crate::log::log(&format!("SoundCloud : {js}"));
-        evaluate(&cdp, &format!("window.MoodWave.{js}"))
+        self.page_call(&js)
     }
 
-    fn handle(&self, m: &Value) {
+    fn handle(self: &Arc<Self>, m: &Value) {
         if m["gen"].as_u64() != Some(self.asked.load(Ordering::SeqCst)) || !self.is_active() {
             return;
         }
@@ -231,6 +416,10 @@ impl SoundCloud {
             "state" => {
                 let link = self.link.lock().unwrap().clone();
                 let mut s = state_of(m, &link, crate::spotify::now_ms());
+                if let Some(l) = self.list.lock().unwrap().as_ref() {
+                    // The song as the pages show it; the Widget says only where it is.
+                    s = PlayerState { is_paused: s.is_paused, position_ms: s.position_ms, timestamp_ms: s.timestamp_ms, duration_ms: s.duration_ms, ..l.state() };
+                }
                 let mut last = self.state.lock().unwrap();
                 if s.item.is_none() {
                     s.item = last.as_ref().and_then(|l| l.item.clone());
@@ -247,11 +436,163 @@ impl SoundCloud {
                 *self.queue.lock().unwrap() = q.clone();
                 self.tell(News::Queue(q));
             }
+            // On a thread: this one reads the page's answers.
+            "finished" => {
+                let me = self.clone();
+                let number = m["gen"].as_u64();
+                thread::spawn(move || {
+                    if number == Some(me.asked.load(Ordering::SeqCst)) {
+                        me.go_on(true);
+                    }
+                });
+            }
             "error" => {
                 crate::log::log("SoundCloud : le lecteur refuse ce lien");
                 self.failed.store(true, Ordering::SeqCst);
             }
             _ => {}
+        }
+    }
+}
+
+/// A list of songs MoodWave plays one after the other: what the Spotify page does for its own.
+struct List {
+    context: String,
+    /// The list in its own order (each song with its own uid).
+    songs: Vec<NowPlaying>,
+    /// Played before, the last one at the end.
+    before: Vec<NowPlaying>,
+    queue: Queue,
+    shuffle: bool,
+    repeat: Repeat,
+    uids: usize,
+}
+
+fn mix(songs: &mut [NowPlaying]) {
+    let mut rng = crate::shuffle::Rng::fresh();
+    for i in (1..songs.len()).rev() {
+        songs.swap(i, rng.below(i + 1));
+    }
+}
+
+impl List {
+    fn new(context: &str, mut songs: Vec<NowPlaying>, first: usize, shuffle: bool, repeat: Repeat) -> Option<List> {
+        for (i, s) in songs.iter_mut().enumerate() {
+            s.uid = Some(format!("l{i}"));
+        }
+        let current = songs.get(first)?.clone();
+        let mut l = List {
+            context: context.to_owned(),
+            before: songs[..first].to_vec(),
+            queue: Queue { current: Some(current), queued: vec![], next_up: songs[first + 1..].to_vec() },
+            songs,
+            shuffle: false,
+            repeat,
+            uids: 0,
+        };
+        if shuffle {
+            l.set_shuffle(true);
+        }
+        Some(l)
+    }
+
+    fn state(&self) -> PlayerState {
+        let item = self.queue.current.clone();
+        PlayerState {
+            duration_ms: item.as_ref().map_or(0, |i| i.duration_ms),
+            item,
+            context_uri: Some(self.context.clone()),
+            timestamp_ms: crate::spotify::now_ms(),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            previous: self.before.last().cloned(),
+            next: self.queue.queued.first().or(self.queue.next_up.first()).cloned(),
+            ..Default::default()
+        }
+    }
+
+    fn go(&mut self, to: NowPlaying) {
+        if let Some(c) = self.queue.current.replace(to) {
+            self.before.push(c);
+        }
+    }
+
+    /// To the next song (`ended`: by itself, "repeat this song" then plays it again). False: none.
+    fn next(&mut self, ended: bool) -> bool {
+        if ended && self.repeat == Repeat::Track {
+            return true;
+        }
+        if self.queue.queued.is_empty() && self.queue.next_up.is_empty() {
+            if self.repeat == Repeat::Off || self.songs.is_empty() {
+                return false;
+            }
+            self.queue.next_up = self.songs.clone();
+            if self.shuffle {
+                mix(&mut self.queue.next_up);
+            }
+            let to = self.queue.next_up.remove(0);
+            self.before.clear();
+            self.queue.current = Some(to);
+            return true;
+        }
+        let from = if self.queue.queued.is_empty() { &mut self.queue.next_up } else { &mut self.queue.queued };
+        let to = from.remove(0);
+        self.go(to);
+        true
+    }
+
+    fn previous(&mut self) -> bool {
+        let Some(p) = self.before.pop() else { return false };
+        if let Some(c) = self.queue.current.replace(p) {
+            self.queue.next_up.insert(0, c);
+        }
+        true
+    }
+
+    fn skip_to(&mut self, uid: &str) -> bool {
+        let at = |l: &[NowPlaying]| l.iter().position(|s| s.uid.as_deref() == Some(uid));
+        if let Some(i) = at(&self.queue.queued) {
+            let to = self.queue.queued.drain(..=i).next_back().unwrap();
+            self.go(to);
+        } else if let Some(i) = at(&self.queue.next_up) {
+            let mut passed: Vec<NowPlaying> = self.queue.next_up.drain(..=i).collect();
+            let to = passed.pop().unwrap();
+            self.go(to);
+            let last = self.before.len();
+            // The songs passed over are behind too, the one that played before them.
+            self.before.splice(last..last, passed);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn add(&mut self, songs: Vec<NowPlaying>) {
+        for mut s in songs {
+            self.uids += 1;
+            s.uid = Some(format!("q{}", self.uids));
+            self.queue.queued.push(s);
+        }
+    }
+
+    /// On: everything else in the list comes after this song, mixed. Off: the list goes on in its
+    /// own order from this song.
+    fn set_shuffle(&mut self, on: bool) {
+        if on == self.shuffle {
+            return;
+        }
+        self.shuffle = on;
+        let here = self.queue.current.as_ref().and_then(|c| c.uid.clone());
+        let at = self.songs.iter().position(|s| s.uid == here);
+        if on {
+            self.queue.next_up = self.songs.iter().filter(|s| s.uid != here).cloned().collect();
+            mix(&mut self.queue.next_up);
+            self.before.clear();
+        } else {
+            // A song added to the queue is nowhere in the list: the list goes on from its start.
+            let next = at.map_or(0, |i| i + 1);
+            self.queue.next_up = self.songs[next..].to_vec();
+            self.before = self.songs[..at.unwrap_or(0)].to_vec();
         }
     }
 }
@@ -361,7 +702,7 @@ fn queue_json(q: &Queue) -> Value {
             "artists": s.artists.iter().map(|a| json!({"uri": a.uri, "name": a.name})).collect::<Vec<_>>(),
         })
     };
-    json!({"current": q.current.as_ref().map(song), "queued": [], "nextUp": q.next_up.iter().map(song).collect::<Vec<_>>()})
+    json!({"current": q.current.as_ref().map(song), "queued": q.queued.iter().map(song).collect::<Vec<_>>(), "nextUp": q.next_up.iter().map(song).collect::<Vec<_>>()})
 }
 
 /// SoundCloud gives a 100-pixel cover; the same address has a 500-pixel one.
@@ -511,6 +852,45 @@ pub fn save(list: &[Saved]) {
 mod tests {
     use super::*;
 
+    fn songs(n: usize) -> Vec<NowPlaying> {
+        (0..n).map(|i| NowPlaying { uri: format!("soundcloud:tracks:{i}"), name: format!("{i}"), ..Default::default() }).collect()
+    }
+
+    fn names(l: &[NowPlaying]) -> String {
+        l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_list_goes_on_and_back() {
+        assert!(List::new("c", vec![], 0, false, Repeat::Off).is_none());
+        let mut l = List::new("c", songs(5), 1, false, Repeat::Off).unwrap();
+        let here = |l: &List| l.queue.current.as_ref().unwrap().name.clone();
+        assert_eq!((here(&l), names(&l.queue.next_up)), ("1".into(), "2 3 4".into()));
+        l.add(vec![NowPlaying { name: "x".into(), ..Default::default() }]);
+        // The queue first, then the list.
+        assert!(l.next(true) && here(&l) == "x" && l.next(true) && here(&l) == "2");
+        assert!(l.previous() && here(&l) == "x" && l.previous() && here(&l) == "1" && l.previous() && here(&l) == "0" && !l.previous());
+        assert!(l.skip_to("l3") && here(&l) == "3" && !l.skip_to("l9"));
+        assert_eq!((names(&l.queue.next_up), l.state().previous.unwrap().name), ("4".into(), "2".into()));
+        assert!(l.next(false) && !l.next(true));
+        l.repeat = Repeat::Track;
+        assert!(l.next(true) && here(&l) == "4");
+        l.repeat = Repeat::Context;
+        assert!(l.next(false) && here(&l) == "0" && names(&l.queue.next_up) == "1 2 3 4");
+    }
+
+    #[test]
+    fn shuffled_then_back_in_order() {
+        let mut l = List::new("c", songs(30), 10, true, Repeat::Off).unwrap();
+        assert_eq!((l.queue.current.as_ref().unwrap().name.as_str(), l.queue.next_up.len()), ("10", 29));
+        let mut all: Vec<usize> = l.queue.next_up.iter().map(|s| s.name.parse().unwrap()).collect();
+        assert!(!all.is_sorted());
+        all.sort();
+        assert_eq!(all, (0..30).filter(|i| *i != 10).collect::<Vec<_>>());
+        l.set_shuffle(false);
+        assert_eq!((l.queue.next_up[0].name.as_str(), l.queue.next_up.len(), l.before.len()), ("11", 19, 10));
+    }
+
     #[test]
     fn links_as_pasted() {
         let ok = |t: &str, l: &str| assert_eq!(parse_link(t).as_deref(), Some(l), "{t}");
@@ -562,7 +942,7 @@ mod tests {
         let wait = |what: &str, ok: &dyn Fn(&PlayerState) -> bool| {
             let t = Instant::now();
             while !sc.state().is_some_and(|s| ok(&s)) {
-                assert!(t.elapsed() < Duration::from_secs(20), "{what} : {:?}", sc.state());
+                assert!(t.elapsed() < Duration::from_secs(25), "{what} : {:?}", sc.state());
                 thread::sleep(Duration::from_millis(100));
             }
             println!("{what} : ok en {} ms", t.elapsed().as_millis());
@@ -575,11 +955,11 @@ mod tests {
         // On Windows, in MoodWave's own player, not in a browser instead of it.
         #[cfg(windows)]
         assert!(sc.page.lock().unwrap().as_mut().unwrap().browser.trim(), "WebView2 non utilisé");
-        sc.call("player.pause", &Value::Null).unwrap();
+        sc.call("player.pause", &Value::Null, &|_| None).unwrap();
         wait("pause", &|s| s.is_paused);
-        sc.call("player.seek", &json!({"positionMs": 60_000})).unwrap();
+        sc.call("player.seek", &json!({"positionMs": 60_000}), &|_| None).unwrap();
         wait("avance", &|s| s.position_ms >= 59_000);
-        sc.call("player.resume", &Value::Null).unwrap();
+        sc.call("player.resume", &Value::Null, &|_| None).unwrap();
         wait("reprise", &|s| !s.is_paused && s.position_ms > 61_000);
 
         let list = look_up(&agent, "https://soundcloud.com/forss/sets/soulhack").unwrap();
@@ -588,10 +968,16 @@ mod tests {
         wait("playlist", &|s| !s.is_paused && s.position_ms > 0 && s.duration_ms > 0);
         let first = sc.state().unwrap().item.unwrap().uri;
         println!("file : {} titres connus", sc.queue.lock().unwrap().next_up.len());
-        sc.call("player.next", &Value::Null).unwrap();
+        sc.call("player.next", &Value::Null, &|_| None).unwrap();
         wait("titre suivant", &|s| !s.is_paused && s.item.as_ref().is_some_and(|i| i.uri != first));
-        sc.call("player.previous", &Value::Null).unwrap();
+        sc.call("player.previous", &Value::Null, &|_| None).unwrap();
         wait("titre précédent", &|s| !s.is_paused && s.item.as_ref().is_some_and(|i| i.uri == first));
+
+        // A list MoodWave keeps itself: two songs one after the other, from near the first's end.
+        let song = |id: &str, name: &str, ms: i64| NowPlaying { uri: format!("soundcloud:tracks:{id}"), name: name.into(), duration_ms: ms, ..Default::default() };
+        sc.play_list("soundcloud:playlists:18", vec![song("293", "Flickermood", 213_886), song("291", "Après", 0)], 0, 205_000).unwrap();
+        wait("liste, reprise à 205 s", &|s| !s.is_paused && s.position_ms >= 205_000 && s.item.as_ref().is_some_and(|i| i.name == "Flickermood"));
+        wait("liste, titre d'après tout seul", &|s| !s.is_paused && s.position_ms > 0 && s.duration_ms > 0 && s.item.as_ref().is_some_and(|i| i.name == "Après"));
         assert!(sc.leave());
         assert!(sc.page.lock().unwrap().is_none());
 

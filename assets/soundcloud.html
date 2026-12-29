@@ -34,7 +34,8 @@
 
   window.MoodWave = {
     ready: () => !!(window.SC && window.SC.Widget),
-    load(number, url, level) {
+    // `listed`: MoodWave keeps the list itself, this is one song of it, from `start` ms on.
+    load(number, url, level, start, listed) {
       gen = number; volume = level; index = 0; count = 0; repeat = 0;
       const mine = gen;
       document.querySelectorAll('iframe').forEach(f => f.remove());
@@ -46,7 +47,12 @@
       const w = widget = SC.Widget(f), E = SC.Widget.Events;
       const on = (name, act) => w.bind(name, e => { if (mine === gen) act(e); });
       on(E.READY, () => { w.setVolume(volume); post({ type: 'ready', gen: mine }); w.play(); });
-      on(E.PLAY, () => { w.setVolume(volume); report(mine, w, false, true); });
+      let from = start || 0;
+      on(E.PLAY, () => {
+        w.setVolume(volume);
+        if (from > 0) { const at = from; from = 0; w.seekTo(at); }
+        report(mine, w, false, !listed);
+      });
       on(E.PAUSE, () => report(mine, w, true, false));
       on(E.SEEK, () => w.isPaused(p => report(mine, w, p, false)));
       on(E.PLAY_PROGRESS, () => {
@@ -54,6 +60,7 @@
         if (now - lastPost > 4000) { lastPost = now; w.isPaused(p => report(mine, w, p, false)); }
       });
       on(E.FINISH, () => {
+        if (listed) { post({ type: 'finished', gen: mine }); return; }
         const last = index >= count - 1;
         if (repeat === 2 || (repeat === 1 && count <= 1)) {
           if (count > 1) w.skip(index); else { w.seekTo(0); w.play(); }

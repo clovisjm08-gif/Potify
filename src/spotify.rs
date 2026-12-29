@@ -41,6 +41,8 @@ struct ClientToken {
 
 pub struct Spotify {
     pub bridge: Arc<Bridge>,
+    /// The SoundCloud account: while it is on, the pages are its own.
+    pub soundcloud: crate::scaccount::Account,
     agent: ureq::Agent,
     ops: RwLock<HashMap<String, String>>,
     web: Mutex<Option<WebToken>>,
@@ -132,6 +134,7 @@ impl Spotify {
             .unwrap_or_default();
         let me = Arc::new(Spotify {
             bridge,
+            soundcloud: crate::scaccount::Account::new(agent.clone()),
             agent,
             ops: RwLock::new(ops),
             web: Mutex::new(None),
@@ -141,6 +144,8 @@ impl Spotify {
             username: Mutex::new(None),
             pauses: std::sync::atomic::AtomicU64::new(0),
         });
+        let weak = Arc::downgrade(&me);
+        let _ = me.bridge.known.set(Box::new(move |uri| weak.upgrade()?.soundcloud.known(uri).map(|k| k.song)));
         let updater = me.clone();
         thread::spawn(move || updater.refresh_ops());
         me
@@ -341,6 +346,9 @@ impl Spotify {
     }
 
     pub fn display_name(&self) -> Option<String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.me().ok().map(|m| m.1);
+        }
         let p = self.gql("profileAttributes", json!({})).ok()?;
         let name = p.str_at("data.me.profile.name").or_else(|| p.str_at("data.me.profile.username"))?;
         remember("account", &json!({"name": name}));
@@ -348,10 +356,16 @@ impl Spotify {
     }
 
     pub fn liked_songs_uri(&self) -> Result<String, String> {
+        if self.soundcloud.is_on() {
+            return Ok(crate::scaccount::LIKED.into());
+        }
         Ok(format!("spotify:user:{}:collection", self.username()?))
     }
 
     pub fn home(&self) -> Result<HomeFeed, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.home();
+        }
         let home = self.gql(
             "home",
             json!({
@@ -388,6 +402,9 @@ impl Spotify {
     }
 
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.search(query);
+        }
         let vars = |limit: i64| {
             json!({
                 "searchTerm": query, "offset": 0, "limit": limit, "numberOfTopResults": limit,
@@ -422,6 +439,9 @@ impl Spotify {
     }
 
     pub fn album(&self, uri: &str) -> Result<TrackList, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.playlist(uri).map(|l| TrackList { color: self.cover_color(&l.images), ..l });
+        }
         let mut tracks = Vec::new();
         let mut offset = 0;
         let mut info: Option<Album> = None;
@@ -481,6 +501,9 @@ impl Spotify {
     }
 
     pub fn playlist(&self, uri: &str) -> Result<TrackList, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.playlist(uri).map(|l| TrackList { color: self.cover_color(&l.images), ..l });
+        }
         let head = self.gql(
             "fetchPlaylist",
             json!({"uri": uri, "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false, "includeEpisodeContentRatingsV2": true}),
@@ -531,6 +554,9 @@ impl Spotify {
     }
 
     pub fn liked_songs(&self) -> Result<TrackList, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.liked_songs();
+        }
         let mut tracks = Vec::new();
         let mut offset = 0;
         let mut total;
@@ -573,6 +599,9 @@ impl Spotify {
     }
 
     pub fn artist(&self, uri: &str) -> Result<ArtistPage, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.artist(uri);
+        }
         let r = self.gql("queryArtistOverview", json!({"uri": uri, "locale": "", "preReleaseV2": false}))?;
         let a = entity(&r, "data.artistUnion")?;
         let mut base = artist(Some(a)).ok_or("artiste illisible")?;
@@ -602,6 +631,9 @@ impl Spotify {
     }
 
     pub fn library(&self) -> Result<Vec<LibraryItem>, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.library();
+        }
         let mut pages = Vec::new();
         let mut offset = 0;
         loop {
@@ -697,6 +729,9 @@ impl Spotify {
     /// Spotify sometimes refuses a song picked by its uri and its place (403 on the command, the
     /// page answers ok all the same): it is asked again by its uri alone, then by its place alone.
     pub fn play(&self, context_uri: &str, track_uri: Option<&str>, index: Option<usize>) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.play_sounds(context_uri, None, track_uri, index, 0);
+        }
         let mut tries = vec![(track_uri, index)];
         if track_uri.is_some() && index.is_some() {
             tries.push((track_uri, None));
@@ -720,6 +755,12 @@ impl Spotify {
     /// Plays `context_uri` from `track_uri` at `position_ms` (the smart shuffle turned off: the
     /// list goes on in its own order from the song playing).
     pub fn play_from(&self, context_uri: &str, track_uri: Option<&str>, position_ms: i64) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return {
+                self.bridge.soundcloud.set_shuffle_mode(false);
+                self.play_sounds(context_uri, None, track_uri, None, position_ms)
+            };
+        }
         let _ = self.set_shuffle(false);
         self.play_at(context_uri, track_uri, None, position_ms)
     }
@@ -741,6 +782,12 @@ impl Spotify {
             _ => self.context_tracks(context_uri)?,
         };
         let own = crate::shuffle::smart_order(&tracks, first, recent, &mut crate::shuffle::Rng::fresh());
+        if self.soundcloud.is_on() {
+            // SoundCloud has no picks of its own to mix in.
+            let order: Vec<Track> = own.iter().filter_map(|u| tracks.iter().find(|t| t.uri == *u).cloned()).collect();
+            self.bridge.soundcloud.set_shuffle_mode(false);
+            return self.play_sounds(context_uri, Some(order), None, None, position_ms).map(|_| Default::default());
+        }
         if own.is_empty() {
             return self.play(context_uri, first, None).map(|_| Default::default());
         }
@@ -846,9 +893,43 @@ impl Spotify {
         }
     }
 
+    /// Plays a list of the SoundCloud account (`tracks`: in this order).
+    fn play_sounds(&self, context: &str, tracks: Option<Vec<Track>>, track: Option<&str>, index: Option<usize>, position_ms: i64) -> Result<(), String> {
+        let tracks = match tracks {
+            Some(t) => t,
+            None => self.soundcloud.context_tracks(context)?,
+        };
+        let asked = track.or(index.and_then(|i| tracks.get(i)).map(|t| t.uri.as_str())).map(str::to_owned);
+        // The place clicked, when it still holds that song (a list can have a song twice).
+        let place = index.filter(|&i| tracks.get(i).is_some_and(|t| asked.as_ref() == Some(&t.uri)));
+        let kept: Vec<(usize, &Track)> = tracks.iter().enumerate().filter(|(_, t)| t.playable).collect();
+        let first = match (&asked, place) {
+            (_, Some(p)) => kept.iter().position(|(i, _)| *i == p),
+            (Some(u), None) => kept.iter().position(|(_, t)| t.uri == *u),
+            (None, None) => (!kept.is_empty()).then_some(0),
+        };
+        let first = first.ok_or(if asked.is_some() { "ce titre n'est pas disponible sur SoundCloud" } else { "aucun titre à lire" })?;
+        let songs = kept.iter().map(|(_, t)| crate::scaccount::as_playing(t)).collect();
+        self.bridge.soundcloud.play_list(context, songs, first, position_ms)
+    }
+
+    /// The page of a song, a list or an artist on its service's site.
+    pub fn link_of(&self, uri: &str) -> String {
+        if crate::soundcloud::is_link(uri) {
+            return uri.to_owned();
+        }
+        if uri.starts_with("soundcloud:") {
+            return self.soundcloud.link_of(uri);
+        }
+        let kind = uri.split(':').nth(1).unwrap_or("track");
+        format!("https://open.spotify.com/{kind}/{}", id_of(uri))
+    }
+
     /// The songs of a playlist, an album or the liked songs.
     fn context_tracks(&self, uri: &str) -> Result<Vec<Track>, String> {
-        if uri.starts_with("spotify:playlist:") {
+        if self.soundcloud.is_on() {
+            self.soundcloud.context_tracks(uri)
+        } else if uri.starts_with("spotify:playlist:") {
             self.playlist(uri).map(|l| l.tracks)
         } else if uri.starts_with("spotify:album:") {
             self.album(uri).map(|l| l.tracks)
@@ -973,6 +1054,9 @@ impl Spotify {
 
     /// Which of these songs are in the Liked Songs, each with its uri.
     pub fn are_liked(&self, uris: &[String]) -> Result<Vec<(String, bool)>, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.are_liked(uris);
+        }
         let mut out = Vec::with_capacity(uris.len());
         for part in uris.chunks(50) {
             let r = self.bridge.call("library.contains", json!({"uris": part}))?;
@@ -982,6 +1066,9 @@ impl Spotify {
     }
 
     pub fn set_liked(&self, uri: &str, liked: bool) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.set_liked(uri, liked);
+        }
         let m = if liked { "library.add" } else { "library.remove" };
         self.bridge.call(m, json!({"uris": [uri]})).map(|_| ())
     }
@@ -1056,6 +1143,9 @@ impl Spotify {
     /// The playlists songs can be added to: the account's own and those it collaborates on,
     /// in the library's order (folders opened).
     pub fn my_playlists(&self) -> Result<Vec<(String, String)>, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.my_playlists();
+        }
         fn walk(items: &[Value], out: &mut Vec<(String, String)>) {
             for it in items {
                 if it.str_at("type").as_deref() == Some("folder") {
@@ -1076,6 +1166,9 @@ impl Spotify {
 
     /// A new empty playlist at the top of the library; answers its uri.
     pub fn create_playlist(&self, name: &str) -> Result<String, String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.create_playlist(name);
+        }
         let r = self.service("RootlistAPI", "createPlaylist", json!([name, {"before": "start"}]))?;
         r.str_at("uri").or_else(|| r.as_str().map(str::to_owned)).ok_or_else(|| "createPlaylist : pas d'uri".into())
     }
@@ -1083,6 +1176,9 @@ impl Spotify {
     /// Name and description, as the page's "Modifier les informations".
     /// Only the fields given change.
     pub fn edit_playlist(&self, uri: &str, name: Option<&str>, description: Option<&str>) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.edit_playlist(uri, name, description);
+        }
         let mut details = serde_json::Map::new();
         if let Some(n) = name {
             details.insert("name".into(), json!(n));
@@ -1098,11 +1194,17 @@ impl Spotify {
 
     /// Removes the playlist from the library (for its owner, that is deleting it).
     pub fn delete_playlist(&self, uri: &str) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.delete_playlist(uri);
+        }
         self.service("RootlistAPI", "remove", json!([[{"uri": uri}]])).map(|_| ())
     }
 
     /// Adds songs at the bottom of the playlist, 100 a request so they keep their order.
     pub fn add_to_playlist(&self, uri: &str, uris: &[String]) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.add_to_playlist(uri, uris);
+        }
         for chunk in uris.chunks(100) {
             self.gql(
                 "addToPlaylist",
@@ -1114,6 +1216,9 @@ impl Spotify {
 
     /// Removes rows (by their uid: the same song can be in a playlist twice).
     pub fn remove_from_playlist(&self, uri: &str, uids: &[String]) -> Result<(), String> {
+        if self.soundcloud.is_on() {
+            return self.soundcloud.remove_from_playlist(uri, uids);
+        }
         self.gql("removeFromPlaylist", json!({"playlistUri": uri, "uids": uids})).map(|_| ())
     }
 }
@@ -1213,7 +1318,7 @@ fn shelf(section: &Value) -> Option<Shelf> {
     Some(Shelf { title, subtitle, items, shortcuts })
 }
 
-fn long_duration(ms: i64) -> String {
+pub fn long_duration(ms: i64) -> String {
     let m = ms / 60_000;
     if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min {} s", (ms / 1000) % 60) }
 }

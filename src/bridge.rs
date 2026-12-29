@@ -63,11 +63,15 @@ pub enum PageEvent {
     Queue(Queue),
     /// The page went away (reload, sign-out) or the browser closed.
     Gone(String),
+    /// SoundCloud's list could not go on.
+    Stopped(String),
     /// The browser has no Widevine: Spotify cannot play any song in it.
     NoDrm,
     /// The sound cannot go through the equalizer: nothing is heard until the page is reloaded.
     EqualizerBlocked,
 }
+
+type Known = Box<dyn Fn(&str) -> Option<models::NowPlaying> + Send + Sync>;
 
 pub struct Bridge {
     cdp: Mutex<Option<Arc<Cdp>>>,
@@ -100,6 +104,8 @@ pub struct Bridge {
     pub stats: Mutex<crate::stats::Stats>,
     /// SoundCloud's player: while it is active, the player commands and the state are its own.
     pub soundcloud: Arc<crate::soundcloud::SoundCloud>,
+    /// A SoundCloud song read before, from its uri.
+    pub known: std::sync::OnceLock<Known>,
     events: Sender<PageEvent>,
     /// Wakes the UI when an event arrives.
     notify: Box<dyn Fn() + Send + Sync>,
@@ -123,8 +129,9 @@ impl Bridge {
             last_state: Mutex::new(String::new()),
             state: Mutex::new(None),
             command_status: Mutex::new(None),
-            stats: Mutex::new(crate::stats::Stats::load()),
+            stats: Mutex::new(crate::stats::Stats::load(false)),
             soundcloud: Arc::default(),
+            known: Default::default(),
             events,
             notify: Box::new(notify),
         });
@@ -136,9 +143,17 @@ impl Bridge {
                     b.paused.store(s.is_paused, Ordering::Relaxed);
                     #[cfg(windows)]
                     crate::keys::show(&s);
+                    // Counted when it is the account's (a link's songs have no uri of their own).
+                    if s.item.as_ref().is_some_and(|i| i.uri.starts_with("soundcloud:")) {
+                        b.stats.lock().unwrap().observe(&s, crate::spotify::now_ms());
+                    }
                     b.emit(PageEvent::State(s));
                 }
                 crate::soundcloud::News::Queue(q) => b.emit(PageEvent::Queue(q)),
+                crate::soundcloud::News::Stopped(e) => {
+                    b.show_spotify();
+                    b.emit(PageEvent::Stopped(e));
+                }
             }
         });
         // The player's memory follows Potify's window, on a thread of its own: a hidden window
@@ -678,12 +693,12 @@ impl Bridge {
                 self.leave_soundcloud();
             } else if method == "volume.set" {
                 // One volume for both.
-                let r = self.soundcloud.call(method, &args);
+                let r = self.soundcloud.call(method, &args, &|u| self.known.get().and_then(|k| k(u)));
                 if !self.is_ready() {
                     return r;
                 }
             } else if method.starts_with("player.") || method.starts_with("queue.") {
-                return self.soundcloud.call(method, &args);
+                return self.soundcloud.call(method, &args, &|u| self.known.get().and_then(|k| k(u)));
             }
         }
         if !self.is_ready() {
