@@ -362,6 +362,8 @@ pub struct PotifyApp {
     seek_preview: Option<f32>,
     /// The shuffle the user chose that the page has not confirmed yet: applied at the next play.
     shuffle_choice: Option<bool>,
+    /// The repeat mode just clicked, shown until the page has had the time to take it.
+    repeat_choice: Option<(Repeat, Instant)>,
     volume: super::volume::Volume,
     volume_before_mute: f32,
     /// When a key held down last moved the volume or the song.
@@ -503,6 +505,7 @@ impl PotifyApp {
             just_liked: None,
             seek_preview: None,
             shuffle_choice: None,
+            repeat_choice: None,
             volume: super::volume::Volume::load(),
             volume_before_mute: 1.0,
             held_at: None,
@@ -1311,6 +1314,7 @@ impl PotifyApp {
                 }
                 Msg::Undo(t) => {
                     self.expect = None;
+                    self.repeat_choice = None;
                     if let Some(st) = self.spotify.bridge.state() {
                         self.player = Some(st);
                     }
@@ -1847,13 +1851,26 @@ impl PotifyApp {
         }
     }
 
+    /// The repeat mode as shown: the one just clicked, else the page's.
+    fn repeat(&self) -> Repeat {
+        match self.repeat_choice {
+            Some((r, at)) if at.elapsed() < EXPECT_FOR => r,
+            _ => self.player.as_ref().map(|p| p.repeat).unwrap_or_default(),
+        }
+    }
+
+    /// Off -> the song -> the list -> off. Shown at once and said in words: a second click before
+    /// the page answered goes on from the first, and the two loops are not mistaken for each other.
     fn cycle_repeat(&mut self) {
-        let next = match self.player.as_ref().map(|p| p.repeat).unwrap_or_default() {
-            Repeat::Off => 1,
-            Repeat::Context => 2,
-            Repeat::Track => 0,
-        };
-        self.command("player.setRepeat", json!({"mode": next}));
+        let next = self.repeat().after_click();
+        self.repeat_choice = Some((next, Instant::now()));
+        self.ctx.request_repaint_after(EXPECT_FOR);
+        self.command("player.setRepeat", json!({"mode": next.mode()}));
+        self.toast(match next {
+            Repeat::Track => "Ce titre tourne en boucle",
+            Repeat::Context => "Toute la liste tourne en boucle",
+            Repeat::Off => "Boucle désactivée",
+        });
     }
 
     fn toggle_lyrics(&mut self) {
@@ -4419,8 +4436,13 @@ impl PotifyApp {
                 if icon_button(ui, Icon::Next, 18.0, false, "Suivant").clicked() {
                     self.skip(true);
                 }
-                let icon = if state.repeat == Repeat::Track { Icon::RepeatOne } else { Icon::Repeat };
-                if icon_button(ui, icon, 18.0, state.repeat != Repeat::Off, "Répéter").clicked() {
+                let repeat = self.repeat();
+                let (icon, tip) = match repeat {
+                    Repeat::Off => (Icon::Repeat, "Répéter le titre en boucle"),
+                    Repeat::Track => (Icon::RepeatOne, "Ce titre tourne en boucle (clic : répéter toute la liste)"),
+                    Repeat::Context => (Icon::Repeat, "Toute la liste tourne en boucle (clic : désactiver)"),
+                };
+                if icon_button(ui, icon, 18.0, repeat != Repeat::Off, tip).clicked() {
                     self.cycle_repeat();
                 }
             });

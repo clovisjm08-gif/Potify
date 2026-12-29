@@ -463,8 +463,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 Stroke::NONE,
             ));
             if icon == Icon::RepeatOne {
-                painter.circle_filled(p(0.0, 0.0), 0.16 * s, surface());
-                painter.text(p(0.0, 0.01), Align2::CENTER_CENTER, "1", FontId::proportional(0.36 * s), color);
+                // A badge on the corner: read at a glance, unlike a small "1" inside the loop.
+                painter.circle_filled(p(0.36, 0.24), 0.34 * s, surface());
+                painter.circle_filled(p(0.36, 0.24), 0.28 * s, color);
+                painter.text(p(0.36, 0.25), Align2::CENTER_CENTER, "1", FontId::proportional(0.48 * s), surface());
             }
         }
         Icon::HeartFilled => {

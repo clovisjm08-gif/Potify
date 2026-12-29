@@ -267,6 +267,27 @@ pub enum Repeat {
     Track,
 }
 
+impl Repeat {
+    /// The Web Player's number for it.
+    pub fn mode(self) -> i64 {
+        match self {
+            Repeat::Off => 0,
+            Repeat::Context => 1,
+            Repeat::Track => 2,
+        }
+    }
+
+    /// What a click on the repeat button gives: the song first (what "en boucle" means to most),
+    /// then the whole list, then off.
+    pub fn after_click(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::Track,
+            Repeat::Track => Repeat::Context,
+            Repeat::Context => Repeat::Off,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
     pub item: Option<NowPlaying>,
@@ -713,6 +734,13 @@ pub fn format_count(n: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repeat_button_loops_the_song_first() {
+        let mut r = Repeat::Off;
+        let modes: Vec<i64> = (0..3).map(|_| { r = r.after_click(); r.mode() }).collect();
+        assert_eq!(modes, [2, 1, 0]);
+    }
 
     #[test]
     fn promotions() {
