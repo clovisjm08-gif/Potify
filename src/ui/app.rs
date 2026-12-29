@@ -359,6 +359,10 @@ pub struct PotifyApp {
     expanded: HashSet<String>,
 
     search_text: String,
+    /// The search field is one, in the top bar or large on the Search page: whether it is there in
+    /// this image, and whether the page shows its place (so at the next image).
+    search_here: bool,
+    search_seen: bool,
     search_edited: Option<Instant>,
     searches: HashMap<String, Load<Arc<SearchResults>>>,
 
@@ -536,6 +540,8 @@ impl PotifyApp {
             lib_filter: LibFilter::All,
             expanded: HashSet::new(),
             search_text: String::new(),
+            search_here: false,
+            search_seen: false,
             search_edited: None,
             searches: HashMap::new(),
             player: None,
@@ -2149,12 +2155,7 @@ impl eframe::App for PotifyApp {
         // Search as you type, after a short pause.
         if let Some(t) = self.search_edited {
             if t.elapsed() > Duration::from_millis(350) {
-                self.search_edited = None;
-                let q = self.search_text.trim().to_owned();
-                if let Route::Search(_) = self.route {
-                    self.route = Route::Search(q);
-                    self.ensure_loaded();
-                }
+                self.search_now();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
@@ -2315,37 +2316,13 @@ impl PotifyApp {
             return;
         }
 
-        // Then the search field.
+        // Then the search field, unless the Search page has it.
         let x = left.min_rect().right() + 12.0;
         let room = full.right() - x - if matches!(self.update, UpdateState::Available(_)) { 256.0 } else { 134.0 };
         let pill = Rect::from_min_size(pos2(x, full.top()), vec2(room.clamp(160.0, 440.0), full.height()));
-        let hovered = ui.rect_contains_pointer(pill);
-        let focused = ui.memory(|m| m.has_focus(egui::Id::unique("search")));
-        ui.painter().rect_filled(pill, 12.0, if hovered && !focused { card_fill() } else { panel() });
-        if focused {
-            ui.painter().rect_stroke(pill, 12.0, egui::Stroke::new(1.5, accent()), egui::StrokeKind::Inside);
-        }
-        paint_icon(ui.painter(), Rect::from_min_size(pos2(pill.left() + 13.0, pill.center().y - 9.0), vec2(18.0, 18.0)), Icon::Search, if hovered || focused { TEXT } else { SUBDUED });
-        let field = Rect::from_min_max(pos2(pill.left() + 42.0, pill.top() + 3.0), pos2(pill.right() - 16.0, pill.bottom() - 3.0));
-        let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
-        let edit = egui::TextEdit::singleline(&mut self.search_text)
-            .id(egui::Id::unique("search"))
-            .hint_text(RichText::new("Que souhaitez-vous écouter ou regarder ?").color(SUBDUED))
-            .frame(egui::Frame::NONE)
-            .desired_width(field.width())
-            .font(egui::FontId::proportional(14.5));
-        let resp = fui.add(edit);
-        if resp.changed() {
-            self.search_edited = Some(Instant::now());
-            if !matches!(self.route, Route::Search(_)) {
-                self.navigate(Route::Search(String::new()));
-            }
-        }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.remember_search();
-        }
-        if resp.gained_focus() && !matches!(self.route, Route::Search(_)) {
-            self.navigate(Route::Search(self.search_text.trim().to_owned()));
+        self.search_here = std::mem::take(&mut self.search_seen) && matches!(self.route, Route::Search(_));
+        if !self.search_here {
+            self.search_field(ui, pill, false, true);
         }
 
         // Right: the update, the player's window, the settings, the account.
@@ -2379,6 +2356,100 @@ impl PotifyApp {
             }
         }
         ui.allocate_rect(full, Sense::hover());
+    }
+
+    /// The search field in `pill`, `big` on the Search page. It is one field (its words, its cursor,
+    /// its focus) with two places: where it is not `live` it is only painted, for the image in which
+    /// it goes from one to the other.
+    fn search_field(&mut self, ui: &mut Ui, pill: Rect, big: bool, live: bool) {
+        let id = egui::Id::unique("search");
+        let focused = live && ui.memory(|m| m.has_focus(id));
+        let hovered = ui.rect_contains_pointer(pill);
+        let (radius, pad, icon, gap, size) = if big { (18.0, 21.0, 24.0, 15.0, 19.0) } else { (12.0, 13.0, 18.0, 11.0, 14.5) };
+        let fill = match (big, hovered && !focused) {
+            (true, over) => Color32::from_white_alpha(if over { 32 } else { 22 }),
+            (false, true) => card_fill(),
+            (false, false) => panel(),
+        };
+        ui.painter().rect_filled(pill, radius, fill);
+        let lit = ease(ui, id.with(big), focused);
+        if lit > 0.0 {
+            let edge = egui::Stroke::new(if big { 2.0 } else { 1.5 }, accent().gamma_multiply(lit));
+            ui.painter().rect_stroke(pill, radius, edge, egui::StrokeKind::Inside);
+        }
+        let y = pill.center().y;
+        let ink = if focused || hovered { TEXT } else { SUBDUED };
+        paint_icon(ui.painter(), Rect::from_center_size(pos2(pill.left() + pad + icon / 2.0, y), vec2(icon, icon)), Icon::Search, ink);
+        let around = ui.interact(pill, id.with("around"), if live { Sense::click() } else { Sense::hover() });
+
+        // At the right, a cross to start again; on the Search page, the keys that lead here.
+        let cross = Rect::from_center_size(pos2(pill.right() - pad - 7.0, y), vec2(28.0, 28.0));
+        let mut right = pill.right() - pad;
+        if !self.search_text.is_empty() {
+            right = cross.left() - 4.0;
+        } else if big && !focused && pill.width() > 380.0 && self.settings.shortcuts && let Some(keys) = self.settings.keys.of(Action::Search) {
+            right = shortcuts::paint_keys(ui.painter(), pos2(right, y), keys, SUBDUED) - 10.0;
+        }
+        let field = Rect::from_min_max(pos2(pill.left() + pad + icon + gap, pill.top() + 3.0), pos2(right, pill.bottom() - 3.0));
+        let hint = if big { "Que veux-tu écouter ?" } else { "Que souhaitez-vous écouter ou regarder ?" };
+        let font = egui::FontId::proportional(size);
+        if !live {
+            let (words, ink) = if self.search_text.is_empty() { (hint, SUBDUED) } else { (self.search_text.as_str(), TEXT) };
+            let g = galley_font(ui, words, font, ink, field.width(), 1);
+            ui.painter().galley(pos2(field.left(), y - g.size().y / 2.0), g, ink);
+            return;
+        }
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
+        let edit = egui::TextEdit::singleline(&mut self.search_text)
+            .id(id)
+            .hint_text(RichText::new(hint).color(SUBDUED).size(size))
+            .text_color(TEXT)
+            .frame(Frame::NONE)
+            .desired_width(field.width())
+            .min_size(vec2(0.0, field.height()))
+            .align(egui::Align2::LEFT_CENTER)
+            .font(font);
+        let resp = inside.add(edit);
+        // A click beside the words is for the field too (asked after it: it lets the focus go when
+        // the click is not on itself).
+        if around.on_hover_cursor(egui::CursorIcon::Text).clicked() {
+            resp.request_focus();
+        }
+        if resp.changed() {
+            self.search_edited = Some(Instant::now());
+            if !matches!(self.route, Route::Search(_)) {
+                self.navigate(Route::Search(String::new()));
+            }
+        }
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.search_now();
+            self.remember_search();
+        }
+        if resp.gained_focus() && (self.lyrics_full || !matches!(self.route, Route::Search(_))) {
+            self.navigate(Route::Search(self.search_text.trim().to_owned()));
+        }
+        if self.search_text.is_empty() {
+            return;
+        }
+        let x = ui.interact(cross, id.with("clear"), Sense::click());
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Effacer la recherche"));
+        paint_icon(ui.painter(), Rect::from_center_size(cross.center(), vec2(14.0, 14.0)), Icon::Close, if x.hovered() { TEXT } else { SUBDUED });
+        if x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Effacer la recherche").clicked() {
+            self.search_text.clear();
+            self.search_now();
+            if matches!(self.route, Route::Search(_)) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+    }
+
+    /// Searches what is typed, without waiting for a pause.
+    fn search_now(&mut self) {
+        self.search_edited = None;
+        if matches!(self.route, Route::Search(_)) {
+            self.route = Route::Search(self.search_text.trim().to_owned());
+            self.ensure_loaded();
+        }
     }
 
     /// The top of the side bar: the name, then the pages. `small`: the icons alone.
@@ -3310,6 +3381,18 @@ impl PotifyApp {
     }
 
     fn search_view(&mut self, ui: &mut Ui, q: &str) {
+        // The same top with and without results: the field stays in place while one types.
+        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 26, bottom: 0 }).show(ui, |ui| {
+            title(ui, "Rechercher", 34.0);
+            ui.add_space(16.0);
+            let (pill, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+            // Scrolled away, it is the top bar's again.
+            self.search_seen = pill.center().y > ui.clip_rect().top();
+            self.search_field(ui, pill, true, self.search_here);
+        });
+        if self.search_seen != self.search_here {
+            ui.ctx().request_repaint();
+        }
         if q.is_empty() {
             self.explore_view(ui);
             return;
@@ -3421,9 +3504,7 @@ impl PotifyApp {
     /// The Search page before anything is typed: the last searches, and what to explore.
     fn explore_view(&mut self, ui: &mut Ui) {
         let mut open = None;
-        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 26, bottom: 0 }).show(ui, |ui| {
-            title(ui, "Rechercher", 34.0);
-            ui.add_space(18.0);
+        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 24, bottom: 0 }).show(ui, |ui| {
             let recent = self.recent.get_or_insert_with(read_searches);
             if !recent.is_empty() {
                 let mut ask = None;
@@ -3602,7 +3683,9 @@ impl PotifyApp {
         egui::Popup::menu(&resp).show(|ui| {
             menu::begin(ui);
             menu::head(ui, "Trier par");
-            for by in By::ALL {
+            // SoundCloud tells neither the album of a song nor the day it was added.
+            let told = |by: &By| !uri.starts_with("soundcloud:") || !matches!(by, By::Album | By::Added);
+            for by in By::ALL.into_iter().filter(told) {
                 if menu::choice(ui, by.name(), sort.by == by) {
                     chosen = Some(Sort { by, turned: false });
                 }

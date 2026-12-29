@@ -233,6 +233,11 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    /// The keys of an action, if it has some.
+    pub fn of(&self, action: Action) -> Option<Combo> {
+        self.list.iter().find(|s| s.action == action)?.keys
+    }
+
     /// The saved shortcuts; one not saved, or saved wrong, is as at first.
     pub fn from_json(v: &Value) -> Bindings {
         let mut b = Bindings::default();
@@ -341,6 +346,20 @@ pub fn capture(events: &[Event]) -> Option<Capture> {
         }
         _ => None,
     })
+}
+
+/// Keys as on a keyboard, side by side, ending at `end` (their middle). Answers where they start.
+pub fn paint_keys(painter: &egui::Painter, end: egui::Pos2, keys: Combo, ink: egui::Color32) -> f32 {
+    let mut right = end.x;
+    for cap in keys.caps().into_iter().rev() {
+        let g = painter.layout_no_wrap(cap.to_owned(), FontId::proportional(12.0), ink);
+        let w = (g.size().x + 14.0).max(24.0);
+        let rect = Rect::from_min_size(pos2(right - w, end.y - 11.0), vec2(w, 22.0));
+        painter.rect(rect, 6.0, egui::Color32::from_white_alpha(18), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(30)), egui::StrokeKind::Inside);
+        painter.galley(rect.center() - g.size() / 2.0, g, ink);
+        right -= w + 4.0;
+    }
+    right + 4.0
 }
 
 /// A click on a line of the Settings page.
