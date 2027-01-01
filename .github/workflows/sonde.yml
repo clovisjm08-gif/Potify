@@ -5,29 +5,11 @@ on:
 permissions:
   contents: read
 jobs:
-  paroles:
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          set +e
-          for q in "alors on sort pour oublier tous les problèmes" "qui dit étude dit travail" "hello from the other side I must have called a thousand times"; do
-            echo "## $q"
-            curl -s -m 20 -A "MoodWave/0.6.8" -o l.json -w 'lrclib %{http_code}\n' -G "https://lrclib.net/api/search" --data-urlencode "q=$q"
-            jq -r '.[0:3][]|[.trackName,.artistName]|@json' l.json | cut -c1-200
-            curl -s -m 20 -A "MoodWave/0.6.8" -o d.json -w 'deezer %{http_code}\n' -G "https://api.deezer.com/search" --data-urlencode "q=$q"
-            jq -r '.data[0:4][]|[.title,.artist.name]|@json' d.json | cut -c1-200
-          done
-          for m in base-q5_1 small-q5_1 medium-q5_0 large-v3-turbo-q5_0; do echo "== $m"; curl -sI "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin" | grep -i -E '^x-linked|^x-repo|^HTTP'; done
   commons:
     runs-on: ubuntu-latest
     steps:
       - run: |
           set +e
-          for s in "chanson chant a cappella" "sung a cappella song" "Au clair de la lune" "Marseillaise" "Amazing Grace" "singing voice folk song"; do
-            echo "## $s"; curl -s -A 'MoodWave-test/0.6.8' -G https://commons.wikimedia.org/w/api.php --data-urlencode "gsrsearch=filetype:audio $s" -d 'action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url|size' | jq -r '.query.pages[]|[.title,.imageinfo[0].duration,.imageinfo[0].url]|@json'
+          for s in "chanson française" "chanson traditionnelle" "chante" "Au clair de la lune" "Marseillaise" "Frère Jacques" "Lingua Libre chanson"; do
+            sleep 4; echo "## $s"; curl -s -A 'MoodWave-test/0.6.8 (github actions)' -G https://commons.wikimedia.org/w/api.php --data-urlencode "gsrsearch=filetype:audio $s" -d 'action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=12&prop=imageinfo&iiprop=url|size' -o r.json; jq -r '.query.pages[]|[.title,.imageinfo[0].duration,.imageinfo[0].url]|@json' r.json || head -c 300 r.json
           done
-  spotify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: npm init -y >/dev/null && npm i playwright@latest >/dev/null 2>&1; node spot.mjs
