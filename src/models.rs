@@ -251,6 +251,21 @@ pub struct Lyrics {
     pub provider: String,
 }
 
+impl Lyrics {
+    /// The whole song's words, a line each, without their times nor the music's "♪"; a pause is
+    /// one empty line.
+    pub fn plain(&self) -> String {
+        let mut out: Vec<&str> = Vec::new();
+        for l in &self.lines {
+            let l = if l.text.chars().any(char::is_alphanumeric) { l.text.trim() } else { "" };
+            if !l.is_empty() || out.last().is_some_and(|p| !p.is_empty()) {
+                out.push(l);
+            }
+        }
+        out.join("\n").trim_end().to_owned()
+    }
+}
+
 // --- Player (bridge messages) ----------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -719,6 +734,12 @@ pub fn format_count(n: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn whole_lyrics_as_text() {
+        let lines = ["♪", " Un", "Deux", "", "♪", "Trois", "♪"].iter().map(|t| LyricsLine { text: (*t).into(), ..Default::default() }).collect();
+        assert_eq!(Lyrics { lines, ..Default::default() }.plain(), "Un\nDeux\n\nTrois");
+    }
 
     #[test]
     fn promotions() {

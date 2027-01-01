@@ -1,7 +1,17 @@
-## MoodWave 0.6.7
+## MoodWave 0.6.9
 
 ### SoundCloud
 - **Ta musique SoundCloud sur ton profil Discord** : le titre, l'artiste, la pochette et un bouton pour l'écouter, quand l'appli Discord est ouverte sur le même PC. Activé au départ, à couper dans Réglages → Général. Spotify s'affiche déjà depuis Discord : rien ne change pour lui.
+
+### Déjà dans la 0.6.8
+
+#### Paroles
+- **Copier toutes les paroles d'un coup** : dans les paroles en grand, le bouton aux deux feuilles copie toute la chanson, prête à coller où tu veux.
+
+### Déjà dans la 0.6.7
+
+#### Paroles
+- **Ajouter les paroles d'un titre qui n'en a pas** : le bouton « Ajouter les paroles » ouvre la recherche de Genius dans ton navigateur, puis tu colles le texte dans MoodWave. Il reste sur ton ordinateur. Dans les paroles en grand, un crayon permet de le modifier ou de le retirer. Un texte au format LRC défile avec la chanson.
 
 ### Déjà dans la 0.6.6
 
