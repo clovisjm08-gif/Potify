@@ -7036,6 +7036,32 @@ mod frame_times {
         assert!(egui::Popup::is_any_open(&ctx));
     }
 
+    /// The microphone of the search field pauses the music to hear the room; Escape plays it on.
+    #[test]
+    fn the_microphone_hears_the_room() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let mut n = 0;
+        let mut draw = |app: &mut PotifyApp, events: Vec<egui::Event>| {
+            n += 1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(n as f64 * 0.1), events, ..Default::default() };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        };
+        for _ in 0..5 {
+            draw(&mut app, vec![]);
+        }
+        assert!(app.is_playing() && app.listen.is_none());
+        let mic = ctx.read_response(egui::Id::unique("search").with("listen")).expect("pas de micro").rect.center();
+        draw(&mut app, vec![egui::Event::PointerMoved(mic)]);
+        for pressed in [true, false] {
+            draw(&mut app, vec![egui::Event::PointerButton { pos: mic, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        assert!(app.listen.as_ref().is_some_and(|l| l.resume && matches!(l.state, listen::State::Hearing(_))));
+        assert!(!app.is_playing());
+        draw(&mut app, vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.listen.is_none() && app.is_playing());
+    }
+
     /// A song already there is said to be, not added again.
     #[test]
     fn a_song_already_there_is_not_added_again() {

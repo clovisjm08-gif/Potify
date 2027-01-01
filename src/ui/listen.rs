@@ -61,14 +61,14 @@ pub fn same_song(f: &Found, r: &SearchResults) -> Option<Track> {
 pub fn show(ctx: &egui::Context, l: &Listen, motion: bool, service: Option<&str>) -> Option<Ask> {
     let mut ask = None;
     egui::Modal::new(egui::Id::unique("listen")).backdrop_color(Color32::from_black_alpha(170)).frame(notice::frame()).show(ctx, |ui| {
-        ui.set_width(360.0);
+        ui.set_width(380.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             match &l.state {
                 State::Hearing(ear) => {
                     waves(ui, ear.level(), motion);
                     line(ui, "J'écoute…", wide(19.0), TEXT, 1);
-                    line(ui, "Approche ton micro de la musique. Ça prend 4 à 12 secondes.", FontId::proportional(14.0), SUBDUED, 2);
+                    line(ui, "Approche ton micro de la musique, 4 à 12 secondes.", FontId::proportional(14.0), SUBDUED, 2);
                     if l.resume {
                         line(ui, "MoodWave est en pause pendant l'écoute.", FontId::proportional(12.5), DIM, 1);
                     }
@@ -136,7 +136,7 @@ fn answers(ui: &mut Ui, list: &[(&str, bool, Ask)], ask: &mut Option<Ask>) {
     let all = widths + gap * (list.len() - 1) as f32;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        ui.add_space(((ui.available_width() - all) / 2.0 - gap).max(0.0));
+        ui.add_space(((ui.available_width() - all) / 2.0).max(0.0));
         for (text, strong, what) in list {
             if button(ui, text, *strong, true).clicked() {
                 *ask = Some(*what);
