@@ -47,7 +47,7 @@ struct Presence {
     image: Option<String>,
     /// The song's page on soundcloud.com, for the status's button.
     link: Option<String>,
-    /// When the song started and will end (Unix time, ms). `end_ms` is 0 when not known.
+    /// When the song started and will end (Unix time, ms). Both 0 while it loads.
     start_ms: i64,
     end_ms: i64,
 }
@@ -107,8 +107,15 @@ fn presence_of(st: Option<&PlayerState>, launched: i64, now: i64, link_of: impl 
         let song = if by.is_empty() { item.name.clone() } else { format!("{} · {by}", item.name) };
         return Presence { title: "En pause".into(), artists: song, image: item.image.clone(), ..open };
     }
-    let start_ms = now - st.position_now(now);
     let duration = if st.duration_ms > 0 { st.duration_ms } else { item.duration_ms };
+    // While it loads, its start would move with the clock and be said again and again: Discord
+    // stops listening to who says too much.
+    let (start_ms, end_ms) = if st.is_buffering || duration <= 0 {
+        (0, 0)
+    } else {
+        let start = now - st.position_now(now);
+        (start, start + duration)
+    };
     Presence {
         listening: true,
         title: item.name.clone(),
@@ -116,7 +123,7 @@ fn presence_of(st: Option<&PlayerState>, launched: i64, now: i64, link_of: impl 
         image: item.image.clone(),
         link: public_link(link_of(&item.uri)),
         start_ms,
-        end_ms: if duration > 0 { start_ms + duration } else { 0 },
+        end_ms,
     }
 }
 
@@ -315,11 +322,13 @@ fn activity(p: &Presence, display_type: bool) -> Value {
         // 2: "Écoute" (Listening to). 0: "Joue à", since MoodWave was opened.
         "type": if p.listening { 2 } else { 0 },
         "details": field(&p.title),
-        "timestamps": {"start": p.start_ms},
         "assets": {"large_image": LOGO, "large_text": "MoodWave"},
     });
     if !p.artists.is_empty() {
         a["state"] = json!(field(&p.artists));
+    }
+    if p.start_ms > 0 {
+        a["timestamps"] = json!({"start": p.start_ms});
     }
     if p.end_ms > 0 {
         a["timestamps"]["end"] = json!(p.end_ms);
@@ -385,6 +394,10 @@ mod tests {
         assert_eq!(a["buttons"][0]["url"], "https://soundcloud.com/artiste/a");
         assert_eq!(a["status_display_type"], 2);
         assert!(activity(&p, false).get("status_display_type").is_none());
+        // Loading: the same words however long it takes.
+        let loading = PlayerState { is_buffering: true, ..playing() };
+        let (a, b) = (presence_of(Some(&loading), 5, 101_000, page), presence_of(Some(&loading), 5, 140_000, page));
+        assert!(same(&Some(a.clone()), &Some(b)) && activity(&a, true).get("timestamps").is_none());
         // Two seconds later: nothing new to say. After a jump in the song: yes.
         assert!(same(&Some(p.clone()), &Some(presence_of(Some(&playing()), 5, 103_000, page))));
         let jumped = PlayerState { position_ms: 60_000, ..playing() };
