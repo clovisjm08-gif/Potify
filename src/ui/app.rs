@@ -4122,7 +4122,12 @@ impl PotifyApp {
                 SUBDUED,
             );
             let on_number = pointer.is_some_and(|p| num_rect.expand(10.0).contains(p));
-            if resp.double_clicked() || (resp.clicked() && on_number) {
+            if on_number && resp.clicked() {
+                // The second click of a double-click does nothing more: it would undo the first.
+                if !resp.double_clicked() {
+                    actions.push(if is_current { RowAction::Toggle } else { RowAction::Play(i) });
+                }
+            } else if resp.double_clicked() {
                 actions.push(RowAction::Play(i));
             } else if resp.clicked() {
                 self.selected_row = Some((key.to_owned(), i));
@@ -4167,6 +4172,7 @@ impl PotifyApp {
         self.ask_liked(unknown);
         for a in actions {
             match a {
+                RowAction::Toggle => self.toggle_play(),
                 RowAction::Play(i) => {
                     let t = &tracks[i];
                     match context {
@@ -5777,7 +5783,7 @@ impl PotifyApp {
             Some(RowAction::AddToPlaying(pl, name, u)) => self.add_to_playing(pl, name, u),
             Some(RowAction::NewPlaylist(u)) => self.create_playlist(vec![u]),
             Some(RowAction::ShareLyrics) => self.open_share(),
-            Some(RowAction::Play(_) | RowAction::Remove(_)) | None => {}
+            Some(RowAction::Play(_) | RowAction::Toggle | RowAction::Remove(_)) | None => {}
         }
         ui.allocate_rect(full, Sense::hover());
     }
@@ -5959,6 +5965,8 @@ fn drop_outline(ui: &Ui, rect: Rect) {
 
 enum RowAction {
     Play(usize),
+    /// Pauses or resumes the song playing, from its own row.
+    Toggle,
     Open(String, MediaKind),
     Queue(String),
     Like(String, bool),
@@ -6917,6 +6925,56 @@ mod frame_times {
         assert_eq!(added("spotify:playlist:1", "spotify:playlist:2"), Some(("spotify:playlist:1".into(), true)));
         assert_eq!(added("spotify:playlist:1", "spotify:playlist:1"), None);
         assert_eq!(added("spotify:album:1", "spotify:playlist:2"), None);
+    }
+
+    /// The button of the row of the song playing pauses it, then resumes it: it never starts it
+    /// again. A double-click there counts as one click; on the title, it plays from the start.
+    #[test]
+    fn button_of_the_song_playing_pauses_it() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let uri = app.current_uri().unwrap().to_owned();
+        let route = Route::Playlist("spotify:playlist:1".into());
+        let Some(Load::Ready(PageData::List(l))) = app.pages.get(&route) else { panic!() };
+        let mut one = (**l).clone();
+        one.tracks.retain(|t| t.uri == uri);
+        one.tracks.truncate(1);
+        assert_eq!(one.tracks.len(), 1);
+        app.pages.insert(route.clone(), Load::Ready(PageData::List(one.into())));
+        app.route = route;
+        let mut time = 0.0;
+        let mut draw = |app: &mut PotifyApp, wait: f64, events: Vec<egui::Event>| {
+            time += wait;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(time), events, ..Default::default() };
+            ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        };
+        let mut click = |app: &mut PotifyApp, pos: egui::Pos2, wait: f64| {
+            draw(app, wait, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(app, 0.02, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        };
+        for _ in 0..5 {
+            click(&mut app, pos2(1499.0, 1.0), 1.0);
+        }
+        // From the bottom up, so that the big button of the page is not reached first.
+        let at = (300..780).rev().step_by(12).flat_map(|y| (272..480).step_by(12).map(move |x| pos2(x as f32, y as f32))).find(|&p| {
+            click(&mut app, p, 1.0);
+            !app.is_playing()
+        });
+        let at = at.expect("pas de bouton pause");
+        assert!(app.last_play.borrow().is_none(), "le titre a recommencé");
+        click(&mut app, at, 1.0);
+        assert!(app.is_playing());
+        click(&mut app, at, 1.0);
+        click(&mut app, at, 0.05);
+        assert!(!app.is_playing());
+        assert!(app.last_play.borrow().is_none(), "le titre a recommencé");
+        let title = at + vec2(60.0, 0.0);
+        click(&mut app, title, 1.0);
+        assert!(app.last_play.borrow().is_none());
+        click(&mut app, title, 0.05);
+        assert!(app.last_play.borrow().is_some());
     }
 
     /// A song found has a "+" that opens the playlists, and stays there with the pointer on them.
