@@ -3702,6 +3702,8 @@ name = "potify-desktop"
 version = "0.6.7"
 dependencies = [
  "aws-lc-rs",
+ "base64",
+ "crc32fast",
  "dirs",
  "eframe",
  "egui_extras",

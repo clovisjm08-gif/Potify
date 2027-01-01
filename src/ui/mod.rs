@@ -4,6 +4,7 @@ pub mod theme;
 mod volume;
 pub mod widgets;
 pub mod lyrics_card;
+mod listen;
 mod menu;
 pub mod mini;
 mod notice;

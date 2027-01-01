@@ -4,6 +4,7 @@
 
 use super::effects::{self, glass_edge};
 use super::equalizer;
+use super::listen::{self, Listen};
 use super::lyrics_card::{has_words, lyrics_card};
 use super::order::{self, By, Sort, View, fold};
 use super::search_ui::{self, Show};
@@ -18,7 +19,7 @@ use crate::models::*;
 use crate::settings::Service;
 use crate::soundcloud::{self, Saved};
 use crate::spotify::{Spotify, now_ms};
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -146,6 +147,8 @@ enum Msg {
     CacheSize(u64, Instant),
     /// A newer version, or none; `asked`: from the Settings page's button.
     Update(Result<Option<crate::update::Release>, String>, bool),
+    /// What the microphone heard (which hearing it was), and the same song to play.
+    Heard(u64, Result<Option<(crate::recognize::Found, Option<Track>)>, String>),
     /// A SoundCloud link just added, and what it is.
     SoundCloudLink(Result<Saved, String>),
     /// The new version is in place: the program to start.
@@ -502,6 +505,10 @@ pub struct PotifyApp {
     /// The last searches, read when the Search page first opens, and what its results show.
     recent: Option<Vec<String>>,
     show: Show,
+    /// The microphone heard to name a song, and what came of it.
+    listen: Option<Listen>,
+    /// How many times it was heard.
+    listens: u64,
     /// The timer: when the music stops by itself.
     sleep: Option<Sleep>,
     /// The window's title, as last set.
@@ -638,6 +645,8 @@ impl PotifyApp {
             find_current: false,
             recent: None,
             show: Show::default(),
+            listen: None,
+            listens: 0,
             sleep: None,
             window_title: String::new(),
         };
@@ -1148,6 +1157,63 @@ impl PotifyApp {
         }
     }
 
+    // --- What is this song? -----------------------------------------------------------
+
+    /// Hears the microphone to name the song around. MoodWave's own music is paused meanwhile.
+    fn start_listening(&mut self) {
+        let resume = self.listen.take().is_some_and(|l| l.resume) || self.is_playing();
+        if self.is_playing() {
+            self.toggle_play();
+        }
+        self.listens += 1;
+        let id = self.listens;
+        let (spotify, tx, ctx) = (self.spotify.clone(), self.tx.clone(), self.ctx.clone());
+        let search = self.with_pages();
+        let ear = crate::recognize::listen(move |r| {
+            let r = r.map(|found| {
+                found.map(|f| {
+                    let song = if search { spotify.search(&listen::query(&f)).ok().and_then(|r| listen::same_song(&f, &r)) } else { None };
+                    (f, song)
+                })
+            });
+            let _ = tx.send(Msg::Heard(id, r));
+            ctx.request_repaint();
+        });
+        self.listen = Some(Listen { id, state: listen::State::Hearing(ear), resume });
+    }
+
+    fn listen_overlay(&mut self, ctx: &egui::Context) {
+        let Some(l) = &self.listen else { return };
+        let service = self.with_pages().then_some(if self.with_sounds() { "SoundCloud" } else { "Spotify" });
+        let Some(ask) = listen::show(ctx, l, self.settings.motion, service) else { return };
+        if ask == listen::Ask::Again {
+            self.start_listening();
+            return;
+        }
+        let Some(l) = self.listen.take() else { return };
+        match (ask, l.state) {
+            (listen::Ask::Play, listen::State::Known(_, Some(song))) => {
+                // On its album, as the best result of a search.
+                match song.album.filter(|a| !a.uri.is_empty()) {
+                    Some(album) => self.play(album.uri, Some(song.uri), None),
+                    None => self.play(song.uri, None, None),
+                }
+                return;
+            }
+            (listen::Ask::Search, listen::State::Known(f, _)) => {
+                let q = listen::query(&f);
+                self.search_text = q.clone();
+                self.search_edited = None;
+                self.show = Show::All;
+                self.navigate(Route::Search(q));
+            }
+            _ => {}
+        }
+        if l.resume && !self.is_playing() {
+            self.toggle_play();
+        }
+    }
+
     // --- Navigation ---------------------------------------------------------------
 
     fn navigate(&mut self, route: Route) {
@@ -1458,6 +1524,15 @@ impl PotifyApp {
                         }
                     }
                     self.translations.insert(uri, load(r));
+                }
+                Msg::Heard(id, r) => {
+                    if let Some(l) = self.listen.as_mut().filter(|l| l.id == id) {
+                        l.state = match r {
+                            Ok(Some((found, song))) => listen::State::Known(found, song),
+                            Ok(None) => listen::State::Unknown,
+                            Err(e) => listen::State::Failed(e),
+                        };
+                    }
                 }
                 Msg::Lyrics(uri, r) => {
                     let asked = self.share_asked.as_ref() == Some(&uri);
@@ -2012,7 +2087,7 @@ impl PotifyApp {
         let on = self.settings.shortcuts;
         let pressed = if on { ctx.input(|i| self.settings.keys.pressed(&i.events, typing)) } else { Vec::new() };
         for (action, held) in pressed {
-            if self.dialog.is_some() || self.share.is_some() || action.needs_player() && !self.can_play() {
+            if self.dialog.is_some() || self.share.is_some() || self.listen.is_some() || action.needs_player() && !self.can_play() {
                 continue;
             }
             // Held down: at most five changes a second are asked of the player.
@@ -2024,7 +2099,7 @@ impl PotifyApp {
             }
             self.act(ctx, action);
         }
-        if self.lyrics_full && !typing && self.dialog.is_none() && self.share.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if self.lyrics_full && !typing && self.dialog.is_none() && self.share.is_none() && self.listen.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.lyrics_fullscreen {
                 self.set_lyrics_fullscreen(ctx, false);
             } else {
@@ -2383,6 +2458,7 @@ impl eframe::App for PotifyApp {
         });
         self.toast_overlay(&ctx);
         self.dialog_overlay(&ctx);
+        self.listen_overlay(&ctx);
         self.share_overlay(&ctx);
         drag_ghost(&ctx);
     }
@@ -2480,9 +2556,17 @@ impl PotifyApp {
         paint_icon(ui.painter(), Rect::from_center_size(pos2(pill.left() + pad + icon / 2.0, y), vec2(icon, icon)), Icon::Search, ink);
         let around = ui.interact(pill, id.with("around"), if live { Sense::click() } else { Sense::hover() });
 
-        // At the right, a cross to start again; on the Search page, the keys that lead here.
-        let cross = Rect::from_center_size(pos2(pill.right() - pad - 7.0, y), vec2(28.0, 28.0));
-        let mut right = pill.right() - pad;
+        // At the right, the microphone that names a song; before it, a cross to start again, or on
+        // the Search page the keys that lead here.
+        let side = if big { 40.0 } else { 30.0 };
+        let mic = Rect::from_center_size(pos2(pill.right() - (pill.height() - side) / 2.0 - side / 2.0, y), vec2(side, side));
+        let over = live && ui.rect_contains_pointer(mic);
+        if over {
+            ui.painter().rect_filled(mic, side * 0.3, Color32::from_white_alpha(24));
+        }
+        paint_icon(ui.painter(), Rect::from_center_size(mic.center(), Vec2::splat(side * 0.62)), Icon::Listen, if over { TEXT } else { SUBDUED });
+        let cross = Rect::from_center_size(pos2(mic.left() - 16.0, y), vec2(28.0, 28.0));
+        let mut right = mic.left() - 6.0;
         if !self.search_text.is_empty() {
             right = cross.left() - 4.0;
         } else if big && !focused && pill.width() > 380.0 && self.settings.shortcuts && let Some(keys) = self.settings.keys.of(Action::Search) {
@@ -2525,6 +2609,11 @@ impl PotifyApp {
         }
         if resp.gained_focus() && (self.lyrics_full || !matches!(self.route, Route::Search(_))) {
             self.navigate(Route::Search(self.search_text.trim().to_owned()));
+        }
+        let m = ui.interact(mic, id.with("listen"), Sense::click());
+        m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reconnaître une musique"));
+        if m.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Reconnaître une musique avec le micro").clicked() {
+            self.start_listening();
         }
         if self.search_text.is_empty() {
             return;

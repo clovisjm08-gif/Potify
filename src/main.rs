@@ -23,6 +23,7 @@ mod log;
 mod lyrics;
 mod models;
 mod mylyrics;
+mod recognize;
 mod scaccount;
 mod scsite;
 mod settings;

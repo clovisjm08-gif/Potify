@@ -34,6 +34,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## SongRec
+
+<https://github.com/marin-m/SongRec>, version 0.6.6, GPL-3.0 (ou suivante), comme MoodWave (`LICENSE`).
+
+Repris et réécrit dans `src/recognize.rs` : le calcul de l'empreinte d'une musique, son format et la
+demande au service de Shazam.
+
 ## libxkbcommon et libxcb-xkb (Linux seulement)
 
 <https://xkbcommon.org> et <https://xcb.freedesktop.org>, sans modification, tirées des paquets
