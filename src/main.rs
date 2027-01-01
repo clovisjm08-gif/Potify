@@ -22,6 +22,7 @@ mod linux;
 mod log;
 mod lyrics;
 mod models;
+mod mylyrics;
 mod scaccount;
 mod scsite;
 mod settings;

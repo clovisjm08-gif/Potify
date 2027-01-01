@@ -51,7 +51,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
    partent directement vers l'API GraphQL de Spotify avec les identifiants du lecteur web
    (portage de `SpotifyHttp` / `HttpGql`). La table des opérations GraphQL se met à jour seule
    quand Spotify publie une nouvelle version (portage de `GqlOpsUpdater`).
-4. Les paroles viennent de Spotify (synchronisées) ou, à défaut, de **LRCLIB**.
+4. Les paroles viennent de Spotify (synchronisées) ou, à défaut, de **LRCLIB**. Quand il n'y en a pas,
+   « Ajouter les paroles » ouvre la recherche de Genius et garde celles que tu colles, sur ton ordinateur.
 
 ## Fonctionnalités
 
@@ -153,6 +154,7 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/scaccount.rs`, `src/scsite.rs` | compte SoundCloud : playlists, likes, recherche, lus dans la page de son site ouverte en fond | |
 | `src/ui/share.rs` | carte de paroles en image | |
 | `src/translate.rs` | traduction française des paroles, et son cache | |
+| `src/mylyrics.rs` | paroles ajoutées par l'utilisateur | |
 | `src/lyrics.rs` | paroles LRCLIB, lecture du format LRC | `catalog/LrcLib.kt` |
 | `src/ui/` | interface egui (thème, icônes vectorielles, pages) | `app/…/ui` (réécrite) |
 | `src/ui/effects.rs` | fond flou, verre, fondu des pochettes, cœur animé | |
