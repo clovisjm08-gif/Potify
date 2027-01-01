@@ -1,6 +1,6 @@
 // MoodWave — GPL-3.0-only.
 // "Quelle est cette musique ?": the window that hears the microphone (see recognize.rs), then shows
-// the song it knew.
+// the song it knew. "Je chante" finds it from a few words sung (see sing.rs).
 
 use super::notice;
 use super::order::fold;
@@ -8,7 +8,8 @@ use super::settings_ui::button;
 use super::widgets::*;
 use crate::models::{SearchResults, Track, best_image};
 use crate::recognize::{Ear, Found};
-use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Sense, Stroke, Ui, Vec2, vec2};
+use crate::sing::{Download, MODEL_SIZE};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 pub enum State {
     Hearing(Ear),
@@ -16,12 +17,19 @@ pub enum State {
     Known(Found, Option<Track>),
     Unknown,
     Failed(String),
+    /// To understand a voice, something is fetched first: asked, then under way.
+    Need,
+    Fetching(Download),
+    /// The words sung, and the songs that have them.
+    Sung(String, Vec<Track>),
 }
 
 pub struct Listen {
     /// Which hearing this is: the answer of one given up is not shown.
     pub id: u64,
     pub state: State,
+    /// The user sings; else the music around is heard.
+    pub sing: bool,
     /// MoodWave was playing: it was paused to hear the room, and goes on after.
     pub resume: bool,
 }
@@ -32,6 +40,13 @@ pub enum Ask {
     Again,
     Play,
     Search,
+    /// To the other way: singing (true) or the music around.
+    Sing(bool),
+    Fetch,
+    /// The user has finished singing.
+    Finish,
+    /// One of the songs proposed.
+    Pick(usize),
 }
 
 /// What to search to find this song: without what is added to its title ("(feat. …)").
@@ -39,7 +54,7 @@ pub fn query(f: &Found) -> String {
     format!("{} {}", plain(&f.name), f.artist)
 }
 
-fn plain(name: &str) -> &str {
+pub fn plain(name: &str) -> &str {
     let end = [" (", " [", " - "].iter().filter_map(|s| name.find(s)).min().unwrap_or(name.len());
     let short = name[..end].trim();
     if short.is_empty() { name.trim() } else { short }
@@ -57,14 +72,63 @@ pub fn same_song(f: &Found, r: &SearchResults) -> Option<Track> {
     Some(if exact(&first) { first } else { same.find(exact).unwrap_or(first) }.clone())
 }
 
-/// Draws the window. `service`: where a search goes (None: there is no search now).
-pub fn show(ctx: &egui::Context, l: &Listen, motion: bool, service: Option<&str>) -> Option<Ask> {
+/// Draws the window. `service`: where a search goes (None: there is no search now). `can_sing`:
+/// that search looks in the lyrics.
+pub fn show(ctx: &egui::Context, l: &Listen, motion: bool, service: Option<&str>, can_sing: bool) -> Option<Ask> {
     let mut ask = None;
     egui::Modal::new(egui::Id::unique("listen")).backdrop_color(Color32::from_black_alpha(170)).frame(notice::frame()).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            if can_sing && !matches!(&l.state, State::Known(..) | State::Sung(..)) && !matches!(&l.state, State::Hearing(ear) if ear.finished()) {
+                ways(ui, l.sing, &mut ask);
+                ui.add_space(10.0);
+            }
             match &l.state {
+                State::Hearing(ear) if l.sing => {
+                    waves(ui, ear.level(), motion);
+                    if ear.finished() {
+                        line(ui, "Je cherche ta chanson…", wide(19.0), TEXT, 1);
+                        line(ui, "J'écris ce que tu as chanté, puis je cherche ces paroles.", FontId::proportional(14.0), SUBDUED, 2);
+                        answers(ui, &[("Annuler", false, Ask::Close)], &mut ask);
+                    } else {
+                        line(ui, "Chante !", wide(19.0), TEXT, 1);
+                        line(ui, "Quelques paroles, bien articulées. 15 secondes au plus.", FontId::proportional(14.0), SUBDUED, 2);
+                        if l.resume {
+                            line(ui, "MoodWave est en pause pendant l'écoute.", FontId::proportional(12.5), DIM, 1);
+                        }
+                        answers(ui, &[("J'ai fini", true, Ask::Finish), ("Annuler", false, Ask::Close)], &mut ask);
+                    }
+                }
+                State::Need => {
+                    sign(ui, Icon::Listen);
+                    line(ui, "Trouver une chanson en la chantant", wide(17.0), TEXT, 2);
+                    let why = format!("Pour comprendre ta voix, MoodWave télécharge un fichier de {} Mo, une seule fois. Ensuite, ta voix reste sur ton PC.", MODEL_SIZE / 1_000_000);
+                    line(ui, &why, FontId::proportional(14.0), SUBDUED, 5);
+                    answers(ui, &[("Télécharger", true, Ask::Fetch), ("Fermer", false, Ask::Close)], &mut ask);
+                }
+                State::Fetching(d) => {
+                    sign(ui, Icon::Listen);
+                    let part = d.part().min(1.0);
+                    line(ui, &format!("Téléchargement : {} %", (part * 100.0) as u32), wide(17.0), TEXT, 1);
+                    ui.add_space(6.0);
+                    let (bar, _) = ui.allocate_exact_size(vec2(260.0, 6.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 3.0, Color32::from_white_alpha(30));
+                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * part, 6.0)), 3.0, accent());
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                    answers(ui, &[("Annuler", false, Ask::Close)], &mut ask);
+                }
+                State::Sung(words, songs) => {
+                    line(ui, "C'est une de celles-ci ?", wide(18.0), TEXT, 1);
+                    line(ui, &format!("J'ai compris : « {words} »"), FontId::proportional(13.5), SUBDUED, 3);
+                    ui.add_space(8.0);
+                    for (i, t) in songs.iter().enumerate() {
+                        if song_row(ui, t) {
+                            ask = Some(Ask::Pick(i));
+                        }
+                    }
+                    answers(ui, &[("Rechanter", false, Ask::Again), ("Plus de résultats", false, Ask::Search), ("Fermer", false, Ask::Close)], &mut ask);
+                }
                 State::Hearing(ear) => {
                     waves(ui, ear.level(), motion);
                     line(ui, "J'écoute…", wide(19.0), TEXT, 1);
@@ -96,14 +160,12 @@ pub fn show(ctx: &egui::Context, l: &Listen, motion: bool, service: Option<&str>
                     answers(ui, &list, &mut ask);
                 }
                 State::Unknown | State::Failed(_) => {
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-                    ui.painter().circle_filled(tile.center(), 32.0, Color32::from_white_alpha(18));
                     let (icon, head, why) = match &l.state {
                         State::Failed(e) => (Icon::Alert, "Ça n'a pas marché", e.as_str()),
+                        _ if l.sing => (Icon::Listen, "Chanson pas trouvée", "Chante plus près du micro, avec d'autres paroles : le refrain marche souvent mieux."),
                         _ => (Icon::Listen, "Musique pas reconnue", "Monte le son ou rapproche le micro, puis réessaie. Le refrain marche souvent mieux."),
                     };
-                    paint_icon(ui.painter(), Rect::from_center_size(tile.center(), Vec2::splat(28.0)), icon, TEXT);
-                    ui.add_space(8.0);
+                    sign(ui, icon);
                     line(ui, head, wide(18.0), TEXT, 1);
                     line(ui, why, FontId::proportional(14.0), SUBDUED, 5);
                     answers(ui, &[("Réessayer", true, Ask::Again), ("Fermer", false, Ask::Close)], &mut ask);
@@ -115,6 +177,52 @@ pub fn show(ctx: &egui::Context, l: &Listen, motion: bool, service: Option<&str>
         ask = Some(Ask::Close);
     }
     ask
+}
+
+/// An icon on its disc, above what is said.
+fn sign(ui: &mut Ui, icon: Icon) {
+    let (tile, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
+    ui.painter().circle_filled(tile.center(), 32.0, Color32::from_white_alpha(18));
+    paint_icon(ui.painter(), Rect::from_center_size(tile.center(), Vec2::splat(28.0)), icon, TEXT);
+    ui.add_space(8.0);
+}
+
+/// The two ways to find a song, side by side: the music around, or the user's voice.
+fn ways(ui: &mut Ui, sing: bool, ask: &mut Option<Ask>) {
+    let (all, _) = ui.allocate_exact_size(vec2(250.0, 36.0), Sense::hover());
+    ui.painter().rect_filled(all, 12.0, Color32::from_white_alpha(14));
+    for (i, label) in ["Musique", "Je chante"].into_iter().enumerate() {
+        let on = sing == (i == 1);
+        let half = Rect::from_min_size(all.min + vec2(i as f32 * all.width() / 2.0, 0.0), vec2(all.width() / 2.0, all.height())).shrink(3.0);
+        let resp = ui.interact(half, egui::Id::unique(("listen-way", i)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+        if on || resp.hovered() {
+            ui.painter().rect_filled(half, 9.0, Color32::from_white_alpha(if on { 36 } else { 14 }));
+        }
+        let g = galley_font(ui, label, bold(13.5), if on { TEXT } else { SUBDUED }, half.width(), 1);
+        ui.painter().galley(half.center() - g.size() / 2.0, g, TEXT);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+            *ask = Some(Ask::Sing(i == 1));
+        }
+    }
+}
+
+/// A song proposed: a click plays it.
+fn song_row(ui: &mut Ui, t: &Track) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Écouter {}", t.name)));
+    let over = resp.hovered();
+    ui.painter().rect_filled(rect, 10.0, Color32::from_white_alpha(if over { 30 } else { 12 }));
+    let cover = Rect::from_center_size(pos2(rect.left() + 30.0, rect.center().y), Vec2::splat(44.0));
+    paint_cover(ui, cover, t.album.as_ref().and_then(|a| best_image(&a.images, 64)).as_deref(), 6.0);
+    let play = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), Vec2::splat(30.0));
+    paint_disc(ui, play, Icon::Play, if over { accent() } else { Color32::from_white_alpha(20) }, if over { on_accent() } else { TEXT }, false);
+    let (x, room) = (cover.right() + 12.0, play.left() - cover.right() - 22.0);
+    for (y, text, font, ink) in [(9.0, t.name.clone(), bold(14.5), TEXT), (30.0, t.artist_names(), FontId::proportional(13.0), SUBDUED)] {
+        let g = galley_font(ui, &text, font, ink, room, 1);
+        ui.painter().galley(pos2(x, rect.top() + y), g, ink);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Words in the middle of the window.

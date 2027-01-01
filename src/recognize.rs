@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What the fingerprint is made from: one channel, this many samples a second.
-const RATE: usize = 16_000;
+pub const RATE: usize = 16_000;
 /// Asked after so many seconds heard: a clear song is known at once, a noisy one takes longer.
 const ASK_AT: [usize; 3] = [4, 8, 12];
 /// Under this (out of 32768), nothing but silence was heard.
@@ -27,33 +27,109 @@ pub struct Found {
 }
 
 /// The microphone being heard. Let go, it stops.
+#[derive(Default)]
 pub struct Ear {
     stop: Arc<AtomicBool>,
+    /// Enough was heard: the microphone closes, the answer is being looked for.
+    enough: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
+    /// The thread's own view of the user's ear: letting it go stops nothing.
+    shared: bool,
 }
 
 impl Ear {
     /// How loud it is now, from 0 to 1.
     pub fn level(&self) -> f32 {
-        f32::from_bits(self.level.load(Ordering::Relaxed))
+        if self.finished() { 0.0 } else { f32::from_bits(self.level.load(Ordering::Relaxed)) }
+    }
+
+    /// The user has finished singing.
+    pub fn finish(&self) {
+        self.enough.store(true, Ordering::Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.enough.load(Ordering::Relaxed)
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn share(&self) -> Ear {
+        Ear { stop: self.stop.clone(), enough: self.enough.clone(), level: self.level.clone(), shared: true }
     }
 }
 
 impl Drop for Ear {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        if !self.shared {
+            self.stop.store(true, Ordering::Relaxed);
+            self.finish();
+        }
     }
 }
+
+/// What the microphone gives, until the ear has heard enough.
+pub struct Recording {
+    heard: Arc<Mutex<Vec<i16>>>,
+    thread: std::thread::JoinHandle<Result<(), String>>,
+    started: Instant,
+}
+
+impl Recording {
+    pub fn start(ear: &Ear) -> Recording {
+        let heard: Arc<Mutex<Vec<i16>>> = Arc::default();
+        let (ear, into) = (ear.share(), heard.clone());
+        let thread = std::thread::spawn(move || {
+            microphone::record(&ear.enough, |samples| {
+                ear.level.store(loudness(samples).to_bits(), Ordering::Relaxed);
+                into.lock().unwrap().extend_from_slice(samples);
+            })
+        });
+        Recording { heard, thread, started: Instant::now() }
+    }
+
+    /// The first `seconds` heard, once they are there; less if the ear has heard enough, or if the
+    /// microphone gives nothing more.
+    pub fn wait(&self, ear: &Ear, seconds: usize) -> Vec<i16> {
+        loop {
+            let over = ear.finished() || self.thread.is_finished() || self.started.elapsed() > Duration::from_secs(seconds as u64 + 6);
+            {
+                let h = self.heard.lock().unwrap();
+                if h.len() >= seconds * RATE || over && !h.is_empty() {
+                    return h[..h.len().min(seconds * RATE)].to_vec();
+                }
+            }
+            if over {
+                return Vec::new();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Why the microphone could not be heard.
+    pub fn trouble(self) -> Option<String> {
+        if self.thread.is_finished() { self.thread.join().ok()?.err() } else { None }
+    }
+}
+
+pub fn is_silent(samples: &[i16]) -> bool {
+    samples.iter().all(|s| i32::from(*s).abs() < SILENCE)
+}
+
+/// What is said when the microphone is open but gives only silence.
+pub const DEAF: &str = "Je n'entends rien : vérifie que le bon micro est branché et qu'il n'est pas coupé.";
 
 /// Starts to hear the microphone. `done` gets the song (None: not known), unless the ear was let
 /// go before.
 pub fn listen(done: impl FnOnce(Result<Option<Found>, String>) + Send + 'static) -> Ear {
-    let ear = Ear { stop: Arc::default(), level: Arc::default() };
-    let (stop, level) = (ear.stop.clone(), ear.level.clone());
+    let ear = Ear::default();
+    let mine = ear.share();
     std::thread::spawn(move || {
-        let answer = hear(&stop, &level);
-        // Let go by the user, or finished: the microphone is closed either way.
-        if !stop.swap(true, Ordering::Relaxed) {
+        let answer = hear(&mine);
+        mine.finish();
+        if !mine.stopped() {
             crate::log::log(&match &answer {
                 Ok(Some(f)) => format!("micro : reconnu « {} » de {}", f.name, f.artist),
                 Ok(None) => "micro : aucune musique reconnue".into(),
@@ -65,17 +141,8 @@ pub fn listen(done: impl FnOnce(Result<Option<Found>, String>) + Send + 'static)
     ear
 }
 
-fn hear(stop: &Arc<AtomicBool>, level: &Arc<AtomicU32>) -> Result<Option<Found>, String> {
-    let heard: Arc<Mutex<Vec<i16>>> = Arc::default();
-    let recorder = {
-        let (stop, level, heard) = (stop.clone(), level.clone(), heard.clone());
-        std::thread::spawn(move || {
-            microphone::record(&stop, |samples| {
-                level.store(loudness(samples).to_bits(), Ordering::Relaxed);
-                heard.lock().unwrap().extend_from_slice(samples);
-            })
-        })
-    };
+fn hear(ear: &Ear) -> Result<Option<Found>, String> {
+    let recording = Recording::start(ear);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(10)))
@@ -83,30 +150,17 @@ fn hear(stop: &Arc<AtomicBool>, level: &Arc<AtomicU32>) -> Result<Option<Found>,
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into();
-    let started = Instant::now();
-    let mut recorder = Some(recorder);
     let mut trouble = None;
     for seconds in ASK_AT {
-        // A microphone that gives nothing does not hold the user for ever.
-        let samples = loop {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(None);
+        let samples = recording.wait(ear, seconds);
+        if ear.stopped() {
+            return Ok(None);
+        }
+        if is_silent(&samples) {
+            if recording.thread.is_finished() {
+                return Err(recording.trouble().unwrap_or_else(|| DEAF.into()));
             }
-            {
-                let h = heard.lock().unwrap();
-                if h.len() >= seconds * RATE || started.elapsed() > Duration::from_secs(seconds as u64 + 6) {
-                    break h[..h.len().min(seconds * RATE)].to_vec();
-                }
-            }
-            if recorder.as_ref().is_some_and(|r| r.is_finished())
-                && let Some(Ok(Err(e))) = recorder.take().map(|r| r.join())
-            {
-                return Err(e);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        if samples.iter().all(|s| i32::from(*s).abs() < SILENCE) {
-            trouble = Some("Je n'entends rien : vérifie que le bon micro est branché et qu'il n'est pas coupé.".to_owned());
+            trouble = Some(DEAF.to_owned());
             continue;
         }
         trouble = None;

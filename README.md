@@ -66,6 +66,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
 - Bibliothèque avec filtres Playlists / Artistes / Albums et recherche intégrée.
 - **Reconnaître une musique** : le micro dans la barre de recherche écoute ce qui passe autour de toi et donne le titre,
   prêt à lancer. Seule une empreinte du son est envoyée (au service de Shazam), jamais l'enregistrement.
+- **Trouver une chanson en la chantant** : « Je chante » écrit les paroles que tu chantes, sur ton PC, et propose les titres
+  de Spotify qui les contiennent. La première fois, un fichier de 190 Mo est téléchargé.
 - **Trier et chercher dans une playlist** : par titre, artiste, album, date d'ajout ou durée (bouton « Trier » ou clic
   sur une colonne). La musique suit l'ordre affiché.
 - **Playlists modifiables** : créer (bouton + de la bibliothèque), renommer, changer la

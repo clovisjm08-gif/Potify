@@ -28,6 +28,7 @@ mod scaccount;
 mod scsite;
 mod settings;
 mod shuffle;
+mod sing;
 mod single;
 mod soundcloud;
 mod spotify;

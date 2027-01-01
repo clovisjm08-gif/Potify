@@ -149,6 +149,10 @@ enum Msg {
     Update(Result<Option<crate::update::Release>, String>, bool),
     /// What the microphone heard (which hearing it was), and the same song to play.
     Heard(u64, Result<Option<(crate::recognize::Found, Option<Track>)>, String>),
+    /// What is needed to understand a voice was fetched.
+    VoiceReady(u64, Result<(), String>),
+    /// The words sung, and the songs that have them.
+    Sung(u64, Result<(String, Vec<Track>), String>),
     /// A SoundCloud link just added, and what it is.
     SoundCloudLink(Result<Saved, String>),
     /// The new version is in place: the program to start.
@@ -1159,8 +1163,9 @@ impl PotifyApp {
 
     // --- What is this song? -----------------------------------------------------------
 
-    /// Hears the microphone to name the song around. MoodWave's own music is paused meanwhile.
-    fn start_listening(&mut self) {
+    /// Hears the microphone to name the song around, or the one the user sings. MoodWave's own music
+    /// is paused meanwhile.
+    fn start_listening(&mut self, sing: bool) {
         let resume = self.listen.take().is_some_and(|l| l.resume) || self.is_playing();
         if self.is_playing() {
             self.toggle_play();
@@ -1168,6 +1173,22 @@ impl PotifyApp {
         self.listens += 1;
         let id = self.listens;
         let (spotify, tx, ctx) = (self.spotify.clone(), self.tx.clone(), self.ctx.clone());
+        if sing {
+            let state = if crate::sing::ready() {
+                listen::State::Hearing(crate::sing::listen(move |r| {
+                    let r = r.and_then(|words| {
+                        let songs = if words.is_empty() { Vec::new() } else { crate::sing::songs(&words, |q| spotify.search_songs(q))? };
+                        Ok((words, songs))
+                    });
+                    let _ = tx.send(Msg::Sung(id, r));
+                    ctx.request_repaint();
+                }))
+            } else {
+                listen::State::Need
+            };
+            self.listen = Some(Listen { id, state, sing, resume });
+            return;
+        }
         let search = self.with_pages();
         let ear = crate::recognize::listen(move |r| {
             let r = r.map(|found| {
@@ -1179,34 +1200,55 @@ impl PotifyApp {
             let _ = tx.send(Msg::Heard(id, r));
             ctx.request_repaint();
         });
-        self.listen = Some(Listen { id, state: listen::State::Hearing(ear), resume });
+        self.listen = Some(Listen { id, state: listen::State::Hearing(ear), sing, resume });
+    }
+
+    /// Plays a song on its album, as the best result of a search.
+    fn play_found(&mut self, song: Track) {
+        match song.album.filter(|a| !a.uri.is_empty()) {
+            Some(album) => self.play(album.uri, Some(song.uri), None),
+            None => self.play(song.uri, None, None),
+        }
+    }
+
+    fn search_for(&mut self, q: String, show: Show) {
+        self.search_text = q.clone();
+        self.search_edited = None;
+        self.navigate(Route::Search(q));
+        self.show = show;
     }
 
     fn listen_overlay(&mut self, ctx: &egui::Context) {
         let Some(l) = &self.listen else { return };
         let service = self.with_pages().then_some(if self.with_sounds() { "SoundCloud" } else { "Spotify" });
-        let Some(ask) = listen::show(ctx, l, self.settings.motion, service) else { return };
-        if ask == listen::Ask::Again {
-            self.start_listening();
-            return;
-        }
-        let Some(l) = self.listen.take() else { return };
-        match (ask, l.state) {
-            (listen::Ask::Play, listen::State::Known(_, Some(song))) => {
-                // On its album, as the best result of a search.
-                match song.album.filter(|a| !a.uri.is_empty()) {
-                    Some(album) => self.play(album.uri, Some(song.uri), None),
-                    None => self.play(song.uri, None, None),
+        // Only Spotify's search looks in the lyrics.
+        let Some(ask) = listen::show(ctx, l, self.settings.motion, service, service == Some("Spotify")) else { return };
+        match ask {
+            listen::Ask::Again => return self.start_listening(l.sing),
+            listen::Ask::Sing(sing) => return self.start_listening(sing),
+            listen::Ask::Finish => {
+                if let listen::State::Hearing(ear) = &l.state {
+                    ear.finish();
                 }
                 return;
             }
-            (listen::Ask::Search, listen::State::Known(f, _)) => {
-                let q = listen::query(&f);
-                self.search_text = q.clone();
-                self.search_edited = None;
-                self.show = Show::All;
-                self.navigate(Route::Search(q));
+            listen::Ask::Fetch => {
+                let (id, tx, ctx) = (l.id, self.tx.clone(), self.ctx.clone());
+                let d = crate::sing::download(move |r| {
+                    let _ = tx.send(Msg::VoiceReady(id, r));
+                    ctx.request_repaint();
+                });
+                self.listen.as_mut().unwrap().state = listen::State::Fetching(d);
+                return;
             }
+            _ => {}
+        }
+        let Some(l) = self.listen.take() else { return };
+        match (ask, l.state) {
+            (listen::Ask::Play, listen::State::Known(_, Some(song))) => return self.play_found(song),
+            (listen::Ask::Pick(i), listen::State::Sung(_, mut songs)) => return self.play_found(songs.swap_remove(i)),
+            (listen::Ask::Search, listen::State::Known(f, _)) => self.search_for(listen::query(&f), Show::All),
+            (listen::Ask::Search, listen::State::Sung(words, _)) => self.search_for(words, Show::Songs),
             _ => {}
         }
         if l.resume && !self.is_playing() {
@@ -1530,6 +1572,23 @@ impl PotifyApp {
                         l.state = match r {
                             Ok(Some((found, song))) => listen::State::Known(found, song),
                             Ok(None) => listen::State::Unknown,
+                            Err(e) => listen::State::Failed(e),
+                        };
+                    }
+                }
+                Msg::VoiceReady(id, r) => {
+                    if self.listen.as_ref().is_some_and(|l| l.id == id) {
+                        match r {
+                            Ok(()) => self.start_listening(true),
+                            Err(e) => self.listen.as_mut().unwrap().state = listen::State::Failed(e),
+                        }
+                    }
+                }
+                Msg::Sung(id, r) => {
+                    if let Some(l) = self.listen.as_mut().filter(|l| l.id == id) {
+                        l.state = match r {
+                            Ok((words, songs)) if !songs.is_empty() => listen::State::Sung(words, songs),
+                            Ok(_) => listen::State::Unknown,
                             Err(e) => listen::State::Failed(e),
                         };
                     }
@@ -2613,7 +2672,7 @@ impl PotifyApp {
         let m = ui.interact(mic, id.with("listen"), Sense::click());
         m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Reconnaître une musique"));
         if m.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Reconnaître une musique avec le micro").clicked() {
-            self.start_listening();
+            self.start_listening(false);
         }
         if self.search_text.is_empty() {
             return;
@@ -6200,9 +6259,10 @@ fn karaoke_job(line: &LyricsLine, text: &str, position: i64, next_start: i64, fo
 
 // --- Settings, updates ---------------------------------------------------------------
 
-/// What « Vider le cache » deletes from the disk: the covers and the translations.
+/// What « Vider le cache » deletes from the disk: the covers, the translations, and what
+/// understands a voice (fetched again when needed).
 fn cache_bytes() -> u64 {
-    crate::covers::size() + crate::translate::size()
+    crate::covers::size() + crate::translate::size() + crate::sing::size()
 }
 
 /// A size in words, as Windows counts them: "640 Ko", "3,4 Mo", "118 Mo".
@@ -6274,6 +6334,7 @@ impl PotifyApp {
         let before = cache_bytes();
         crate::translate::forget();
         crate::covers::clear();
+        crate::sing::forget();
         let left = cache_bytes();
         self.cache_size = Some(left);
         // A size asked before is no longer true: its answer is left out.
@@ -7072,6 +7133,26 @@ mod frame_times {
         assert!(!app.is_playing());
         draw(&mut app, vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         assert!(app.listen.is_none() && app.is_playing());
+        // « Je chante », without what understands the voice: it is offered, the music stays paused.
+        app.start_listening(true);
+        draw(&mut app, vec![]);
+        assert!(app.listen.as_ref().is_some_and(|l| l.sing && l.resume && matches!(l.state, listen::State::Need)));
+        // The songs found: a click on the first plays it.
+        let song = Track { uri: "spotify:track:a".into(), name: "Alors on danse".into(), playable: true, ..Default::default() };
+        app.listen.as_mut().unwrap().state = listen::State::Sung("alors on danse".into(), vec![song]);
+        draw(&mut app, vec![]);
+        draw(&mut app, vec![]);
+        for y in (200..700).step_by(20) {
+            let pos = pos2(750.0, y as f32);
+            draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+            if app.listen.is_none() {
+                break;
+            }
+        }
+        assert_eq!(app.last_play.borrow().as_ref().map(|p| p.0.as_str()), Some("spotify:track:a"));
     }
 
     /// A song already there is said to be, not added again.

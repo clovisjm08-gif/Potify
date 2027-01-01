@@ -401,6 +401,16 @@ impl Spotify {
         crate::covers::clear();
     }
 
+    /// The songs alone: Spotify also finds them by their lyrics.
+    pub fn search_songs(&self, query: &str) -> Result<Vec<Track>, String> {
+        let v = self.gql("searchTracks", json!({
+            "searchTerm": query, "offset": 0, "limit": 20, "numberOfTopResults": 20,
+            "includeAudiobooks": false, "includeAuthors": false, "includePreReleases": false,
+            "includeAlbumPreReleases": false, "includeEpisodeContentRatingsV2": true,
+        }))?;
+        Ok(v.list("data.searchV2.tracksV2.items").iter().filter_map(|i| track(i.at("item.data"), None)).collect())
+    }
+
     pub fn search(&self, query: &str) -> Result<SearchResults, String> {
         if self.soundcloud.is_on() {
             return self.soundcloud.search(query);

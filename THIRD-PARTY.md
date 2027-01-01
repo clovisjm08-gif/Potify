@@ -41,6 +41,13 @@ SOFTWARE.
 Repris et réécrit dans `src/recognize.rs` : le calcul de l'empreinte d'une musique, son format et la
 demande au service de Shazam.
 
+## whisper.cpp et whisper-rs
+
+<https://github.com/ggml-org/whisper.cpp> (licence MIT, Copyright (c) 2023-2026 The ggml authors) et
+<https://codeberg.org/tazz4843/whisper-rs> (Unlicense), sans modification, dans le programme : ils écrivent les
+paroles chantées au micro (`src/sing.rs`). Le modèle « small » de Whisper (OpenAI, licence MIT) est téléchargé
+à la première utilisation depuis <https://huggingface.co/ggerganov/whisper.cpp>.
+
 ## libxkbcommon et libxcb-xkb (Linux seulement)
 
 <https://xkbcommon.org> et <https://xcb.freedesktop.org>, sans modification, tirées des paquets

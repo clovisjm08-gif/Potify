@@ -17,3 +17,9 @@ pub mod shortcuts;
 mod sleep;
 mod stats_ui;
 pub mod equalizer;
+
+/// Two songs of the same title: without what is added to it ("(feat. …)", "- Live"), its accents
+/// and its capitals.
+pub fn same_title(name: &str) -> String {
+    order::fold(listen::plain(name))
+}
