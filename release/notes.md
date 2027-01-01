@@ -1,6 +1,11 @@
-## MoodWave 0.6.6
+## MoodWave 0.6.7
 
-### Réglages
+### Paroles
+- **Ajouter les paroles d'un titre qui n'en a pas** : le bouton « Ajouter les paroles » ouvre la recherche de Genius dans ton navigateur, puis tu colles le texte dans MoodWave. Il reste sur ton ordinateur. Dans les paroles en grand, un crayon permet de le modifier ou de le retirer. Un texte au format LRC défile avec la chanson.
+
+### Déjà dans la 0.6.6
+
+#### Réglages
 - **Le son mono est maintenant avec l'égaliseur** : dans Réglages → Égaliseur, tout en haut, au lieu de l'onglet Lecture. Ton choix est gardé. Il marche toujours avec Spotify et avec SoundCloud.
 
 ### Déjà dans la 0.6.5
