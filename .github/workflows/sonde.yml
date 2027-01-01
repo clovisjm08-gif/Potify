@@ -5,30 +5,29 @@ on:
 permissions:
   contents: read
 jobs:
-  sonde:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  paroles:
+    runs-on: ubuntu-latest
     steps:
       - run: |
-          for q in "alors on sort pour oublier tous les problèmes" "alors on danse qui dit étude dit travail" "j'ai pas les mots pour exprimer la douleur et tu dors" "ne me quitte pas il faut oublier" "hello from the other side I must have called a thousand times"; do
-            e=$(python3 -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1]))' "$q" 2>/dev/null || python -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1]))' "$q")
+          set +e
+          for q in "alors on sort pour oublier tous les problèmes" "qui dit étude dit travail" "hello from the other side I must have called a thousand times"; do
             echo "## $q"
-            curl -s -m 20 -A "MoodWave/0.6.8" -o g.json -w 'genius %{http_code}\n' "https://genius.com/api/search/lyric?q=$e&per_page=5"
-            jq -r '.response.sections[0].hits[]|[.result.title,.result.primary_artist.name,.highlights[0].value]|@json' g.json 2>/dev/null | cut -c1-260 | head -5
-            curl -s -m 20 -A "MoodWave/0.6.8" -o l.json -w 'lrclib %{http_code}\n' "https://lrclib.net/api/search?q=$e"
-            jq -r '.[0:3][]|[.trackName,.artistName]|@json' l.json 2>/dev/null | cut -c1-200
+            curl -s -m 20 -A "MoodWave/0.6.8" -o l.json -w 'lrclib %{http_code}\n' -G "https://lrclib.net/api/search" --data-urlencode "q=$q"
+            jq -r '.[0:3][]|[.trackName,.artistName]|@json' l.json | cut -c1-200
+            curl -s -m 20 -A "MoodWave/0.6.8" -o d.json -w 'deezer %{http_code}\n' -G "https://api.deezer.com/search" --data-urlencode "q=$q"
+            jq -r '.data[0:4][]|[.title,.artist.name]|@json' d.json | cut -c1-200
           done
+          for m in base-q5_1 small-q5_1 medium-q5_0 large-v3-turbo-q5_0; do echo "== $m"; curl -sI "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin" | grep -i -E '^x-linked|^x-repo|^HTTP'; done
+  commons:
+    runs-on: ubuntu-latest
+    steps:
       - run: |
-          for m in base-q5_1 small-q5_1 medium-q5_0 large-v3-turbo-q5_0; do echo "== $m"; curl -sI "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin" | grep -i -E 'x-linked|x-repo|HTTP'; done
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ffmpeg >/dev/null
-          UA='MoodWave-test/0.6.8'
-          for s in "chanson chant a cappella" "sung a cappella song" "Au clair de la lune chant" "Marseillaise chantée" "Amazing Grace vocal"; do
-            echo "## $s"; curl -s -A "$UA" -G https://commons.wikimedia.org/w/api.php --data-urlencode "gsrsearch=filetype:audio $s" -d 'action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|size' | jq -r '.query.pages[]|[.title,.imageinfo[0].duration,.imageinfo[0].url]|@tsv'
+          set +e
+          for s in "chanson chant a cappella" "sung a cappella song" "Au clair de la lune" "Marseillaise" "Amazing Grace" "singing voice folk song"; do
+            echo "## $s"; curl -s -A 'MoodWave-test/0.6.8' -G https://commons.wikimedia.org/w/api.php --data-urlencode "gsrsearch=filetype:audio $s" -d 'action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url|size' | jq -r '.query.pages[]|[.title,.imageinfo[0].duration,.imageinfo[0].url]|@json'
           done
+  spotify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: npm init -y >/dev/null && npm i playwright@latest >/dev/null 2>&1; node spot.mjs
