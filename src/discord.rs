@@ -170,7 +170,10 @@ fn run(want: impl Fn() -> Option<Presence>, link: &AtomicU8) {
                     report("connecté".into());
                     1
                 }
-                Ok(None) => 0,
+                Ok(None) => {
+                    report("l'appli Discord n'est pas ouverte sur cet ordinateur (nouvel essai toutes les 15 s)".into());
+                    0
+                }
                 Err(e) => {
                     report(e);
                     2
@@ -188,7 +191,14 @@ fn run(want: impl Fn() -> Option<Presence>, link: &AtomicU8) {
             }
             said = Instant::now();
             match result {
-                Ok(()) => sent = p,
+                Ok(()) => {
+                    report(match &p {
+                        Some(p) if p.listening => "connecté, titre affiché".into(),
+                        Some(_) => "connecté, « Joue à MoodWave » affiché".into(),
+                        None => "connecté, rien à afficher (réglage coupé, ou Spotify)".into(),
+                    });
+                    sent = p;
+                }
                 // This song's status only: the next one may pass.
                 Err(Failure::Refused(e)) => {
                     report(format!("statut refusé ({e})"));
@@ -215,7 +225,16 @@ enum Failure {
 /// None: Discord is not open. An error: it is, and refuses.
 fn connect() -> Result<Option<Box<dyn Pipe>>, String> {
     let mut refused = None;
-    for mut c in (0..10).filter_map(open) {
+    for n in 0..10 {
+        let mut c = match open(n) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // There, but closed to MoodWave: Discord run as administrator, say.
+            Err(e) => {
+                refused = Some(format!("connexion impossible ({e})"));
+                continue;
+            }
+        };
         match hello(c.as_mut()) {
             Ok(()) => return Ok(Some(c)),
             Err(e) => refused = Some(e),
@@ -233,13 +252,13 @@ fn hello(c: &mut dyn Pipe) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn open(n: u32) -> Option<Box<dyn Pipe>> {
-    let f = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")).ok()?;
-    Some(Box::new(f))
+fn open(n: u32) -> std::io::Result<Box<dyn Pipe>> {
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}"))?;
+    Ok(Box::new(f))
 }
 
 #[cfg(unix)]
-fn open(n: u32) -> Option<Box<dyn Pipe>> {
+fn open(n: u32) -> std::io::Result<Box<dyn Pipe>> {
     let mut dirs: Vec<std::path::PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().filter_map(std::env::var_os).map(Into::into).collect();
     dirs.push("/tmp".into());
     // Discord installed as a Flatpak or a Snap.
@@ -249,11 +268,12 @@ fn open(n: u32) -> Option<Box<dyn Pipe>> {
         let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
         Some(Box::new(s) as Box<dyn Pipe>)
     })
+    .ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
 #[cfg(not(any(windows, unix)))]
-fn open(_n: u32) -> Option<Box<dyn Pipe>> {
-    None
+fn open(_n: u32) -> std::io::Result<Box<dyn Pipe>> {
+    Err(std::io::ErrorKind::NotFound.into())
 }
 
 fn write_frame(c: &mut dyn Pipe, op: u32, v: &Value) -> Result<(), String> {
@@ -414,5 +434,78 @@ mod tests {
         let (cmd, bad) = server.join().unwrap();
         assert_eq!(cmd["args"]["activity"]["state"], "Artiste");
         assert!(bad["args"]["activity"].is_null());
+    }
+
+    /// Where Discord listens, for a stand-in of it.
+    #[cfg(windows)]
+    fn discord_listens() -> Box<dyn Pipe> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let name: Vec<u16> = "\\\\.\\pipe\\discord-ipc-0\0".encode_utf16().collect();
+        unsafe {
+            let h = CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, std::ptr::null());
+            assert!(h != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE);
+            // 0 as well when the other side came first.
+            ConnectNamedPipe(h, std::ptr::null_mut());
+            Box::new(std::fs::File::from_raw_handle(h as _))
+        }
+    }
+
+    #[cfg(unix)]
+    fn discord_listens() -> Box<dyn Pipe> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or("/tmp".into(), std::path::PathBuf::from);
+        let at = dir.join("discord-ipc-0");
+        let _ = std::fs::remove_file(&at);
+        Box::new(std::os::unix::net::UnixListener::bind(at).unwrap().accept().unwrap().0)
+    }
+
+    /// The whole way: a real SoundCloud song, played by MoodWave's player, up to what Discord gets.
+    /// Needs the Internet: `cargo test for_real -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore]
+    fn discord_gets_the_song_for_real() {
+        let (tell, told) = std::sync::mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            let mut c = discord_listens();
+            println!("Discord reçoit {:?}", read_frame(c.as_mut()).unwrap());
+            write_frame(c.as_mut(), 1, &json!({"cmd": "DISPATCH", "evt": "READY"})).unwrap();
+            while let Ok((_, v)) = read_frame(c.as_mut()) {
+                println!("Discord reçoit {v}");
+                write_frame(c.as_mut(), 1, &json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": v["nonce"]})).unwrap();
+                let _ = tell.send(v["args"]["activity"].clone());
+            }
+        });
+        let wait = |what: &str, ok: &dyn Fn(&Value) -> bool| {
+            let end = Instant::now() + Duration::from_secs(40);
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let a = told.recv_timeout(left).unwrap_or_else(|_| panic!("Discord n'a pas reçu : {what}"));
+                if ok(&a) {
+                    println!("{what} : ok");
+                    return a;
+                }
+            }
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let spotify = Spotify::new(crate::bridge::Bridge::new(tx, || {}));
+        spotify.soundcloud.turn(true);
+        let d = Discord::start(&spotify, true);
+        wait("MoodWave ouvert", &|a| a["type"] == 0);
+        assert_eq!(d.link(), Link::On);
+
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let track = crate::soundcloud::look_up(&agent, "https://soundcloud.com/forss/flickermood").unwrap();
+        spotify.bridge.play_soundcloud(&track, 0.5).unwrap();
+        let a = wait("le titre", &|a| a["type"] == 2 && a["timestamps"]["end"].is_i64());
+        assert!(a["details"].as_str().is_some_and(|t| t.contains("Flickermood")), "{a}");
+        assert!(a["assets"]["large_image"].as_str().is_some_and(|i| i.contains("sndcdn.com")), "{a}");
+        assert_eq!(a["buttons"][0]["url"], "https://soundcloud.com/forss/flickermood");
+        spotify.bridge.call("player.pause", json!({})).unwrap();
+        wait("la pause", &|a| a["details"] == "En pause");
+        d.set_enabled(false);
+        wait("le réglage coupé", &|a| a.is_null());
+        spotify.bridge.shutdown();
+        std::thread::sleep(Duration::from_secs(4));
     }
 }
