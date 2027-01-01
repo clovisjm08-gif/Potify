@@ -106,6 +106,8 @@ reprend donc l'architecture « hôte CDP » du projet d'origine (`base/host-cdp`
   même gratuit, les pages de MoodWave montrent ses playlists, ses titres likés, la recherche et l'accueil : la connexion se fait sur le site de
   SoundCloud, ouvert en fond comme le lecteur web de Spotify, et le son sort du lecteur officiel de SoundCloud. Sans compte, la page SoundCloud
   lit les liens qu'on y colle.
+- **SoundCloud sur Discord** (Réglages → Général) : le profil Discord montre le titre, l'artiste et la pochette de la musique
+  SoundCloud, avec un bouton pour l'ouvrir. Il faut l'appli Discord ouverte sur le même ordinateur. Rien n'est envoyé avec Spotify.
 - **Mini-lecteur** : petite fenêtre toujours au-dessus (pochette, titre, boutons, progression),
   activable par le bouton à côté des paroles ou dans les Réglages.
 - **Mise à jour automatique** : MoodWave voit qu'une nouvelle version est sortie, la télécharge et
@@ -151,6 +153,7 @@ GraphQL) sont dans le dossier de données de l'utilisateur, sous-dossier `Potify
 | `src/json.rs` | lecture tolérante du JSON par chemin | `JsonPaths.kt` |
 | `src/stats.rs` | statistiques d'écoute | |
 | `src/soundcloud.rs`, `assets/soundcloud.html` | lecteur officiel de SoundCloud (son widget), sa liste de lecture, les liens collés | |
+| `src/discord.rs` | statut Discord de la musique SoundCloud | |
 | `src/scaccount.rs`, `src/scsite.rs` | compte SoundCloud : playlists, likes, recherche, lus dans la page de son site ouverte en fond | |
 | `src/ui/share.rs` | carte de paroles en image | |
 | `src/translate.rs` | traduction française des paroles, et son cache | |
