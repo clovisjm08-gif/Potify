@@ -394,6 +394,8 @@ pub enum Icon {
     Saved,
     Pin,
     Pencil,
+    /// Two sheets, one over the other.
+    Copy,
     /// Where the sound goes: a loudspeaker box.
     Speaker,
     /// Four corners pointing out …
@@ -814,6 +816,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Pencil => {
             painter.add(Shape::line(vec![p(-0.32, 0.32), p(-0.3, 0.12), p(0.2, -0.38), p(0.38, -0.2), p(-0.12, 0.3), p(-0.32, 0.32)], stroke));
+        }
+        Icon::Copy => {
+            painter.rect_stroke(Rect::from_min_max(p(-0.12, -0.12), p(0.4, 0.4)), 0.12 * s, stroke, egui::StrokeKind::Middle);
+            painter.add(Shape::line(vec![p(-0.26, 0.12), p(-0.34, 0.12), p(-0.4, 0.06), p(-0.4, -0.34), p(-0.34, -0.4), p(0.06, -0.4), p(0.12, -0.34), p(0.12, -0.26)], stroke));
         }
         Icon::Speaker => {
             painter.rect_stroke(Rect::from_min_max(p(-0.3, -0.42), p(0.3, 0.42)), 0.08 * s, stroke, egui::StrokeKind::Middle);
