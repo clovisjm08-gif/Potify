@@ -20,6 +20,7 @@ fn sign(text: &str) -> (Icon, Color32) {
     let icon = match text {
         t if t.starts_with("Ajouté aux Titres likés") => Icon::HeartFilled,
         t if t.starts_with("Lien copié") => Icon::Link,
+        t if t.starts_with("Paroles copiées") => Icon::Copy,
         t if t.starts_with("Lecture sur") || t.starts_with("Son sur") => Icon::Speaker,
         t if t.starts_with("Aléatoire intelligent") => Icon::Sparkle,
         t if t.starts_with("Minuterie") => Icon::Moon,

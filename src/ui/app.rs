@@ -4567,6 +4567,7 @@ impl PotifyApp {
         let mut share = false;
         let mut translate = false;
         let mut edit = false;
+        let mut copy = false;
         {
             let btn = |x: f32| Rect::from_min_size(pos2(area.right() - x, area.top() + 14.0), vec2(32.0, 32.0));
             let fs_rect = btn(88.0);
@@ -4597,9 +4598,16 @@ impl PotifyApp {
                 }
                 let tip = if on { "Masquer la traduction française" } else { "Traduire en français (le texte des paroles est envoyé à Google Traduction)" };
                 translate = tr.on_hover_text(tip).clicked();
+                let c_rect = btn(208.0);
+                let c = ui.interact(c_rect, egui::Id::unique("lyrics-copy"), Sense::click());
+                if c.hovered() {
+                    painter.circle_filled(c_rect.center(), 16.0, Color32::from_white_alpha(30));
+                }
+                paint_icon(&painter, c_rect.shrink(7.0), Icon::Copy, if c.hovered() { TEXT } else { SUBDUED });
+                copy = c.on_hover_text("Copier toutes les paroles").clicked();
                 // The user's own can be changed.
                 if matches!(self.lyrics.get(&item.uri), Some(Load::Ready(Some(l))) if l.provider == crate::mylyrics::MINE) {
-                    let e_rect = btn(208.0);
+                    let e_rect = btn(248.0);
                     let e = ui.interact(e_rect, egui::Id::unique("lyrics-edit"), Sense::click());
                     if e.hovered() {
                         painter.circle_filled(e_rect.center(), 16.0, Color32::from_white_alpha(30));
@@ -4769,6 +4777,10 @@ impl PotifyApp {
         }
         if edit {
             self.lyrics_dialog(&item);
+        }
+        if copy && let Some(Load::Ready(Some(l))) = self.lyrics.get(&item.uri) {
+            ctx.copy_text(l.plain());
+            self.toast("Paroles copiées");
         }
         if let Some(ms) = seek {
             self.command("player.seek", json!({"positionMs": ms}));
