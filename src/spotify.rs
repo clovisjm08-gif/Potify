@@ -674,8 +674,11 @@ impl Spotify {
         crate::translate::french(&self.agent, uri, lines)
     }
 
-    /// Spotify's own (often word-synced) lyrics, else LRCLIB's.
+    /// The ones the user added, else Spotify's own (often word-synced), else LRCLIB's.
     fn find_lyrics(&self, item: &NowPlaying) -> Result<Option<Lyrics>, String> {
+        if let Some(mine) = crate::mylyrics::find(&item.uri) {
+            return Ok(Some(mine));
+        }
         if item.uri.starts_with("spotify:track:") {
             let url = format!(
                 "https://spclient.wg.spotify.com/color-lyrics/v2/track/{}?format=json&vocalRemoval=false&market=from_token",

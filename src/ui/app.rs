@@ -224,6 +224,8 @@ enum Dialog {
     Delete { uri: String, name: String },
     Logout,
     ClearStats,
+    /// The user's own lyrics of a song (`had`: some are already kept).
+    Lyrics { uri: String, name: String, artist: String, text: String, had: bool, opened: bool },
 }
 
 /// Where the search for a new version stands (Settings page).
@@ -1000,12 +1002,39 @@ impl PotifyApp {
         self.dialog = Some(Dialog::Edit { uri: uri.to_owned(), old_name: name.clone(), old_description: description.clone(), name, description, opened: false });
     }
 
+    /// The dialog where the user pastes a song's lyrics, or changes the ones they pasted.
+    fn lyrics_dialog(&mut self, item: &NowPlaying) {
+        let kept = crate::mylyrics::text(&item.uri);
+        self.dialog = Some(Dialog::Lyrics {
+            uri: item.uri.clone(),
+            name: item.name.clone(),
+            artist: item.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+            had: kept.is_some(),
+            text: kept.unwrap_or_default(),
+            opened: false,
+        });
+    }
+
+    fn save_lyrics(&mut self, uri: &str, text: &str) {
+        if let Err(e) = crate::mylyrics::save(uri, text) {
+            self.toast(format!("Impossible d'enregistrer les paroles : {e}"));
+            return;
+        }
+        // Read again, by the views that show them.
+        self.lyrics.remove(uri);
+        self.translations.remove(uri);
+        self.lyrics_manual = None;
+        self.last_lyric_line = None;
+        self.toast(if text.trim().is_empty() { "Tes paroles sont retirées" } else { "Paroles enregistrées" });
+    }
+
     fn dialog_overlay(&mut self, ctx: &egui::Context) {
         let sounds = self.with_sounds();
         let Some(dialog) = self.dialog.as_mut() else { return };
         let mut done = false;
         let mut job: Option<Job> = None;
         let mut logout = false;
+        let mut words = None;
         // Each kind has its own size, remembered by its id.
         let id = egui::Id::unique(("dialog", std::mem::discriminant(dialog)));
         let shown = egui::Modal::new(id).backdrop_color(Color32::from_black_alpha(170)).frame(notice::frame()).show(ctx, |ui| {
@@ -1061,6 +1090,32 @@ impl PotifyApp {
                         self.stats = None;
                     }
                 }
+                Dialog::Lyrics { uri, name, artist, text, had, opened } => {
+                    notice::head(ui, Icon::Lyrics, false, if *had { "Modifier les paroles" } else { "Ajouter les paroles" });
+                    notice::words(ui, &format!("Trouve « {name} » sur Genius, copie ses paroles, puis colle-les ici. Elles restent sur ton ordinateur."));
+                    ui.add_space(12.0);
+                    if button(ui, "Chercher sur Genius", false, true).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(crate::mylyrics::genius_search(name, artist)));
+                    }
+                    ui.add_space(12.0);
+                    Frame::new().fill(surface()).corner_radius(10).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            let edit = egui::TextEdit::multiline(text).frame(Frame::NONE).desired_width(f32::INFINITY).desired_rows(10);
+                            let field = ui.add(edit.font(egui::FontId::proportional(15.0)).hint_text("Colle les paroles ici (Ctrl+V)"));
+                            if !*opened {
+                                *opened = true;
+                                field.request_focus();
+                            }
+                        });
+                    });
+                    // Emptied, the ones kept are taken away.
+                    let remove = *had && text.trim().is_empty();
+                    let answer = notice::answers(ui, if remove { "Retirer" } else { "Enregistrer" }, remove, remove || crate::mylyrics::read(text).is_some());
+                    done = answer.is_some();
+                    if answer == Some(true) {
+                        words = Some((uri.clone(), std::mem::take(text)));
+                    }
+                }
                 Dialog::Delete { uri, name } => {
                     notice::head(ui, Icon::Trash, true, "Supprimer de ta bibliothèque ?");
                     let whence = if sounds { "ton compte SoundCloud, pour de bon" } else { "ta bibliothèque" };
@@ -1087,6 +1142,9 @@ impl PotifyApp {
         }
         if logout {
             self.logout();
+        }
+        if let Some((uri, text)) = words {
+            self.save_lyrics(&uri, &text);
         }
     }
 
@@ -4363,6 +4421,13 @@ impl PotifyApp {
                         }
                         ui.add_space(12.0);
                     }
+                // None found: the user can add them.
+                if !self.lyrics_full && !item.is_ad && is_song(&item.uri) && matches!(self.lyrics.get(&item.uri), Some(Load::Ready(None))) {
+                    if action_button(ui, Icon::Lyrics, "Ajouter les paroles", true).on_hover_text("Aucune source n'a les paroles de ce titre").clicked() {
+                        self.lyrics_dialog(&item);
+                    }
+                    ui.add_space(12.0);
+                }
                 if let Some(album) = &item.album {
                     Frame::new().fill(card_fill()).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(14)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -4501,6 +4566,7 @@ impl PotifyApp {
         let mut fullscreen = None;
         let mut share = false;
         let mut translate = false;
+        let mut edit = false;
         {
             let btn = |x: f32| Rect::from_min_size(pos2(area.right() - x, area.top() + 14.0), vec2(32.0, 32.0));
             let fs_rect = btn(88.0);
@@ -4531,6 +4597,16 @@ impl PotifyApp {
                 }
                 let tip = if on { "Masquer la traduction française" } else { "Traduire en français (le texte des paroles est envoyé à Google Traduction)" };
                 translate = tr.on_hover_text(tip).clicked();
+                // The user's own can be changed.
+                if matches!(self.lyrics.get(&item.uri), Some(Load::Ready(Some(l))) if l.provider == crate::mylyrics::MINE) {
+                    let e_rect = btn(208.0);
+                    let e = ui.interact(e_rect, egui::Id::unique("lyrics-edit"), Sense::click());
+                    if e.hovered() {
+                        painter.circle_filled(e_rect.center(), 16.0, Color32::from_white_alpha(30));
+                    }
+                    paint_icon(&painter, e_rect.shrink(8.0), Icon::Pencil, if e.hovered() { TEXT } else { SUBDUED });
+                    edit = e.on_hover_text("Modifier tes paroles").clicked();
+                }
             }
             let x_rect = btn(48.0);
             let x = ui.interact(x_rect, egui::Id::unique("lyrics-close"), Sense::click());
@@ -4607,7 +4683,8 @@ impl PotifyApp {
                 let follow = match current {
                     Some(c) => tops[c] + heights[c] / 2.0 - anchor,
                     None if l.synced => -anchor + 40.0,
-                    None => 0.0,
+                    // Under the fade of the view's top.
+                    None => -60.0,
                 };
                 let hover = ui.rect_contains_pointer(lyrics_rect);
                 let wheel = if hover { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
@@ -4674,6 +4751,11 @@ impl PotifyApp {
             }
             Some(Load::Ready(None)) | Some(Load::Failed(_)) => {
                 painter.text(lyrics_rect.left_top() + vec2(0.0, lyrics_rect.height() * 0.3), egui::Align2::LEFT_TOP, "Pas de paroles pour ce titre.", black(28.0), Color32::from_white_alpha(170));
+                if !item.is_ad && is_song(&item.uri) {
+                    let at = Rect::from_min_size(lyrics_rect.left_top() + vec2(0.0, lyrics_rect.height() * 0.3 + 54.0), vec2(lyrics_rect.width(), 40.0));
+                    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)));
+                    edit = button(&mut row, "Ajouter les paroles", true, true).clicked();
+                }
             }
             _ => {
                 ui.put(Rect::from_center_size(lyrics_rect.left_top() + vec2(20.0, lyrics_rect.height() * 0.3), vec2(28.0, 28.0)), egui::Spinner::new().color(TEXT));
@@ -4684,6 +4766,9 @@ impl PotifyApp {
         }
         if translate {
             self.toggle_translation();
+        }
+        if edit {
+            self.lyrics_dialog(&item);
         }
         if let Some(ms) = seek {
             self.command("player.seek", json!({"positionMs": ms}));
