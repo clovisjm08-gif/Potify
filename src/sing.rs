@@ -145,11 +145,21 @@ pub fn listen(done: impl FnOnce(Result<String, String>) + Send + 'static) -> Ear
     ear
 }
 
+/// The language is told from the first seconds, while the user sings on: less to wait for after.
+const LANGUAGE_AFTER: usize = 5;
+
 fn hear(ear: &Ear) -> Result<String, String> {
     if !able() {
         return Err("Le processeur de ce PC est trop ancien pour comprendre la voix.".into());
     }
     let recording = Recording::start(ear);
+    let first = recording.wait(ear, LANGUAGE_AFTER);
+    let mut whisper = None;
+    if !ear.stopped() && !is_silent(&first) {
+        let mut w = Whisper::new()?;
+        w.guess_language(&first)?;
+        whisper = Some(w);
+    }
     let samples = recording.wait(ear, LONGEST);
     if ear.stopped() {
         return Ok(String::new());
@@ -162,7 +172,15 @@ fn hear(ear: &Ear) -> Result<String, String> {
     if samples.len() < RATE {
         return Ok(String::new());
     }
-    words(&samples)
+    let mut whisper = match whisper {
+        Some(w) => w,
+        None => {
+            let mut w = Whisper::new()?;
+            w.guess_language(&samples)?;
+            w
+        }
+    };
+    whisper.words(&samples)
 }
 
 /// Whisper is built for the processors since 2013 or so.
@@ -177,27 +195,61 @@ fn able() -> bool {
     }
 }
 
-fn words(samples: &[i16]) -> Result<String, String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
-    let failed = |e: whisper_rs::WhisperError| format!("Impossible de comprendre la voix : {e}");
-    whisper_rs::install_logging_hooks();
-    let whisper = WhisperContext::new_with_params(model(), WhisperContextParameters::default()).map_err(failed)?;
-    let mut state = whisper.create_state().map_err(failed)?;
-    let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    // Half the processor's threads: as many as its real cores, most often.
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    p.set_n_threads((cores / 2).clamp(cores.min(4), 8) as i32);
-    p.set_language(Some("auto"));
-    p.set_no_context(true);
-    p.set_no_timestamps(true);
-    p.set_suppress_nst(true);
-    p.set_print_progress(false);
-    p.set_print_realtime(false);
-    p.set_print_special(false);
-    p.set_print_timestamps(false);
-    let sound: Vec<f32> = samples.iter().map(|s| f32::from(*s) / 32768.0).collect();
-    state.full(p, &sound).map_err(failed)?;
-    Ok(clean(&state.as_iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" ")))
+struct Whisper {
+    state: whisper_rs::WhisperState,
+    threads: i32,
+    language: &'static str,
+}
+
+fn failed(e: whisper_rs::WhisperError) -> String {
+    format!("Impossible de comprendre la voix : {e}")
+}
+
+fn sound(samples: &[i16]) -> Vec<f32> {
+    samples.iter().map(|s| f32::from(*s) / 32768.0).collect()
+}
+
+impl Whisper {
+    fn new() -> Result<Whisper, String> {
+        whisper_rs::install_logging_hooks();
+        let model = whisper_rs::WhisperContext::new_with_params(model(), whisper_rs::WhisperContextParameters::default()).map_err(failed)?;
+        // Half the processor's threads: as many as its real cores, most often.
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        Ok(Whisper { state: model.create_state().map_err(failed)?, threads: (cores / 2).clamp(cores.min(4), 8) as i32, language: "fr" })
+    }
+
+    fn guess_language(&mut self, samples: &[i16]) -> Result<(), String> {
+        self.state.pcm_to_mel(&sound(samples), self.threads as usize).map_err(failed)?;
+        let (top, likely) = self.state.lang_detect(0, self.threads as usize).map_err(failed)?;
+        let of = |name: &str| whisper_rs::get_lang_id(name).and_then(|i| likely.get(i as usize)).copied().unwrap_or(0.0);
+        // Not sure (a voice alone, a hum): French or English.
+        self.language = match whisper_rs::get_lang_str(top) {
+            Some(name) if likely.get(top as usize).is_some_and(|p| *p >= 0.5) => name,
+            _ if of("en") > of("fr") => "en",
+            _ => "fr",
+        };
+        Ok(())
+    }
+
+    fn words(&mut self, samples: &[i16]) -> Result<String, String> {
+        let mut p = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
+        p.set_n_threads(self.threads);
+        p.set_language(Some(self.language));
+        // Whisper works on 30 seconds (1500 steps): only what was heard, and a little more.
+        p.set_audio_ctx((samples.len() * 50 / RATE + 200).clamp(768, 1500) as i32);
+        p.set_no_context(true);
+        p.set_no_timestamps(true);
+        p.set_suppress_nst(true);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_special(false);
+        p.set_print_timestamps(false);
+        self.state.full(p, &sound(samples)).map_err(failed)?;
+        let text = self.state.as_iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" ");
+        #[cfg(test)]
+        println!("BRUT [{}] {text}", self.language);
+        Ok(clean(&text))
+    }
 }
 
 /// What was sung, without Whisper's signs ("♪", "[Musique]") nor what it writes when it hears no
@@ -308,7 +360,11 @@ mod tests {
         let bytes = std::fs::read(std::env::var("VOICE").unwrap()).unwrap();
         let samples: Vec<i16> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).take(LONGEST * RATE).collect();
         let t = std::time::Instant::now();
-        let w = words(&samples).unwrap();
+        let mut whisper = Whisper::new().unwrap();
+        whisper.guess_language(&samples[..samples.len().min(LANGUAGE_AFTER * RATE)]).unwrap();
+        println!("LANGUE {:.1} s", t.elapsed().as_secs_f32());
+        let t = std::time::Instant::now();
+        let w = whisper.words(&samples).unwrap();
         println!("VOIX {:.1} s : {w}", t.elapsed().as_secs_f32());
         for q in queries(&w) {
             println!("QUERY {q}");

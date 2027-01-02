@@ -36,17 +36,16 @@ jobs:
         run: SONG=/tmp/songs/c.raw PATH=/tmp/bin:$PATH cargo test -q heard_by_the_microphone -- --ignored --nocapture
       - name: Voices
         run: |
-          sudo apt-get install -y espeak-ng
           mkdir -p voices && cd voices
           raw() { ffmpeg -v error -y -ss "$2" -i "$1" -t 15 -ac 1 -ar 16000 -f s16le "$3.raw"; }
           from=https://upload.wikimedia.org/wikipedia/commons
           curl -sSfL -A 'MoodWave-test/0.6' -o twinkle.ogg "$from/4/4f/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg" && raw twinkle.ogg 2 chante-en
-          espeak-ng -v fr -s 130 -w a.wav "Au clair de la lune, mon ami Pierrot, prête-moi ta plume, pour écrire un mot." && raw a.wav 0 parle-fr
+          curl -sSfL -A 'MoodWave-test/0.6' -o frehel.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Si_tu_n%27%C3%A9tais_pas_l%C3%A0_(Fr%C3%A9hel).ogg" && raw frehel.ogg 30 chante-fr-1 && raw frehel.ogg 60 chante-fr-2
           ls -l *.raw
       - uses: actions/upload-artifact@v6
         with: { name: voices, path: voices/*.raw }
       - name: A voice understood
-        run: for v in voices/*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done
+        run: for v in voices/chante*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done
 
   # The same on Windows, as it is released.
   windows:
@@ -60,4 +59,4 @@ jobs:
         with: { name: voices, path: voices }
       - name: A voice understood
         shell: bash
-        run: for v in voices/*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done
+        run: for v in voices/chante*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done
