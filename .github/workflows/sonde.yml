@@ -9,19 +9,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: |
-          set +e
-          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ffmpeg >/dev/null 2>&1
-          pip install -q pywhispercpp 2>&1 | tail -1
-          curl -sSfL -o m.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin
-          UA='MoodWave-test/0.6.8 (github actions)'
-          for c in "Category:Frère Jacques" "Category:Audio files of songs of France" "Category:Audio files of music of France" "Category:Au clair de la lune (song)"; do
-            sleep 3; echo "## $c"; curl -s -A "$UA" -G https://commons.wikimedia.org/w/api.php --data-urlencode "cmtitle=$c" -d 'action=query&format=json&list=categorymembers&cmtype=file|subcat&cmlimit=40' | jq -r '[.query.categorymembers[].title]|@json'
-          done
-          get() { sleep 2; curl -sL -A "$UA" -o x.bin "https://commons.wikimedia.org/wiki/Special:FilePath/$1" && ffmpeg -v error -y -ss $2 -i x.bin -t 15 -ac 1 -ar 16000 $3.wav; }
-          get Qc-Jacques.ogg 0 jacques
-          get Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg 2 twinkle
-          get Bright_College_Years.oga 5 bright
-          ffmpeg -v error -y -i twinkle.wav -f lavfi -i anoisesrc=color=pink:amplitude=0.05 -filter_complex '[0:a]aresample=16000,volume=0.5[a];[a][1:a]amix=duration=first' -ac 1 -ar 16000 bruit.wav
-          python3 t.py $(ls jacques.wav twinkle.wav bright.wav bruit.wav)
-          npm init -y >/dev/null && npm i playwright@latest >/dev/null 2>&1; node spot.mjs
+      - run: npm init -y >/dev/null && npm i playwright@latest >/dev/null 2>&1; node spot.mjs
