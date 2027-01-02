@@ -1,0 +1,62 @@
+# The song heard by the microphone for real (Shazam's service): needs the Internet, so not in the
+# other builds. The songs come from SongRec's own tests; a stand-in for the system's recorder plays
+# them at their real speed, one of them with noise over it.
+name: Reconnaître
+
+on:
+  push:
+    branches: ['test/reconnaitre**']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Songs
+        run: |
+          mkdir -p /tmp/songs /tmp/bin && cd /tmp/songs
+          curl -sSfL https://static.crates.io/crates/songrec/0.6.6/download | tar xz
+          curl -sSfL https://static.crates.io/crates/songrec-lib/0.5.3/download | tar xz
+          ffmpeg -v error -y -i songrec-0.6.6/python-version/tests/stupeflip.wav -ac 1 -ar 16000 -f s16le a.raw
+          ffmpeg -v error -y -i songrec-lib-0.5.3/tests/test_audio.wav -ac 1 -ar 16000 -f s16le b.raw
+          ffmpeg -v error -y -i songrec-0.6.6/python-version/tests/stupeflip.wav -f lavfi -i anoisesrc=color=pink:amplitude=0.1 -filter_complex '[0:a]aresample=16000,volume=0.3[a];[a][1:a]amix=duration=first' -ac 1 -ar 16000 -f s16le c.raw
+          ls -l *.raw
+          printf '#!/bin/sh\nexec ffmpeg -v error -re -f s16le -ar 16000 -ac 1 -i "$SONG" -f s16le -\n' > /tmp/bin/parec
+          chmod +x /tmp/bin/parec
+      - run: cargo test --no-run
+      - name: Known by Shazam
+        run: for s in a b c; do echo "== $s"; SONG=/tmp/songs/$s.raw cargo test -q known_by_shazam -- --ignored --nocapture; done
+      - name: Heard by the microphone
+        run: SONG=/tmp/songs/c.raw PATH=/tmp/bin:$PATH cargo test -q heard_by_the_microphone -- --ignored --nocapture
+      - name: Voices
+        run: |
+          mkdir -p voices && cd voices
+          raw() { ffmpeg -v error -y -ss "$2" -i "$1" -t 15 -ac 1 -ar 16000 -f s16le "$3.raw"; }
+          from=https://upload.wikimedia.org/wikipedia/commons
+          curl -sSfL -A 'MoodWave-test/0.6' -o twinkle.ogg "$from/4/4f/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg" && raw twinkle.ogg 2 chante-en
+          curl -sSfL -A 'MoodWave-test/0.6' -o frehel.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Si_tu_n%27%C3%A9tais_pas_l%C3%A0_(Fr%C3%A9hel).ogg" && raw frehel.ogg 30 chante-fr-1 && raw frehel.ogg 60 chante-fr-2
+          ls -l *.raw
+      - uses: actions/upload-artifact@v6
+        with: { name: voices, path: voices/*.raw }
+      - name: A voice understood
+        run: for v in voices/chante*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done
+
+  # The same on Windows, as it is released.
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v7
+        with: { name: voices, path: voices }
+      - name: A voice understood
+        shell: bash
+        run: for v in voices/chante*.raw; do echo "== $v"; VOICE=$v cargo test -q understands_a_voice -- --ignored --nocapture; done

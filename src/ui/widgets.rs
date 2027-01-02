@@ -373,6 +373,8 @@ pub enum Icon {
     Home,
     Search,
     Lyrics,
+    /// What is this song?: a microphone that hears waves.
+    Listen,
     Queue,
     NowPlaying,
     Volume,
@@ -557,6 +559,23 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.add(Shape::line(cradle, stroke));
             painter.line_segment([p(0.0, 0.2), p(0.0, 0.4)], stroke);
             painter.line_segment([p(-0.16, 0.4), p(0.16, 0.4)], stroke);
+        }
+        Icon::Listen => {
+            let capsule = Rect::from_center_size(p(0.0, -0.12), vec2(0.24 * s, 0.46 * s));
+            painter.rect_filled(capsule, 0.12 * s, color);
+            painter.line_segment([p(0.0, 0.1), p(0.0, 0.4)], stroke);
+            painter.line_segment([p(-0.15, 0.4), p(0.15, 0.4)], stroke);
+            for side in [-1.0, 1.0] {
+                for r in [0.27, 0.44] {
+                    let arc = (0..=10)
+                        .map(|i| {
+                            let a = -0.9 + 1.8 * i as f32 / 10.0;
+                            p(side * r * a.cos(), -0.12 + r * a.sin())
+                        })
+                        .collect();
+                    painter.add(Shape::line(arc, stroke));
+                }
+            }
         }
         Icon::Queue => {
             for y in [-0.28, 0.0, 0.28] {
