@@ -1,6 +1,15 @@
-## MoodWave 0.6.8
+## MoodWave 0.7.0
 
-### Paroles
+### Reconnaître une musique
+- **Le micro dans la barre de recherche** : il écoute 4 à 12 secondes ce qui passe autour de toi et donne le titre, l'artiste et la pochette, prêts à lancer. La reconnaissance passe par le service de Shazam : seule une empreinte du son est envoyée, jamais l'enregistrement.
+- **« Je chante »** : chante quelques paroles, et MoodWave propose les titres de Spotify qui les contiennent. Ta voix reste sur ton PC. La première fois, un fichier de 190 Mo est téléchargé ; « Vider le cache » l'efface. Avec Spotify seulement.
+
+### Playlists
+- **Le bouton pause d'un titre met en pause** : dans une liste, un clic sur la pause à gauche du titre en cours arrête la musique, et un nouveau clic la reprend au même endroit. Avant, elle recommençait du début.
+
+### Déjà dans la 0.6.8
+
+#### Paroles
 - **Copier toutes les paroles d'un coup** : dans les paroles en grand, le bouton aux deux feuilles copie toute la chanson, prête à coller où tu veux.
 
 ### Déjà dans la 0.6.7

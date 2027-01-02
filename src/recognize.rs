@@ -79,6 +79,7 @@ pub struct Recording {
 
 impl Recording {
     pub fn start(ear: &Ear) -> Recording {
+        crate::log::log("micro : ouverture");
         let heard: Arc<Mutex<Vec<i16>>> = Arc::default();
         let (ear, into) = (ear.share(), heard.clone());
         let thread = std::thread::spawn(move || {

@@ -211,6 +211,7 @@ fn sound(samples: &[i16]) -> Vec<f32> {
 
 impl Whisper {
     fn new() -> Result<Whisper, String> {
+        crate::log::log("voix : Whisper démarre");
         whisper_rs::install_logging_hooks();
         let model = whisper_rs::WhisperContext::new_with_params(model(), whisper_rs::WhisperContextParameters::default()).map_err(failed)?;
         // Half the processor's threads: as many as its real cores, most often.
